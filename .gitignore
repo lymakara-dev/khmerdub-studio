@@ -1,0 +1,48 @@
+# Logs
+logs/
+*.log
+
+# Cache
+cache/
+temp/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+
+# Node
+node_modules/
+npm-debug.log*
+pnpm-lock.yaml
+package-lock.json
+
+# Electron
+dist/
+out/
+release/
+
+# Build
+build/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# AI Models
+models/
+
+# SQLite
+*.db
+*.sqlite
+*.sqlite3
+.coverage
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

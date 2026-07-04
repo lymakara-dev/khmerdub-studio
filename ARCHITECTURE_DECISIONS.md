@@ -1,0 +1,501 @@
+# ARCHITECTURE_DECISIONS.md
+
+# KhmerDub Studio Architecture Decision Record (ADR)
+
+Version: 1.0
+
+Status: Active
+
+---
+
+# Purpose
+
+This document records every major architectural decision made during the lifetime of KhmerDub Studio.
+
+Its purpose is to explain **why** a decision was made, not simply **what** was implemented.
+
+Every contributor, including AI coding agents, must read this document before proposing architecture changes.
+
+---
+
+# Decision Rules
+
+Create a new Architecture Decision Record when changing:
+
+* System architecture
+* Technology stack
+* Database architecture
+* AI providers
+* Processing pipeline
+* Queue engine
+* Plugin system
+* API contracts
+* IPC contracts
+* Storage architecture
+* Rendering pipeline
+* Security model
+
+Minor implementation details do not require an ADR.
+
+---
+
+# ADR Template
+
+Every decision must follow this structure.
+
+```text
+ADR-XXXX
+
+Title
+
+Date
+
+Status
+
+Context
+
+Decision
+
+Alternatives Considered
+
+Consequences
+
+Migration Strategy
+
+Related Documents
+```
+
+---
+
+# Status Values
+
+Allowed values:
+
+* Proposed
+* Accepted
+* Deprecated
+* Superseded
+* Rejected
+
+Only one decision should remain active when multiple ADRs cover the same topic.
+
+---
+
+# ADR-0001
+
+Title
+
+Adopt Clean Architecture
+
+Status
+
+Accepted
+
+Date
+
+2026-07-03
+
+---
+
+## Context
+
+KhmerDub Studio is expected to grow into a large desktop application with multiple AI providers, rendering pipelines, and plugin support.
+
+Business logic must remain independent from UI frameworks and infrastructure.
+
+---
+
+## Decision
+
+The application adopts Clean Architecture.
+
+Layers:
+
+Presentation
+
+↓
+
+Application
+
+↓
+
+Domain
+
+↓
+
+Infrastructure
+
+Dependencies always point inward.
+
+---
+
+## Alternatives Considered
+
+Monolithic MVC
+
+Rejected due to tight coupling.
+
+Feature-first without architecture
+
+Rejected due to scalability concerns.
+
+---
+
+## Consequences
+
+Benefits
+
+* Easier testing
+* Modular providers
+* Replaceable infrastructure
+* Stable domain model
+
+Costs
+
+* More boilerplate
+* Additional interfaces
+
+---
+
+## Related Documents
+
+02 System Architecture
+
+05 Backend Architecture
+
+---
+
+# ADR-0002
+
+Title
+
+SQLite as Primary Database
+
+Status
+
+Accepted
+
+Date
+
+2026-07-03
+
+---
+
+## Context
+
+The application targets desktop users.
+
+No server installation should be required.
+
+---
+
+## Decision
+
+SQLite is the primary application database.
+
+Media remains on disk.
+
+SQLite stores metadata only.
+
+---
+
+## Alternatives
+
+PostgreSQL
+
+Rejected due to deployment complexity.
+
+MongoDB
+
+Rejected due to lack of transactional requirements.
+
+---
+
+## Consequences
+
+Benefits
+
+Simple deployment
+
+Fast startup
+
+Portable projects
+
+Costs
+
+Limited concurrent writes
+
+---
+
+## Related Documents
+
+11 Database Design
+
+19 Database ERD
+
+---
+
+# ADR-0003
+
+Title
+
+Provider Pattern
+
+Status
+
+Accepted
+
+Date
+
+2026-07-03
+
+---
+
+## Context
+
+AI providers change frequently.
+
+Users require both cloud and local models.
+
+---
+
+## Decision
+
+Every provider implements a common interface.
+
+Examples
+
+SpeechProvider
+
+TranslationProvider
+
+TTSProvider
+
+Providers are resolved through a registry.
+
+---
+
+## Consequences
+
+Benefits
+
+Provider independence
+
+Plugin support
+
+Runtime switching
+
+---
+
+## Related Documents
+
+08 Provider System
+
+18 Provider SDK
+
+---
+
+# ADR-0004
+
+Title
+
+Single Active AI Pipeline
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Target hardware
+
+RTX 4070 Laptop
+
+8 GB VRAM
+
+Running multiple large models simultaneously would reduce stability.
+
+---
+
+## Decision
+
+Only one heavy AI inference pipeline runs at a time.
+
+Rendering may execute concurrently only when resource limits allow.
+
+---
+
+## Consequences
+
+Benefits
+
+Stable memory usage
+
+Predictable performance
+
+Lower crash risk
+
+Costs
+
+Lower throughput
+
+---
+
+## Related Documents
+
+07 AI Pipeline
+
+10 Queue System
+
+23 AI Model Benchmark Guide
+
+---
+
+# ADR-0005
+
+Title
+
+Electron + React + FastAPI
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Desktop application requires native integration while maintaining a modern web-based UI.
+
+---
+
+## Decision
+
+Electron hosts the application.
+
+React renders the UI.
+
+FastAPI executes backend services.
+
+Communication occurs through IPC and HTTP.
+
+---
+
+## Consequences
+
+Benefits
+
+Clear separation
+
+Modern frontend
+
+Python AI ecosystem
+
+---
+
+## Related Documents
+
+05 Backend
+
+06 Frontend
+
+12 Electron IPC
+
+20 API & IPC
+
+---
+
+# Future ADR Numbers
+
+Reserve numbers sequentially.
+
+ADR-0006
+
+ADR-0007
+
+ADR-0008
+
+...
+
+Never reuse numbers.
+
+---
+
+# Change Policy
+
+When changing an accepted decision:
+
+Do not edit the existing ADR.
+
+Instead:
+
+1. Create a new ADR.
+
+2. Mark the previous ADR as
+
+Superseded
+
+3. Reference the new ADR.
+
+Maintain complete project history.
+
+---
+
+# Review Process
+
+Every architecture decision must answer:
+
+Why is the change needed?
+
+What alternatives were considered?
+
+Why were they rejected?
+
+How will migration occur?
+
+What risks exist?
+
+What documentation requires updating?
+
+---
+
+# AI Coding Agent Instructions
+
+Before changing architecture:
+
+1. Read this document.
+
+2. Check for existing ADRs.
+
+3. If the change conflicts with an accepted ADR:
+
+   * Stop implementation.
+   * Explain the conflict.
+   * Request approval before continuing.
+
+4. Never silently replace an accepted architecture.
+
+---
+
+# Architecture Governance
+
+Architecture changes require:
+
+* Updated ADR
+* Updated Engineering Handbook
+* Updated Implementation Specification
+* Updated ROADMAP
+* Migration plan
+* Test plan
+
+---
+
+# Final Rule
+
+Architecture decisions are permanent historical records.
+
+Never rewrite history.
+
+Always create a new ADR when architecture changes.
