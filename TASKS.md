@@ -20,97 +20,68 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 1 — Backend Foundation**
+**Phase 2 — Frontend Foundation**
 
 Status
 
-✅ Complete — Reviewed and committed
+🟡 In Progress
 
 ---
 
 # Sprint Goal
 
-Build the backend foundation required for all future development.
+Build the frontend foundation: the Electron + React application shell and its
+communication with the backend.
 
 Definition of Done
 
-* Backend starts successfully.
-* SQLite database initializes.
-* Alembic migrations work.
-* Configuration system loads correctly.
-* Logging is operational.
-* Health endpoint responds successfully.
-* Tests pass.
+* Electron application starts successfully.
+* React application renders inside Electron.
+* Vite dev and production builds succeed.
+* Tailwind CSS and shadcn/ui are operational.
+* Zustand and TanStack Query are configured.
+* Renderer communicates with the backend through secure IPC only.
+* TypeScript compiles with no errors.
 
 ---
 
-# High Priority
+# Work Packages
 
-## Backend
+Work is split into packages assigned to sub-agents. Packages must respect the
+folder structure in handbook part 03 and the architecture in part 06.
 
-* [x] Initialize FastAPI project
-* [x] Create application entry point
-* [x] Configure dependency management
-* [x] Create application lifecycle
-* [x] Configure structured logging
-* [x] Implement configuration loader
-* [x] Add environment variable support
+## WP-1 — React Application Scaffold (blocking; must land first)
 
----
+* [x] Initialize `frontend/` with Vite + React + TypeScript
+* [x] Create folder structure per handbook part 03 (`src/app`, `pages`, `components`, `features`, `hooks`, `services`, `store`, `styles`, `types`, `utils`)
+* [x] Configure Tailwind CSS
+* [x] Configure shadcn/ui
+* [x] Configure React Router
+* [x] Create base application layout per handbook part 06
+* [x] TypeScript strict mode; build passes
 
-## Database
+## WP-2 — Electron Shell (depends on WP-1)
 
-* [x] Configure SQLAlchemy
-* [x] Configure Alembic
-* [x] Create database connection manager
-* [x] Initialize SQLite database
-* [x] Enable foreign keys
-* [x] Create migration workflow
+* [ ] Create `frontend/electron/` main process
+* [ ] Create preload script (contextIsolation on, nodeIntegration off)
+* [ ] Typed IPC channels per handbook part 12
+* [ ] Backend process management (spawn, health check, shutdown)
+* [ ] Window management (dev and production loading)
 
----
+## WP-3 — State & Data Layer (depends on WP-1)
 
-## API
-
-* [x] Create `/api/v1`
-* [x] Create `/health`
-* [x] Create `/system`
-* [x] Configure OpenAPI
-* [x] Configure Swagger UI
-
----
-
-## Testing
-
-* [x] Configure pytest
-* [x] Add health endpoint tests
-* [x] Add database connection tests
-* [x] Add configuration tests
-
----
-
-## Documentation
-
-* [x] Update ROADMAP.md after completion
-* [x] Update documentation if architecture changes (no architecture changes; all work fits handbook parts 05 & 20)
-
----
-
-# Medium Priority
-
-* [x] Create application exception handler
-* [x] Create middleware structure
-* [x] Create request ID middleware
-* [x] Create logging middleware
-* [x] Create API response helper
-* [x] Create error response helper
+* [ ] Configure Zustand store structure
+* [ ] Configure TanStack Query client
+* [ ] Create backend API service layer (success/error envelope per handbook part 20)
+* [ ] Zod schemas for API responses
 
 ---
 
 # Low Priority
 
-* [ ] Improve startup logging
-* [ ] Improve developer documentation
-* [ ] Optimize startup time
+* [ ] Improve startup logging (carried from Phase 1)
+* [ ] Improve developer documentation (carried from Phase 1)
+* [ ] Optimize startup time (carried from Phase 1)
 
 ---
 
@@ -122,7 +93,9 @@ None
 
 # Risks
 
-None identified.
+* `IMPLEMENTATION_SPEC.md` uses an older phase numbering (its "Phase 2" is
+  Project Management). `ROADMAP.md` v2.0 and this file govern phase order:
+  the current phase is Frontend Foundation.
 
 ---
 
@@ -142,27 +115,30 @@ No architecture changes are allowed without updating the Architecture Decision R
 
 * [x] Repository initialized
 * [x] Documentation complete
-* [x] Phase 1 — Backend Foundation (all high and medium priority tasks)
+* [x] Phase 1 — Backend Foundation (all high and medium priority tasks; reviewed and committed in `e81ccdc`)
 
 ---
 
 # Current Sprint Notes
 
-Implementation notes (Phase 1):
+Phase 1 closure:
 
-* The backend scaffold (config, logging, SQLAlchemy/Alembic, `/health`, base tests)
-  was already present. This sprint completed the remaining foundation work:
-  * Added `GET /api/v1/system` returning backend identity and runtime details.
-  * Added `RequestContextMiddleware` (`X-Request-ID` correlation + access logging),
-    replacing the inline logging middleware in `main.py`.
-  * Added structured exception handlers so all errors follow the API envelope from
-    handbook part 20. This also corrected the `/health` 503 path, which previously
-    returned FastAPI's default `{"detail": ...}` shape.
-  * Centralized the app version in `Settings.app_version` (removed the hardcoded
-    `"0.1.0"` in `main.py`).
-* Low-priority polish (startup-time optimization, expanded developer docs) is
-  deferred; it is not required by the Phase 1 Definition of Done.
-* Quality gate: `ruff` clean, `mypy --strict` clean (20 files), `pytest` 10 passed.
+* Quality gate at commit time: `ruff` clean, `mypy --strict` clean
+  (31 files including tests), `pytest` 10 passed.
+* Phase 1 details are recorded in `ROADMAP.md` Completed Milestones.
+
+Phase 2 notes:
+
+* Work packages WP-1 → WP-3 are delegated to sub-agents; each package is
+  reviewed against the handbook before it is committed.
+* WP-1 reviewed and accepted. Lead rulings on reported doc conflicts:
+  * Part 06 lists `src/layouts/`; part 03 does not. Part 03 governs project
+    structure — the layout shell lives in `src/components/layout/`.
+  * Part 06's single Top Bar is used for the base shell; the Menu Bar/Toolbar
+    split from parts 13/21 will be introduced when the shell gains real
+    controls (later phases).
+* WP-2 note: production Electron loads may need hash-based routing
+  (`file://` cannot serve `createBrowserRouter` paths) — assigned to WP-2.
 
 Do not store permanent documentation here.
 
@@ -170,20 +146,9 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 2 — Frontend Foundation**
+**Phase 3 — Electron Foundation** (per `ROADMAP.md` v2.0)
 
-Planned tasks
-
-* Create Electron application
-* Create React application
-* Configure Vite
-* Configure Tailwind CSS
-* Configure shadcn/ui
-* Configure Zustand
-* Configure TanStack Query
-* Establish Electron ↔ Backend communication
-
-Do not begin this phase until Phase 1 is complete.
+Do not begin this phase until Phase 2 is complete.
 
 ---
 
