@@ -23,3 +23,8 @@ export const NAVIGATION_ITEMS: readonly NavigationItem[] = [
   { label: "Settings", path: "/settings", icon: Settings },
   { label: "Logs", path: "/logs", icon: ScrollText },
 ];
+
+/** All navigable page paths; used to validate persisted navigation state. */
+export const PAGE_PATHS: readonly string[] = NAVIGATION_ITEMS.map(
+  (item) => item.path,
+);

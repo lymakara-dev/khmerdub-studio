@@ -3,6 +3,7 @@ import { Outlet } from "react-router-dom";
 import { Sidebar } from "@/components/layout/sidebar";
 import { StatusBar } from "@/components/layout/status-bar";
 import { TopBar } from "@/components/layout/top-bar";
+import { useLastOpenedPage } from "@/hooks/use-last-opened-page";
 import type { NavigationItem } from "@/types/navigation";
 
 interface AppLayoutProps {
@@ -15,6 +16,8 @@ interface AppLayoutProps {
  * top bar, sidebar, main workspace, and status bar.
  */
 export function AppLayout({ navigationItems, statusMessage }: AppLayoutProps) {
+  useLastOpenedPage();
+
   return (
     <div className="flex h-screen flex-col overflow-hidden">
       <TopBar />
