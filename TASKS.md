@@ -62,11 +62,11 @@ folder structure in handbook part 03 and the architecture in part 06.
 
 ## WP-2 — Electron Shell (depends on WP-1)
 
-* [ ] Create `frontend/electron/` main process
-* [ ] Create preload script (contextIsolation on, nodeIntegration off)
-* [ ] Typed IPC channels per handbook part 12
-* [ ] Backend process management (spawn, health check, shutdown)
-* [ ] Window management (dev and production loading)
+* [x] Create `frontend/electron/` main process
+* [x] Create preload script (contextIsolation on, nodeIntegration off)
+* [x] Typed IPC channels per handbook part 12
+* [x] Backend process management (spawn, health check, shutdown)
+* [x] Window management (dev and production loading)
 
 ## WP-3 — State & Data Layer (depends on WP-1)
 

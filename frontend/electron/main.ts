@@ -1,0 +1,156 @@
+/**
+ * Electron main process entry point (handbook part 12).
+ *
+ * Startup sequence: launch Electron, start the FastAPI backend, wait for
+ * its health check, load the renderer, surface backend state over IPC.
+ * Shutdown sequence: close the backend, then exit.
+ */
+
+import { app, dialog, BrowserWindow } from "electron";
+
+import { BackendManager } from "./backend-manager";
+import { createShellConfig, type ShellConfig } from "./config";
+import { IPC_EVENTS, type BackendStatus } from "./ipc/contract";
+import { registerIpcHandlers, unregisterIpcHandlers } from "./ipc/handlers";
+import { createLogger } from "./logger";
+import { createMainWindow } from "./window-manager";
+
+const logger = createLogger("main");
+
+// Single-instance lock (handbook part 12, Main Process responsibilities).
+if (!app.requestSingleInstanceLock()) {
+  logger.info("Another instance is already running; exiting.");
+  app.quit();
+} else {
+  void runApplication();
+}
+
+async function runApplication(): Promise<void> {
+  let config: ShellConfig;
+  try {
+    config = createShellConfig(app.isPackaged);
+  } catch (configError) {
+    const message = configError instanceof Error ? configError.message : String(configError);
+    logger.error(`Configuration error: ${message}`);
+    await app.whenReady();
+    dialog.showErrorBox("KhmerDub Studio configuration error", message);
+    app.quit();
+    return;
+  }
+
+  const backend = new BackendManager(config.backend);
+  let mainWindow: BrowserWindow | null = null;
+  let quitting = false;
+
+  // Forward backend state transitions to the renderer as documented
+  // events (part 12/20: backend.connected, backend.disconnected).
+  backend.onStatusChange((status: BackendStatus) => {
+    const contents = mainWindow?.webContents;
+    if (contents === undefined || contents.isDestroyed()) {
+      return;
+    }
+    if (status.state === "running") {
+      contents.send(IPC_EVENTS.backendConnected, status);
+    } else if (status.state === "stopped" || status.state === "failed") {
+      contents.send(IPC_EVENTS.backendDisconnected, status);
+    }
+  });
+
+  app.on("second-instance", () => {
+    if (mainWindow !== null) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore();
+      }
+      mainWindow.focus();
+    }
+  });
+
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") {
+      app.quit();
+    }
+  });
+
+  // Stop the backend before exiting (part 12, Shutdown order).
+  app.on("before-quit", (event) => {
+    if (quitting) {
+      return;
+    }
+    quitting = true;
+    event.preventDefault();
+    void (async () => {
+      try {
+        await backend.stop();
+      } catch (stopError) {
+        logger.error(`Backend shutdown failed: ${String(stopError)}`);
+      } finally {
+        unregisterIpcHandlers();
+        app.quit();
+      }
+    })();
+  });
+
+  await app.whenReady();
+  registerIpcHandlers(config, backend);
+
+  // Start the backend and open the window in parallel: the UI must not
+  // block on backend startup (part 15, Startup Performance).
+  const backendReady = backend.start();
+  mainWindow = await createMainWindow(config);
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      void createMainWindow(config).then((window) => {
+        mainWindow = window;
+        window.on("closed", () => {
+          mainWindow = null;
+        });
+      });
+    }
+  });
+
+  const status = await backendReady;
+  if (status.state === "failed") {
+    await showBackendRecoveryDialog(mainWindow, backend, status);
+  }
+}
+
+/**
+ * Recovery dialog shown when backend startup fails (part 12, Backend
+ * Startup). Never includes stack traces.
+ */
+async function showBackendRecoveryDialog(
+  window: BrowserWindow | null,
+  backend: BackendManager,
+  status: BackendStatus,
+): Promise<void> {
+  const detail = status.error?.message ?? "The backend could not be started.";
+  const options = {
+    type: "error" as const,
+    title: "Backend unavailable",
+    message: "KhmerDub Studio could not start its processing backend.",
+    detail: `${detail}\n\nYou can retry, continue with the interface only, or quit.`,
+    buttons: ["Retry", "Continue without backend", "Quit"],
+    defaultId: 0,
+    cancelId: 1,
+  };
+  const { response } =
+    window !== null && !window.isDestroyed()
+      ? await dialog.showMessageBox(window, options)
+      : await dialog.showMessageBox(options);
+
+  if (response === 0) {
+    logger.info("User requested backend restart");
+    const retried = await backend.start();
+    if (retried.state === "failed") {
+      await showBackendRecoveryDialog(window, backend, retried);
+    }
+  } else if (response === 2) {
+    app.quit();
+  } else {
+    logger.warn("Continuing without a running backend at the user's request");
+  }
+}

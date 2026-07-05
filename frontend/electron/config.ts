@@ -1,0 +1,138 @@
+/**
+ * Single source of configuration for the Electron main process.
+ *
+ * Every port, host, path, and timeout used by the shell lives here.
+ * Values may be overridden through environment variables shared with the
+ * backend (`KHMERDUB_HOST`, `KHMERDUB_PORT`) so both processes always
+ * agree on the backend address. No other module may hardcode these
+ * values (AGENTS.md: no hardcoded configuration).
+ */
+
+import * as path from "node:path";
+
+/** Backend address defaults; mirror `backend/app/config/settings.py`. */
+const DEFAULT_BACKEND_HOST = "127.0.0.1";
+const DEFAULT_BACKEND_PORT = 8000;
+
+/** Vite dev server default; mirror `npm run dev` output. */
+const DEFAULT_DEV_SERVER_URL = "http://localhost:5173";
+
+/** Health check timeout per handbook part 20 (Timeouts). */
+const HEALTH_REQUEST_TIMEOUT_MS = 5_000;
+const HEALTH_POLL_INTERVAL_MS = 500;
+const BACKEND_STARTUP_TIMEOUT_MS = 30_000;
+const BACKEND_SHUTDOWN_TIMEOUT_MS = 5_000;
+
+const WINDOW_DEFAULT_WIDTH = 1280;
+const WINDOW_DEFAULT_HEIGHT = 800;
+const WINDOW_MIN_WIDTH = 1024;
+const WINDOW_MIN_HEIGHT = 640;
+
+export interface BackendSpawnConfig {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+}
+
+export interface BackendConfig {
+  readonly host: string;
+  readonly port: number;
+  readonly baseUrl: string;
+  readonly healthUrl: string;
+  readonly spawn: BackendSpawnConfig;
+  readonly healthRequestTimeoutMs: number;
+  readonly healthPollIntervalMs: number;
+  readonly startupTimeoutMs: number;
+  readonly shutdownTimeoutMs: number;
+}
+
+export interface WindowConfig {
+  readonly width: number;
+  readonly height: number;
+  readonly minWidth: number;
+  readonly minHeight: number;
+}
+
+export interface ShellConfig {
+  readonly isDev: boolean;
+  readonly repoRoot: string;
+  /** Absolute path to the compiled preload script. */
+  readonly preloadPath: string;
+  /** Vite dev server URL loaded in development. */
+  readonly devServerUrl: string;
+  /** Absolute path to the production renderer entry point. */
+  readonly rendererIndexPath: string;
+  readonly backend: BackendConfig;
+  readonly window: WindowConfig;
+}
+
+/** Parse and validate an optional TCP port from the environment. */
+function resolveBackendPort(rawValue: string | undefined): number {
+  if (rawValue === undefined || rawValue === "") {
+    return DEFAULT_BACKEND_PORT;
+  }
+  const port = Number.parseInt(rawValue, 10);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error(
+      `Invalid KHMERDUB_PORT value "${rawValue}": expected an integer between 1 and 65535.`,
+    );
+  }
+  return port;
+}
+
+/**
+ * Build the shell configuration.
+ *
+ * @param isPackaged Pass `app.isPackaged`; injected so this module stays
+ * testable without Electron.
+ */
+export function createShellConfig(isPackaged: boolean): ShellConfig {
+  // Compiled output lives in frontend/electron/dist/, so the repository
+  // root is three levels up.
+  const repoRoot = path.resolve(__dirname, "..", "..", "..");
+
+  const host = process.env["KHMERDUB_HOST"] ?? DEFAULT_BACKEND_HOST;
+  const port = resolveBackendPort(process.env["KHMERDUB_PORT"]);
+  const baseUrl = `http://${host}:${String(port)}`;
+
+  return {
+    isDev: !isPackaged,
+    repoRoot,
+    preloadPath: path.join(__dirname, "preload.js"),
+    devServerUrl: process.env["VITE_DEV_SERVER_URL"] ?? DEFAULT_DEV_SERVER_URL,
+    rendererIndexPath: path.resolve(__dirname, "..", "..", "dist", "index.html"),
+    backend: {
+      host,
+      port,
+      baseUrl,
+      healthUrl: `${baseUrl}/api/v1/health`,
+      spawn: {
+        command: "uv",
+        args: [
+          "run",
+          "--extra",
+          "dev",
+          "python",
+          "-m",
+          "uvicorn",
+          "backend.app.main:app",
+          "--host",
+          host,
+          "--port",
+          String(port),
+        ],
+        cwd: repoRoot,
+      },
+      healthRequestTimeoutMs: HEALTH_REQUEST_TIMEOUT_MS,
+      healthPollIntervalMs: HEALTH_POLL_INTERVAL_MS,
+      startupTimeoutMs: BACKEND_STARTUP_TIMEOUT_MS,
+      shutdownTimeoutMs: BACKEND_SHUTDOWN_TIMEOUT_MS,
+    },
+    window: {
+      width: WINDOW_DEFAULT_WIDTH,
+      height: WINDOW_DEFAULT_HEIGHT,
+      minWidth: WINDOW_MIN_WIDTH,
+      minHeight: WINDOW_MIN_HEIGHT,
+    },
+  };
+}

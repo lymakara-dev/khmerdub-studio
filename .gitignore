@@ -46,3 +46,6 @@ models/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+
+# Claude Code local state
+.claude/

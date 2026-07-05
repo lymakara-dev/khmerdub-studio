@@ -1,0 +1,4 @@
+{
+  "//": "Marks frontend/electron (and its compiled dist/) as CommonJS. The root frontend package is ESM, but Electron's main process entry and sandboxed preload scripts are loaded as CJS.",
+  "type": "commonjs"
+}
