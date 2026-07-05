@@ -16,7 +16,10 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import type {
   BackendConnectedEvent,
   BackendDisconnectedEvent,
+  BackendGetHealthChannel,
   BackendGetStatusChannel,
+  BackendGetSystemChannel,
+  BackendHttpResponse,
   BackendStatus,
   IpcResult,
   KhmerDubApi,
@@ -24,6 +27,8 @@ import type {
 } from "./ipc/contract";
 
 const BACKEND_GET_STATUS: BackendGetStatusChannel = "backend:get-status";
+const BACKEND_GET_HEALTH: BackendGetHealthChannel = "backend:get-health";
+const BACKEND_GET_SYSTEM: BackendGetSystemChannel = "backend:get-system";
 const BACKEND_CONNECTED: BackendConnectedEvent = "backend.connected";
 const BACKEND_DISCONNECTED: BackendDisconnectedEvent = "backend.disconnected";
 
@@ -43,6 +48,12 @@ function subscribe(
 const api: KhmerDubApi = {
   getBackendStatus(): Promise<IpcResult<BackendStatus>> {
     return ipcRenderer.invoke(BACKEND_GET_STATUS) as Promise<IpcResult<BackendStatus>>;
+  },
+  getHealth(): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(BACKEND_GET_HEALTH) as Promise<IpcResult<BackendHttpResponse>>;
+  },
+  getSystem(): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(BACKEND_GET_SYSTEM) as Promise<IpcResult<BackendHttpResponse>>;
   },
   onBackendConnected(listener): Unsubscribe {
     return subscribe(BACKEND_CONNECTED, listener);

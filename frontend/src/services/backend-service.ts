@@ -8,7 +8,11 @@ import {
 
 /** Service functions for the backend foundation endpoints. */
 
-/** Health check timeout per handbook part 20 ("Timeouts", health: 5s). */
+/**
+ * Health check timeout per handbook part 20 ("Timeouts", health: 5s).
+ * Applies to the HTTP fallback path only; on the IPC path the Electron
+ * main process enforces the same part 20 value (see electron/config.ts).
+ */
 export const HEALTH_TIMEOUT_MS = 5_000;
 
 /** Fetch backend health from `GET /api/v1/health`. */

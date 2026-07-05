@@ -34,6 +34,25 @@ export interface BackendStatus {
 }
 
 /**
+ * Raw backend HTTP response proxied over IPC (part 12, Backend Client).
+ *
+ * The main process performs the HTTP request and forwards the backend's
+ * JSON body — the part 20 success/error envelope — untouched. Envelope
+ * and payload validation (Zod) deliberately stays in the renderer
+ * service layer; the main process handles transport only. The HTTP
+ * status and `X-Request-ID` header travel alongside the payload so the
+ * renderer keeps its diagnostics regardless of transport.
+ */
+export interface BackendHttpResponse {
+  /** HTTP status code returned by the backend. */
+  status: number;
+  /** `X-Request-ID` correlation header when present. */
+  requestId?: string;
+  /** Raw JSON body: the unvalidated part 20 envelope. */
+  payload: unknown;
+}
+
+/**
  * Command channels defined by handbook parts 12 and 20.
  *
  * Only the channels required by the current phase have registered
@@ -57,6 +76,10 @@ export const IPC_CHANNELS = {
   progressSubscribe: "progress:subscribe",
   /** Returns the current {@link BackendStatus} snapshot. */
   backendGetStatus: "backend:get-status",
+  /** Proxies `GET /api/v1/health`; returns the raw backend envelope. */
+  backendGetHealth: "backend:get-health",
+  /** Proxies `GET /api/v1/system`; returns the raw backend envelope. */
+  backendGetSystem: "backend:get-system",
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
@@ -79,6 +102,8 @@ export type IpcEvent = (typeof IPC_EVENTS)[keyof typeof IPC_EVENTS];
  * literals stay in sync with this contract.
  */
 export type BackendGetStatusChannel = typeof IPC_CHANNELS.backendGetStatus;
+export type BackendGetHealthChannel = typeof IPC_CHANNELS.backendGetHealth;
+export type BackendGetSystemChannel = typeof IPC_CHANNELS.backendGetSystem;
 export type BackendConnectedEvent = typeof IPC_EVENTS.backendConnected;
 export type BackendDisconnectedEvent = typeof IPC_EVENTS.backendDisconnected;
 
@@ -93,6 +118,10 @@ export type Unsubscribe = () => void;
 export interface KhmerDubApi {
   /** Current backend process status snapshot. */
   getBackendStatus(): Promise<IpcResult<BackendStatus>>;
+  /** Proxy `GET /api/v1/health` through the main process. */
+  getHealth(): Promise<IpcResult<BackendHttpResponse>>;
+  /** Proxy `GET /api/v1/system` through the main process. */
+  getSystem(): Promise<IpcResult<BackendHttpResponse>>;
   /** Fired when the backend passes its health check. */
   onBackendConnected(listener: (status: BackendStatus) => void): Unsubscribe;
   /** Fired when the backend stops or fails. */

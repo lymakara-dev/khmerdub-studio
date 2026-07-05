@@ -19,6 +19,8 @@ const DEFAULT_DEV_SERVER_URL = "http://localhost:5173";
 
 /** Health check timeout per handbook part 20 (Timeouts). */
 const HEALTH_REQUEST_TIMEOUT_MS = 5_000;
+/** General API timeout per handbook part 20 (Timeouts, API: 30s). */
+const API_REQUEST_TIMEOUT_MS = 30_000;
 const HEALTH_POLL_INTERVAL_MS = 500;
 const BACKEND_STARTUP_TIMEOUT_MS = 30_000;
 const BACKEND_SHUTDOWN_TIMEOUT_MS = 5_000;
@@ -41,6 +43,7 @@ export interface BackendConfig {
   readonly healthUrl: string;
   readonly spawn: BackendSpawnConfig;
   readonly healthRequestTimeoutMs: number;
+  readonly apiRequestTimeoutMs: number;
   readonly healthPollIntervalMs: number;
   readonly startupTimeoutMs: number;
   readonly shutdownTimeoutMs: number;
@@ -124,6 +127,7 @@ export function createShellConfig(isPackaged: boolean): ShellConfig {
         cwd: repoRoot,
       },
       healthRequestTimeoutMs: HEALTH_REQUEST_TIMEOUT_MS,
+      apiRequestTimeoutMs: API_REQUEST_TIMEOUT_MS,
       healthPollIntervalMs: HEALTH_POLL_INTERVAL_MS,
       startupTimeoutMs: BACKEND_STARTUP_TIMEOUT_MS,
       shutdownTimeoutMs: BACKEND_SHUTDOWN_TIMEOUT_MS,
