@@ -69,11 +69,11 @@ folder structure in handbook part 03 and the architecture in part 06.
 
 ## WP-3 — Frontend Test Foundation (depends on WP-1 + WP-2)
 
-* [ ] ADR-0006 records the frontend test stack decision
-* [ ] Test runner configured; `npm test` runs headlessly
-* [ ] IPC contract tests: every registered channel has contract coverage (part 12, Testing)
-* [ ] Unit tests for `ipc-client` / `api-client` (both transports, error mapping) and main-process `backend-client`, handler sender validation, dialog path sanitization
-* [ ] Quality gate extended: `npm test` joins tsc/lint/builds
+* [x] ADR-0006 records the frontend test stack decision
+* [x] Test runner configured; `npm test` runs headlessly
+* [x] IPC contract tests: every registered channel has contract coverage (part 12, Testing)
+* [x] Unit tests for `ipc-client` / `api-client` (both transports, error mapping) and main-process `backend-client`, handler sender validation, dialog path sanitization
+* [x] Quality gate extended: `npm test` joins tsc/lint/builds
 
 ---
 
@@ -215,6 +215,22 @@ Phase 3 notes:
   to `userData/logs`. Interactive dialog click-through not performed in the
   autonomous session; dialog logic is covered by WP-3 unit tests with
   `electron.dialog` mocked.
+* WP-3 (Frontend Test Foundation) reviewed and accepted: Vitest 4 configured
+  as two projects mirroring the two TypeScript programs (renderer: jsdom +
+  React Testing Library; electron-main: node env with `electron` mocked);
+  108 tests across 8 files; zero production-source changes. Lead rulings:
+  * Frontend test placement: part 03 defines no frontend test directory and
+    part 14 is silent on placement — colocated `*.test.ts(x)` next to
+    sources is accepted as the project convention (no new folders created,
+    so part 03 needs no structural update).
+  * Test files are excluded from the CommonJS electron build program and
+    typechecked by a dedicated `tsconfig.test.json` instead — accepted;
+    production tsconfig strictness is untouched and nothing test-related is
+    emitted into `electron/dist`.
+* WP-3 quality gate (lead-verified): `npm test` 108/108 pass, `tsc -b`
+  clean (app + node + test + electron), Vite build passes, `build:electron`
+  passes with no test artifacts in dist, oxlint clean (pre-existing
+  `button.tsx` warning only).
 
 Do not store permanent documentation here.
 

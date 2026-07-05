@@ -22,5 +22,8 @@
     "noUncheckedIndexedAccess": true
   },
   "include": ["./**/*.ts"],
-  "exclude": ["dist"]
+  /* Test files import the ESM-only vitest package, which this CommonJS
+     program cannot load; they are typechecked by ../tsconfig.test.json
+     instead and must never be emitted into dist. */
+  "exclude": ["dist", "**/*.test.ts"]
 }
