@@ -65,19 +65,19 @@ report any conflict encountered, do not resolve silently.
 
 ## WP-1 — Schema & Migrations
 
-* [ ] ORM models for all part 19 tables: projects, videos, jobs,
+* [x] ORM models for all part 19 tables: projects, videos, jobs,
   stage_checkpoints, transcripts, transcript_segments, speakers,
   translations, voice_assignments, tts_outputs, render_jobs, assets,
   settings, cache_entries, logs
-* [ ] Naming rules per part 19: plural snake_case tables, UUID primary keys,
+* [x] Naming rules per part 19: plural snake_case tables, UUID primary keys,
   `<table>_id` foreign keys, `created_at`/`updated_at` timestamps
-* [ ] Constraints per part 19: FKs enforced, restrict deletes on active
+* [x] Constraints per part 19: FKs enforced, restrict deletes on active
   jobs, unique `project_id + checksum` on videos, unique
   `transcript_id + label` on speakers
-* [ ] Indexes per parts 11/19 index strategy (justified, no large text
+* [x] Indexes per parts 11/19 index strategy (justified, no large text
   columns)
-* [ ] Reversible Alembic migration(s); upgrade + downgrade tested
-* [ ] Migration integrity test joins the suite
+* [x] Reversible Alembic migration(s); upgrade + downgrade tested
+* [x] Migration integrity test joins the suite
 
 ## WP-2 — Repository Layer (depends on WP-1)
 
@@ -276,6 +276,34 @@ Phase 4 notes:
   backups and project export (needs app features; later phases), periodic
   integrity scheduling (Queue Engine phase). Phase 4 ships the schema,
   repositories, migration-time backup, and integrity helpers.
+* WP-1 (Schema & Migrations) reviewed and accepted: 15 ORM models
+  (SQLAlchemy 2.x typed style), single reversible migration
+  `20260706_0002` on the Phase 1 baseline, metadata naming convention
+  added to `Base`, ORM/DB parity verified via `compare_metadata`. Ten
+  part 11 vs 19 conflicts found; part 19 applied to each (notably:
+  transcripts hang off videos, translations off transcripts,
+  `render_jobs` table name and fields). Lead rulings:
+  * All FKs are `ON DELETE RESTRICT ON UPDATE CASCADE` — accepted; a
+    static FK cannot express "restrict deletes on *active* jobs", and
+    RESTRICT-everywhere is a strict superset consistent with part 11's
+    "never delete user data automatically". Repositories (WP-2) own
+    legitimate delete ordering.
+  * `videos.checksum` NOT NULL accepted (nullable would defeat the unique
+    constraint under SQLite NULL semantics); `settings` uses nullable
+    `project_id` (NULL = global) instead of a redundant scope column.
+  * Settings key uniqueness is not schema-enforced (spec silent; SQLite
+    treats NULLs as distinct in unique constraints) — WP-2's settings
+    repository must provide upsert semantics so duplicate keys cannot be
+    written.
+  * "One active pipeline per video" (part 19, jobs) is not
+    schema-enforceable without inventing status values — enforcement
+    belongs to the application layer (Queue Engine phase).
+  * Lead integration fix at review time: `.gitignore`'s `models/` rule
+    (AI model weights) also ignored the new ORM package
+    `backend/app/infrastructure/database/models/` — anchored to
+    `/models/`.
+* WP-1 quality gate (lead-verified): `ruff` clean, `mypy --strict` clean
+  (44 files), `pytest` 15 passed.
 
 Do not store permanent documentation here.
 
