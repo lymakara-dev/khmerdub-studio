@@ -53,6 +53,24 @@ export interface BackendHttpResponse {
 }
 
 /**
+ * Result of a native dialog returning at most one path (part 12, File
+ * Dialogs). The renderer receives either a cancellation marker or a
+ * sanitized absolute path — never file contents.
+ */
+export type DialogFileResult =
+  | { readonly cancelled: true }
+  | { readonly cancelled: false; readonly path: string };
+
+/**
+ * Result of a multi-select native dialog (part 12, File Dialogs). Paths
+ * are sanitized absolute paths; the array is never empty when
+ * `cancelled` is `false`.
+ */
+export type DialogFilesResult =
+  | { readonly cancelled: true }
+  | { readonly cancelled: false; readonly paths: readonly string[] };
+
+/**
  * Command channels defined by handbook parts 12 and 20.
  *
  * Only the channels required by the current phase have registered
@@ -80,6 +98,17 @@ export const IPC_CHANNELS = {
   backendGetHealth: "backend:get-health",
   /** Proxies `GET /api/v1/system`; returns the raw backend envelope. */
   backendGetSystem: "backend:get-system",
+  // Native file dialog channels (part 12, File Dialogs). Dialogs run in
+  // the main process only; each channel takes no payload and returns a
+  // DialogFileResult / DialogFilesResult inside the IpcResult envelope.
+  /** Open Project dialog; returns one sanitized project file path. */
+  dialogOpenProject: "dialog:open-project",
+  /** Save Project dialog; returns one sanitized destination file path. */
+  dialogSaveProject: "dialog:save-project",
+  /** Import Videos dialog (multi-select); returns sanitized video paths. */
+  dialogImportVideos: "dialog:import-videos",
+  /** Export Folder dialog; returns one sanitized directory path. */
+  dialogSelectExportFolder: "dialog:select-export-folder",
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
@@ -104,6 +133,11 @@ export type IpcEvent = (typeof IPC_EVENTS)[keyof typeof IPC_EVENTS];
 export type BackendGetStatusChannel = typeof IPC_CHANNELS.backendGetStatus;
 export type BackendGetHealthChannel = typeof IPC_CHANNELS.backendGetHealth;
 export type BackendGetSystemChannel = typeof IPC_CHANNELS.backendGetSystem;
+export type DialogOpenProjectChannel = typeof IPC_CHANNELS.dialogOpenProject;
+export type DialogSaveProjectChannel = typeof IPC_CHANNELS.dialogSaveProject;
+export type DialogImportVideosChannel = typeof IPC_CHANNELS.dialogImportVideos;
+export type DialogSelectExportFolderChannel =
+  typeof IPC_CHANNELS.dialogSelectExportFolder;
 export type BackendConnectedEvent = typeof IPC_EVENTS.backendConnected;
 export type BackendDisconnectedEvent = typeof IPC_EVENTS.backendDisconnected;
 
@@ -122,6 +156,18 @@ export interface KhmerDubApi {
   getHealth(): Promise<IpcResult<BackendHttpResponse>>;
   /** Proxy `GET /api/v1/system` through the main process. */
   getSystem(): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * Show the Open Project native dialog (part 12, File Dialogs).
+   * Named `show…Dialog` because it only picks a path; the reserved
+   * `project:open` channel will perform the actual open in a later phase.
+   */
+  showOpenProjectDialog(): Promise<IpcResult<DialogFileResult>>;
+  /** Show the Save Project native dialog; picks a destination path. */
+  showSaveProjectDialog(): Promise<IpcResult<DialogFileResult>>;
+  /** Show the Import Videos native dialog (multi-select). */
+  showImportVideosDialog(): Promise<IpcResult<DialogFilesResult>>;
+  /** Show the Export Folder native dialog; picks a directory. */
+  showExportFolderDialog(): Promise<IpcResult<DialogFileResult>>;
   /** Fired when the backend passes its health check. */
   onBackendConnected(listener: (status: BackendStatus) => void): Unsubscribe;
   /** Fired when the backend stops or fails. */

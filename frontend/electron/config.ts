@@ -10,6 +10,9 @@
 
 import * as path from "node:path";
 
+/** Product name shown in native menus and dialogs. */
+const APP_DISPLAY_NAME = "KhmerDub Studio";
+
 /** Backend address defaults; mirror `backend/app/config/settings.py`. */
 const DEFAULT_BACKEND_HOST = "127.0.0.1";
 const DEFAULT_BACKEND_PORT = 8000;
@@ -57,6 +60,8 @@ export interface WindowConfig {
 }
 
 export interface ShellConfig {
+  /** Product name shown in native menus and dialogs. */
+  readonly appName: string;
   readonly isDev: boolean;
   readonly repoRoot: string;
   /** Absolute path to the compiled preload script. */
@@ -99,6 +104,7 @@ export function createShellConfig(isPackaged: boolean): ShellConfig {
   const baseUrl = `http://${host}:${String(port)}`;
 
   return {
+    appName: APP_DISPLAY_NAME,
     isDev: !isPackaged,
     repoRoot,
     preloadPath: path.join(__dirname, "preload.js"),

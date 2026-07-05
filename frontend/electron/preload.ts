@@ -21,6 +21,12 @@ import type {
   BackendGetSystemChannel,
   BackendHttpResponse,
   BackendStatus,
+  DialogFileResult,
+  DialogFilesResult,
+  DialogImportVideosChannel,
+  DialogOpenProjectChannel,
+  DialogSaveProjectChannel,
+  DialogSelectExportFolderChannel,
   IpcResult,
   KhmerDubApi,
   Unsubscribe,
@@ -29,6 +35,11 @@ import type {
 const BACKEND_GET_STATUS: BackendGetStatusChannel = "backend:get-status";
 const BACKEND_GET_HEALTH: BackendGetHealthChannel = "backend:get-health";
 const BACKEND_GET_SYSTEM: BackendGetSystemChannel = "backend:get-system";
+const DIALOG_OPEN_PROJECT: DialogOpenProjectChannel = "dialog:open-project";
+const DIALOG_SAVE_PROJECT: DialogSaveProjectChannel = "dialog:save-project";
+const DIALOG_IMPORT_VIDEOS: DialogImportVideosChannel = "dialog:import-videos";
+const DIALOG_SELECT_EXPORT_FOLDER: DialogSelectExportFolderChannel =
+  "dialog:select-export-folder";
 const BACKEND_CONNECTED: BackendConnectedEvent = "backend.connected";
 const BACKEND_DISCONNECTED: BackendDisconnectedEvent = "backend.disconnected";
 
@@ -54,6 +65,22 @@ const api: KhmerDubApi = {
   },
   getSystem(): Promise<IpcResult<BackendHttpResponse>> {
     return ipcRenderer.invoke(BACKEND_GET_SYSTEM) as Promise<IpcResult<BackendHttpResponse>>;
+  },
+  // Native file dialogs (part 12, File Dialogs). Zero-argument by
+  // design; the main process returns sanitized paths or a cancel marker.
+  showOpenProjectDialog(): Promise<IpcResult<DialogFileResult>> {
+    return ipcRenderer.invoke(DIALOG_OPEN_PROJECT) as Promise<IpcResult<DialogFileResult>>;
+  },
+  showSaveProjectDialog(): Promise<IpcResult<DialogFileResult>> {
+    return ipcRenderer.invoke(DIALOG_SAVE_PROJECT) as Promise<IpcResult<DialogFileResult>>;
+  },
+  showImportVideosDialog(): Promise<IpcResult<DialogFilesResult>> {
+    return ipcRenderer.invoke(DIALOG_IMPORT_VIDEOS) as Promise<IpcResult<DialogFilesResult>>;
+  },
+  showExportFolderDialog(): Promise<IpcResult<DialogFileResult>> {
+    return ipcRenderer.invoke(
+      DIALOG_SELECT_EXPORT_FOLDER,
+    ) as Promise<IpcResult<DialogFileResult>>;
   },
   onBackendConnected(listener): Unsubscribe {
     return subscribe(BACKEND_CONNECTED, listener);

@@ -407,11 +407,89 @@ Python AI ecosystem
 
 ---
 
+# ADR-0006
+
+Title
+
+Frontend Test Stack: Vitest + React Testing Library
+
+Date
+
+2026-07-05
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Handbook parts 12 (Testing) and 14 (Testing Strategy) require IPC contract
+tests, unit tests, and renderer integration tests with coverage targets, but
+no document names a frontend test framework. The frontend is built with Vite
+and TypeScript strict mode; the Electron main process is compiled with a
+separate tsconfig.
+
+---
+
+## Decision
+
+Vitest is the test runner for all frontend code (renderer and Electron main
+process units).
+
+React Testing Library (with jsdom) drives renderer component and hook tests.
+
+Main-process modules are tested in Vitest's node environment with Electron
+APIs mocked; end-to-end Electron testing remains out of scope until the
+Testing & Quality Assurance phase.
+
+---
+
+## Alternatives Considered
+
+Jest — rejected: requires a parallel transform pipeline next to Vite,
+duplicating build configuration that Vitest reuses natively.
+
+Playwright — deferred: end-to-end tooling; does not replace unit/contract
+tests and belongs to the Testing & Quality Assurance phase.
+
+---
+
+## Consequences
+
+Benefits
+
+Shares Vite's config and module resolution
+
+Fast watch mode; native TypeScript and ESM support
+
+One runner for renderer and main-process units
+
+Risks
+
+Electron APIs must be mocked in unit tests; contract fidelity is covered by
+typed contracts plus later e2e work.
+
+---
+
+## Migration Strategy
+
+None required — first test framework in `frontend/`.
+
+---
+
+## Related Documents
+
+12 Electron IPC (Testing)
+
+14 Testing Strategy
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
-
-ADR-0006
 
 ADR-0007
 

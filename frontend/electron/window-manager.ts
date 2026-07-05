@@ -8,14 +8,22 @@
  * - nodeIntegration: false
  * - navigation locked to the application origin
  * - window.open denied
+ *
+ * Window bounds and the maximized flag persist across launches via
+ * `userData/window-state.json` (WP-2, window state persistence).
  */
 
+import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { BrowserWindow, shell } from "electron";
+import { app, BrowserWindow, shell } from "electron";
 
 import type { ShellConfig } from "./config";
 import { createLogger } from "./logger";
+import { createWindowStateStore } from "./window-state";
+
+/** State file name under `app.getPath("userData")`. */
+const WINDOW_STATE_FILE = "window-state.json";
 
 const logger = createLogger("window");
 
@@ -33,9 +41,16 @@ export function isAllowedNavigation(config: ShellConfig, url: string): boolean {
 
 /** Create the main application window and load the renderer. */
 export async function createMainWindow(config: ShellConfig): Promise<BrowserWindow> {
+  const windowState = createWindowStateStore(
+    path.join(app.getPath("userData"), WINDOW_STATE_FILE),
+    config.window,
+  );
+  const restored = windowState.restoredState;
+
   const window = new BrowserWindow({
-    width: config.window.width,
-    height: config.window.height,
+    width: restored?.width ?? config.window.width,
+    height: restored?.height ?? config.window.height,
+    ...(restored !== null ? { x: restored.x, y: restored.y } : {}),
     minWidth: config.window.minWidth,
     minHeight: config.window.minHeight,
     show: false,
@@ -49,8 +64,15 @@ export async function createMainWindow(config: ShellConfig): Promise<BrowserWind
   });
 
   window.once("ready-to-show", () => {
+    // Maximizing before show() keeps hidden windows hidden on every
+    // platform; doing it earlier can force the window visible.
+    if (restored?.maximized === true) {
+      window.maximize();
+    }
     window.show();
   });
+
+  windowState.track(window);
 
   // Deny renderer-initiated windows; open external links in the OS browser.
   window.webContents.setWindowOpenHandler(({ url }) => {

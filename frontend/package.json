@@ -1,5 +1,6 @@
 {
-  "name": "frontend",
+  "name": "khmerdub-studio",
+  "productName": "KhmerDub Studio",
   "private": true,
   "version": "0.0.0",
   "type": "module",

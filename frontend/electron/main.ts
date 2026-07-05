@@ -3,8 +3,10 @@
  *
  * Startup sequence: launch Electron, start the FastAPI backend, wait for
  * its health check, load the renderer, surface backend state over IPC.
- * Shutdown sequence: close the backend, then exit.
+ * Shutdown sequence: close the backend, flush logs, then exit.
  */
+
+import * as path from "node:path";
 
 import { app, dialog, BrowserWindow } from "electron";
 
@@ -12,10 +14,23 @@ import { BackendManager } from "./backend-manager";
 import { createShellConfig, type ShellConfig } from "./config";
 import { IPC_EVENTS, type BackendStatus } from "./ipc/contract";
 import { registerIpcHandlers, unregisterIpcHandlers } from "./ipc/handlers";
-import { createLogger } from "./logger";
+import { createLogger, flushLogs, initializeFileLogging } from "./logger";
+import { installApplicationMenu } from "./menu";
 import { createMainWindow } from "./window-manager";
 
 const logger = createLogger("main");
+
+// Mirror main-process logs to `userData/logs` (part 12, Logging; WP-2).
+// Safe before `app.whenReady()`: `userData` resolves early and the logger
+// buffers lines until the sink is available.
+initializeFileLogging(path.join(app.getPath("userData"), "logs"));
+
+// Flush any lines logged after the before-quit shutdown sequence
+// completed (part 12, Shutdown: "flush logs"). flushLogs is synchronous
+// and idempotent, so it is safe in this last-chance hook.
+app.on("quit", () => {
+  flushLogs();
+});
 
 // Single-instance lock (handbook part 12, Main Process responsibilities).
 if (!app.requestSingleInstanceLock()) {
@@ -85,12 +100,16 @@ async function runApplication(): Promise<void> {
         logger.error(`Backend shutdown failed: ${String(stopError)}`);
       } finally {
         unregisterIpcHandlers();
+        // Part 12, Shutdown: flush logs before exiting. The `quit` hook
+        // catches any stragglers logged after this point.
+        flushLogs();
         app.quit();
       }
     })();
   });
 
   await app.whenReady();
+  installApplicationMenu(config);
   registerIpcHandlers(config, backend);
 
   // Start the backend and open the window in parallel: the UI must not
