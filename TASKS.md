@@ -70,10 +70,10 @@ folder structure in handbook part 03 and the architecture in part 06.
 
 ## WP-3 — State & Data Layer (depends on WP-1)
 
-* [ ] Configure Zustand store structure
-* [ ] Configure TanStack Query client
-* [ ] Create backend API service layer (success/error envelope per handbook part 20)
-* [ ] Zod schemas for API responses
+* [x] Configure Zustand store structure
+* [x] Configure TanStack Query client
+* [x] Create backend API service layer (success/error envelope per handbook part 20)
+* [x] Zod schemas for API responses
 
 ---
 
