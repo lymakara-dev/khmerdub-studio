@@ -27,7 +27,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 0     | Documentation & Planning       | ✅ Complete    |
 | 1     | Backend Foundation             | ✅ Complete    |
 | 2     | Frontend Foundation            | ✅ Complete    |
-| 3     | Electron Foundation            | ⬜ Not Started |
+| 3     | Electron Foundation            | ✅ Complete    |
 | 4     | Database & Persistence         | ⬜ Not Started |
 | 5     | Project Management             | ⬜ Not Started |
 | 6     | Queue Engine                   | ⬜ Not Started |
@@ -56,7 +56,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 3 — Electron Foundation**
+**Phase 4 — Database & Persistence**
 
 Status
 
@@ -122,6 +122,23 @@ Deliverables
 * IPC data bridge: renderer data requests travel Component → Service → IPC Client → Electron Main → Backend (HTTP fallback only outside Electron)
 * Quality gate: `tsc` clean, Vite and Electron builds pass, oxlint clean; live integration check (Electron boot → backend spawn → /system over IPC) passed
 
+## Phase 3 — Electron Foundation
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* Native file dialogs (Open Project, Save Project, Import Videos, Export Folder) over typed, sender-validated IPC; main-process-only dialog invocation with path sanitization per handbook part 12
+* Native application menu with keyboard accelerators (parts 13/21)
+* Window size/position persisted to `userData` and restored on launch
+* Main-process file logging under `userData/logs`, flushed on shutdown
+* App identity fixed: `productName: KhmerDub Studio` (stable `userData` path)
+* Frontend test stack decided and recorded (ADR-0006: Vitest + React Testing Library); `npm test` runs headlessly
+* IPC contract tests for every registered channel; unit tests for renderer clients (both transports), main-process backend client, handler sender validation, and dialog path sanitization — 108 tests
+* Quality gate: `npm test` 108/108, `tsc -b` clean, Vite and Electron builds pass, oxlint clean; live check (Electron boot → menu → backend spawn → /system over IPC → dialogs exposed → graceful quit persisting window state and flushing logs) passed
+
 ---
 
 # Phase Completion Rules
@@ -152,7 +169,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 3 — Electron Foundation**
+**Phase 4 — Database & Persistence**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 

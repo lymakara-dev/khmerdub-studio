@@ -20,7 +20,7 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 3 — Electron Foundation**
+**Phase 4 — Database & Persistence**
 
 Status
 
@@ -30,61 +30,85 @@ Status
 
 # Sprint Goal
 
-Complete the Electron desktop foundation: the handbook part 12 main-process
-responsibilities not covered by the Phase 2 minimal shell (native file
-dialogs, application menu, window state persistence, file logging), and the
-frontend test foundation required by parts 12 and 14.
+Implement the full application schema and persistence layer defined by
+handbook parts 11 (Database Design) and 19 (ERD & Schema Specification):
+SQLAlchemy ORM models for every specified table, reversible Alembic
+migrations on top of the Phase 1 baseline, domain repository interfaces with
+SQLite implementations per part 05 (Repository Pattern), and migration-time
+safety (automatic pre-migration backup, integrity checks).
 
 Definition of Done
 
-* Renderer can open the four part 12 native dialogs (Open Project, Save
-  Project, Import Videos, Export Folder) through typed, sender-validated IPC.
-* Native application menu with working keyboard accelerators (parts 13/21).
-* Window size/position persist across restarts.
-* Main-process logs are written to disk and flushed on shutdown (part 12).
-* Frontend test runner is configured (ADR recorded); IPC contract tests and
-  unit tests for the service/IPC layers pass via `npm test`.
-* TypeScript compiles with no errors; Vite and Electron builds pass; lint
-  clean; live check in Electron passes.
+* Every table in part 19 exists as an ORM model with the specified naming
+  rules (plural snake_case tables, UUID primary keys, `created_at` /
+  `updated_at` timestamps), constraints, and indexes.
+* One reversible Alembic migration chain on top of `20260703_0001`;
+  upgrade and downgrade both tested.
+* Domain repository interfaces (no SQLAlchemy imports in `domain/`) with
+  SQLite implementations in `infrastructure/database/` for every aggregate;
+  transactions per parts 11/19 (queue updates, checkpoint writes, bulk
+  imports commit atomically).
+* Automatic pre-migration backup via the SQLite backup API (part 19,
+  Backup); integrity check helpers (foreign-key check, orphan detection).
+* Tests verify constraints, foreign keys, cascade rules, and migration
+  integrity (part 11, Testing).
+* Quality gate: `ruff` clean, `mypy --strict` clean, `pytest` green.
 
 ---
 
 # Work Packages
 
-Work is split into packages assigned to sub-agents. Packages must respect the
-folder structure in handbook part 03 and the architecture in part 06.
+Work is split into packages assigned to sub-agents. Packages must respect
+the folder structure in handbook parts 03/05 and the schema in parts 11/19.
+Where parts 11 and 19 disagree, part 19 (implementation reference) governs —
+report any conflict encountered, do not resolve silently.
 
-## WP-1 — Native File Dialogs (parallel with WP-2)
+## WP-1 — Schema & Migrations
 
-* [x] `dialog:*` IPC channels for Open Project, Save Project, Import Videos, Export Folder (part 12, File Dialogs) — typed contract entries, preload methods, sender-validated handlers
-* [x] Native dialogs invoked from the main process only; renderer receives sanitized absolute paths (or a cancelled result), never file contents
-* [x] Path sanitization per part 12 (Security) before returning results
-* [x] Dialog operations logged (part 12, Logging)
+* [ ] ORM models for all part 19 tables: projects, videos, jobs,
+  stage_checkpoints, transcripts, transcript_segments, speakers,
+  translations, voice_assignments, tts_outputs, render_jobs, assets,
+  settings, cache_entries, logs
+* [ ] Naming rules per part 19: plural snake_case tables, UUID primary keys,
+  `<table>_id` foreign keys, `created_at`/`updated_at` timestamps
+* [ ] Constraints per part 19: FKs enforced, restrict deletes on active
+  jobs, unique `project_id + checksum` on videos, unique
+  `transcript_id + label` on speakers
+* [ ] Indexes per parts 11/19 index strategy (justified, no large text
+  columns)
+* [ ] Reversible Alembic migration(s); upgrade + downgrade tested
+* [ ] Migration integrity test joins the suite
 
-## WP-2 — Desktop Shell Services (parallel with WP-1)
+## WP-2 — Repository Layer (depends on WP-1)
 
-* [x] Native application menu with keyboard accelerators; shortcuts displayed in menus (parts 13/21, Menu Bar)
-* [x] Window state persistence: size/position saved to `userData` and restored on launch
-* [x] Main-process file logging under `userData/logs` with flush on shutdown (part 12, Shutdown/Logging; closes the "improve startup logging" carry-over)
+* [ ] Domain repository interfaces in `app/domain/repositories/` (pure
+  Python; no FastAPI/SQLAlchemy imports per part 05)
+* [ ] SQLite implementations in `app/infrastructure/database/` using
+  SQLAlchemy; parameterized queries only
+* [ ] Session/transaction handling: atomic commits for queue updates,
+  checkpoint writes, and bulk imports (parts 11/19, Transactions)
+* [ ] Lazy relationship loading; no N+1 patterns in list operations
+* [ ] Integration tests: constraints, foreign keys, cascade rules exercised
+  through the repositories
 
-## WP-3 — Frontend Test Foundation (depends on WP-1 + WP-2)
+## WP-3 — Migration Safety & Integrity (depends on WP-1; parallel with WP-2)
 
-* [x] ADR-0006 records the frontend test stack decision
-* [x] Test runner configured; `npm test` runs headlessly
-* [x] IPC contract tests: every registered channel has contract coverage (part 12, Testing)
-* [x] Unit tests for `ipc-client` / `api-client` (both transports, error mapping) and main-process `backend-client`, handler sender validation, dialog path sanitization
-* [x] Quality gate extended: `npm test` joins tsc/lint/builds
+* [ ] Automatic pre-migration backup using the SQLite backup API before
+  `upgrade` runs (part 19, Backup)
+* [ ] Integrity check helpers: foreign-key check, orphan detection, expired
+  cache cleanup (part 19, Integrity Checks; retention rules per part 11 —
+  purge only expired cache, never user data)
+* [ ] Tests for backup creation and integrity checks
 
 ---
 
 # Low Priority
 
-* [x] Improve startup logging (carried from Phase 1; closed by WP-2 file logging)
 * [ ] Improve developer documentation (carried from Phase 1)
 * [ ] Optimize startup time (carried from Phase 1)
 * [ ] Harden dev-mode startup: `loadURL` rejection when the Vite dev server
   is down escapes `runApplication` as an unhandled rejection (shell still
-  quits cleanly; reported by WP-2)
+  quits cleanly; reported by Phase 3 WP-2)
 
 ---
 
@@ -98,7 +122,12 @@ None
 
 * `IMPLEMENTATION_SPEC.md` uses an older phase numbering (its "Phase 2" is
   Project Management). `ROADMAP.md` v2.0 and this file govern phase order:
-  the current phase is Phase 3 — Electron Foundation.
+  the current phase is Phase 4 — Database & Persistence.
+* Handbook parts 11 and 19 disagree on details (e.g. part 11 `renders` vs
+  part 19 `render_jobs`; part 11 hangs `transcripts` off `jobs`, part 19's
+  ERD hangs them off `videos`). Ruling: part 19 is the implementation
+  reference and governs; conflicts are reported in sprint notes as they are
+  found.
 
 ---
 
@@ -120,6 +149,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Documentation complete
 * [x] Phase 1 — Backend Foundation (all high and medium priority tasks; reviewed and committed in `e81ccdc`)
 * [x] Phase 2 — Frontend Foundation (WP-1 → WP-4; each package reviewed against the handbook; live IPC integration check passed)
+* [x] Phase 3 — Electron Foundation (WP-1 → WP-3: native dialogs, desktop shell services, frontend test foundation; 108 frontend tests; live shell check passed)
 
 ---
 
@@ -231,6 +261,21 @@ Phase 3 notes:
   clean (app + node + test + electron), Vite build passes, `build:electron`
   passes with no test artifacts in dist, oxlint clean (pre-existing
   `button.tsx` warning only).
+* Phase 3 closed: all three work packages reviewed and accepted; Definition
+  of Done met; milestone recorded in ROADMAP.md.
+
+Phase 4 notes:
+
+* Scope derivation: ROADMAP v2.0 names the phase; scope was derived from
+  handbook part 19 (implementation-ready schema spec), part 11 (design
+  principles, transactions, testing), and part 05 (layering, repository
+  pattern). Phase 1 left `Base` empty and migration `20260703_0001` as an
+  empty baseline — Phase 4 builds the real schema on top of it.
+* Out of scope (deferred to their owning phases): project/queue API
+  endpoints and use cases (Phases 5–6), scheduled/manual user-facing
+  backups and project export (needs app features; later phases), periodic
+  integrity scheduling (Queue Engine phase). Phase 4 ships the schema,
+  repositories, migration-time backup, and integrity helpers.
 
 Do not store permanent documentation here.
 
@@ -238,9 +283,9 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 4 — Database & Persistence** (per `ROADMAP.md` v2.0)
+**Phase 5 — Project Management** (per `ROADMAP.md` v2.0)
 
-Do not begin this phase until Phase 3 is complete.
+Do not begin this phase until Phase 4 is complete.
 
 ---
 
