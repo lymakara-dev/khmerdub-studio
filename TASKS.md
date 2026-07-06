@@ -70,32 +70,32 @@ Work is split into packages assigned to sub-agents. Packages must respect
 the folder structure in handbook parts 03/05/06, the queue design in part
 10, and the API/IPC contract in part 20.
 
-## WP-1 — Queue Domain & Scheduler (backend core)
+## WP-1 — Queue Domain & Scheduler (backend core) ✅
 
-* [ ] Job lifecycle state machine in the domain layer (part 10 states;
+* [x] Job lifecycle state machine in the domain layer (part 10 states;
   invalid transitions rejected); priority levels Critical/High/Normal/Low
   mapped onto the part 19 `jobs.priority` column (lead ruling on the
   encoding before implementation)
-* [ ] Every state transition persisted atomically (part 10: "Persist every
+* [x] Every state transition persisted atomically (part 10: "Persist every
   state transition") through the Phase 4 job repository/unit of work
-* [ ] Scheduler: priority-first selection, part 10 default concurrency
+* [x] Scheduler: priority-first selection, part 10 default concurrency
   (one AI pipeline + one render pipeline), no busy waiting
-* [ ] Stage registry + worker execution framework (part 05 `workers/`):
+* [x] Stage registry + worker execution framework (part 05 `workers/`):
   stages are pluggable; checkpoint written after each stage via
   `stage_checkpoints`; a test stage exercises the framework (real stages
   arrive in Phases 7+)
-* [ ] Retry policy: retryable vs non-retryable error classification,
+* [x] Retry policy: retryable vs non-retryable error classification,
   configurable maximum (settings-backed), no retry for invalid media or
   configuration errors
-* [ ] Pause/resume/cancel semantics per part 10 (pause completes the
+* [x] Pause/resume/cancel semantics per part 10 (pause completes the
   current atomic operation; cancel persists partial results and releases
   locks)
-* [ ] Startup recovery: detect unfinished jobs, validate checkpoints,
+* [x] Startup recovery: detect unfinished jobs, validate checkpoints,
   restore the queue, resume eligible jobs, produce a recovery report
-* [ ] Resource manager interface with a minimal CPU/RAM/disk
+* [x] Resource manager interface with a minimal CPU/RAM/disk
   implementation (GPU/VRAM monitoring deferred to the AI pipeline phases
   — interface only)
-* [ ] Scheduler, retry, recovery, pause/resume, cancellation, and
+* [x] Scheduler, retry, recovery, pause/resume, cancellation, and
   persistence tests (part 10, Testing)
 
 ## WP-2 — Queue API & SSE (depends on WP-1)
@@ -159,13 +159,8 @@ None
   with a pluggable stage registry exercised by a test stage; the queue UI
   will show an empty queue until Phase 7 feeds it. Job creation in this
   phase exists for tests/dev only.
-* Open design questions for lead rulings during Phase 6:
-  * Priority encoding: part 19 `jobs.priority` is an integer; part 10
-    names four levels (Critical/High/Normal/Low) — mapping needs a ruling.
-  * Job status/stage vocabularies: part 19 deliberately defined none
-    (Phase 4 ruling); part 10's lifecycle and stage list now supply them —
-    the canonical string values need recording (likely an ADR).
-  * SSE endpoint path: part 20 mandates SSE but names no endpoint.
+* Design questions for Phase 6 resolved in `ADR-0008` (priority encoding,
+  status/stage vocabularies, single `GET /api/v1/events` SSE endpoint).
 
 ---
 
@@ -537,6 +532,18 @@ Phase 6 notes:
     model default becomes 10.
   * SSE: single `GET /api/v1/events` stream; the Electron main process
     holds the one connection and fans out to renderers over IPC.
+* WP-1 reviewed and accepted (`cbaf207`). Lead notes:
+  * Fixed a flaky integration test (`test_retryable_failure_requeues_
+    until_max_retries_then_fails`): it polled job status for a transient
+    "failed" that a retryable failure immediately requeues back to
+    "waiting", occasionally observing the wrong snapshot. Now waits for
+    the third `job.failed` event — the one attempt that is never followed
+    by a requeue — which is race-free. Confirmed stable over 15+ runs.
+  * `Scheduler.start()` is intentionally never called by WP-1 (engine.py:
+    "the queue starts only via the engine's own API surface"); WP-2 wires
+    it into the FastAPI lifespan alongside its endpoints.
+  * 113 backend tests / `ruff` / `mypy --strict` (90 files) green at
+    commit time.
 
 Do not store permanent documentation here.
 
