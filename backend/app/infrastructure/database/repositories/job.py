@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from backend.app.domain.entities.job import Job, RenderJob, StageCheckpoint
 from backend.app.domain.repositories.job import JobRepository
+from backend.app.domain.value_objects.job_status import JobStatus
 from backend.app.infrastructure.database import models
 from backend.app.infrastructure.database.repositories.base import SqliteRepository
 from backend.app.infrastructure.database.repositories.deletion import (
@@ -98,6 +99,32 @@ class SqliteJobRepository(SqliteRepository, JobRepository):
         statement = (
             select(models.Job)
             .where(models.Job.status == status)
+            .order_by(models.Job.created_at, models.Job.id)
+        )
+        return [_to_domain(model) for model in self._session.scalars(statement)]
+
+    def list_waiting(self) -> list[Job]:
+        """Return waiting jobs ordered by priority desc, then created_at asc."""
+        statement = (
+            select(models.Job)
+            .where(models.Job.status == JobStatus.WAITING.value)
+            .order_by(
+                models.Job.priority.desc(),
+                models.Job.created_at,
+                models.Job.id,
+            )
+        )
+        return [_to_domain(model) for model in self._session.scalars(statement)]
+
+    def list_unfinished(self) -> list[Job]:
+        """Return jobs left ``running`` or ``validating`` by an unclean stop."""
+        statement = (
+            select(models.Job)
+            .where(
+                models.Job.status.in_(
+                    (JobStatus.RUNNING.value, JobStatus.VALIDATING.value)
+                )
+            )
             .order_by(models.Job.created_at, models.Job.id)
         )
         return [_to_domain(model) for model in self._session.scalars(statement)]

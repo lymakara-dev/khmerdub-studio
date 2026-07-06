@@ -28,6 +28,14 @@ class Settings(BaseSettings):
     data_directory: Path = Path("backend/data")
     database_url: str | None = None
 
+    # Queue engine (part 10, Scheduler / Retry Policy / Resource Manager).
+    queue_max_retries: int = Field(default=3, ge=0)
+    queue_ai_concurrency: int = Field(default=1, ge=1)
+    queue_render_concurrency: int = Field(default=1, ge=1)
+    queue_min_free_disk_bytes: int = Field(default=2 * 1024**3, ge=0)
+    queue_max_cpu_load_ratio: float = Field(default=0.9, gt=0.0)
+    queue_min_free_ram_bytes: int = Field(default=1024**3, ge=0)
+
     @model_validator(mode="after")
     def resolve_database_url(self) -> Self:
         """Derive the default SQLite URL from the configured data directory."""

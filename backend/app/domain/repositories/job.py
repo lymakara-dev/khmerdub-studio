@@ -30,6 +30,22 @@ class JobRepository(ABC):
         """Return jobs in the given status ordered by creation time."""
 
     @abstractmethod
+    def list_waiting(self) -> list[Job]:
+        """Return waiting jobs ordered by priority desc, then created_at asc.
+
+        This is the scheduler's selection order (part 10, Scheduler:
+        "Select next job ... Respect priorities").
+        """
+
+    @abstractmethod
+    def list_unfinished(self) -> list[Job]:
+        """Return jobs left ``running`` or ``validating`` by an unclean stop.
+
+        Used by startup recovery to find jobs interrupted mid-execution
+        (part 10, Failure Recovery: "Detect unfinished jobs").
+        """
+
+    @abstractmethod
     def delete(self, job_id: UUID) -> None:
         """Delete a job and all dependent rows in dependency order.
 

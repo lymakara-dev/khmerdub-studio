@@ -34,7 +34,10 @@ class Job(UuidPrimaryKeyMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(), nullable=False)
     stage: Mapped[str] = mapped_column(String(), nullable=False)
     progress: Mapped[float] = mapped_column(Float(), nullable=False, default=0.0)
-    priority: Mapped[int] = mapped_column(Integer(), nullable=False, default=0)
+    # Python-side default only (ADR-0008: priority "normal" = 10); no schema
+    # migration is required since SQLAlchemy applies this at INSERT time
+    # rather than as a DDL DEFAULT constraint.
+    priority: Mapped[int] = mapped_column(Integer(), nullable=False, default=10)
     retry_count: Mapped[int] = mapped_column(Integer(), nullable=False, default=0)
     error_code: Mapped[str | None] = mapped_column(String(), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text(), nullable=True)

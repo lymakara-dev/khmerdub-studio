@@ -9,6 +9,11 @@ from fastapi import FastAPI
 from backend.app.api.errors import register_exception_handlers
 from backend.app.api.middleware import RequestContextMiddleware
 from backend.app.api.router import api_router
+from backend.app.application.queue.engine import (
+    dispose_queue_engine,
+    initialize_queue_engine,
+)
+from backend.app.application.queue.recovery import run_startup_recovery
 from backend.app.config import Settings, get_settings
 from backend.app.infrastructure.database.session import (
     dispose_database,
@@ -29,6 +34,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         LOGGER.info("Backend startup started")
         try:
             initialize_database(app_settings)
+            initialize_queue_engine(app_settings)
+            recovery_report = run_startup_recovery()
+            LOGGER.info("Queue recovery report: %s", recovery_report)
         except Exception:
             LOGGER.exception("Backend startup failed")
             raise
@@ -36,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            dispose_queue_engine()
             dispose_database()
             LOGGER.info("Backend shutdown completed")
 
