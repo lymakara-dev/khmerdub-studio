@@ -6,11 +6,18 @@ import subprocess
 import sys
 from pathlib import Path
 
+from backend.app.infrastructure.database.backup import create_pre_migration_backup
+
 LOGGER = logging.getLogger(__name__)
 
 
 def run_database_migrations(database_url: str) -> None:
-    """Upgrade the configured database to the latest schema revision."""
+    """Upgrade the configured database to the latest schema revision.
+
+    An automatic backup of the existing SQLite database is taken first
+    (part 19, Backup); a failed backup aborts the migration.
+    """
+    create_pre_migration_backup(database_url)
     backend_directory = Path(__file__).resolve().parents[3]
     environment = os.environ.copy()
     environment["KHMERDUB_DATABASE_URL"] = database_url

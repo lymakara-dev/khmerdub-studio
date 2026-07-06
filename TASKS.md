@@ -93,12 +93,12 @@ report any conflict encountered, do not resolve silently.
 
 ## WP-3 — Migration Safety & Integrity (depends on WP-1; parallel with WP-2)
 
-* [ ] Automatic pre-migration backup using the SQLite backup API before
+* [x] Automatic pre-migration backup using the SQLite backup API before
   `upgrade` runs (part 19, Backup)
-* [ ] Integrity check helpers: foreign-key check, orphan detection, expired
+* [x] Integrity check helpers: foreign-key check, orphan detection, expired
   cache cleanup (part 19, Integrity Checks; retention rules per part 11 —
   purge only expired cache, never user data)
-* [ ] Tests for backup creation and integrity checks
+* [x] Tests for backup creation and integrity checks
 
 ---
 
@@ -304,6 +304,20 @@ Phase 4 notes:
     `/models/`.
 * WP-1 quality gate (lead-verified): `ruff` clean, `mypy --strict` clean
   (44 files), `pytest` 15 passed.
+* WP-3 (Migration Safety & Integrity) reviewed and accepted. Lead rulings:
+  * Backup location: `backups/` directory beside the database file,
+    timestamped `<stem>-<UTC>Z<suffix>` filenames — accepted; retention/
+    pruning deferred with the user-facing backup features (later phases).
+  * Fail-safe semantics accepted: backup failure (including a corrupt
+    existing file) aborts the migration; skips are logged for non-SQLite
+    URLs, in-memory, missing file, and schema-less file.
+  * Success log records `backups/<filename>` only — consistent with the
+    part 15 no-user-paths ruling from Phase 3.
+  * Integrity helpers take an `Engine` (maintenance operations, not
+    request-scoped work); orphan detection walks `Base.metadata` FKs so
+    new tables are covered automatically; expired-cache cleanup touches
+    only `cache_entries` rows with a past non-NULL `expires_at` (part 11
+    Data Retention).
 
 Do not store permanent documentation here.
 
