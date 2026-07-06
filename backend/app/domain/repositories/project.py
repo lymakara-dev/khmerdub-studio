@@ -22,6 +22,15 @@ class ProjectRepository(ABC):
         """Return every project ordered by creation time."""
 
     @abstractmethod
+    def list_recent(self) -> list[Project]:
+        """Return every project ordered by recency (ADR-0007).
+
+        Most recently opened projects come first; never-opened projects
+        follow, most recently updated first, with the identifier as the
+        deterministic tie-break.
+        """
+
+    @abstractmethod
     def delete(self, project_id: UUID) -> None:
         """Delete a project and all dependent rows in dependency order.
 

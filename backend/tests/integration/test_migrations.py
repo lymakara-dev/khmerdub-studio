@@ -64,14 +64,28 @@ def _current_revision(database_path: Path) -> str:
     return str(row[0])
 
 
+def _column_names(database_path: Path, table: str) -> set[str]:
+    """Return the column names of the supplied table."""
+    with sqlite3.connect(database_path) as connection:
+        rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
+    return {str(row[1]) for row in rows}
+
+
+def _index_names(database_path: Path, table: str) -> set[str]:
+    """Return the index names defined on the supplied table."""
+    with sqlite3.connect(database_path) as connection:
+        rows = connection.execute(f"PRAGMA index_list({table})").fetchall()
+    return {str(row[1]) for row in rows}
+
+
 def test_migration_upgrade_downgrade_upgrade(tmp_path: Path) -> None:
-    """The schema migration is fully reversible and re-appliable."""
+    """The schema migrations are fully reversible and re-appliable."""
     database_path = tmp_path / "application.sqlite3"
     database_url = f"sqlite:///{database_path}"
 
     _run_alembic(database_url, "upgrade", "head")
     assert _table_names(database_path) >= SCHEMA_TABLES
-    assert _current_revision(database_path) == "20260706_0002"
+    assert _current_revision(database_path) == "20260706_0003"
 
     _run_alembic(database_url, "downgrade", "20260703_0001")
     assert _table_names(database_path) & SCHEMA_TABLES == set()
@@ -79,4 +93,25 @@ def test_migration_upgrade_downgrade_upgrade(tmp_path: Path) -> None:
 
     _run_alembic(database_url, "upgrade", "head")
     assert _table_names(database_path) >= SCHEMA_TABLES
+    assert _current_revision(database_path) == "20260706_0003"
+
+
+def test_recency_migration_is_reversible(tmp_path: Path) -> None:
+    """Migration 0003 adds and removes the indexed recency column."""
+    database_path = tmp_path / "application.sqlite3"
+    database_url = f"sqlite:///{database_path}"
+
+    _run_alembic(database_url, "upgrade", "head")
+    assert "last_opened_at" in _column_names(database_path, "projects")
+    assert "ix_projects_last_opened_at" in _index_names(database_path, "projects")
+
+    _run_alembic(database_url, "downgrade", "20260706_0002")
+    assert "last_opened_at" not in _column_names(database_path, "projects")
+    assert "ix_projects_last_opened_at" not in _index_names(
+        database_path, "projects"
+    )
     assert _current_revision(database_path) == "20260706_0002"
+
+    _run_alembic(database_url, "upgrade", "head")
+    assert "last_opened_at" in _column_names(database_path, "projects")
+    assert _current_revision(database_path) == "20260706_0003"

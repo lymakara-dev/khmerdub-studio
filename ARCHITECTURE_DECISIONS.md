@@ -487,13 +487,113 @@ None required — first test framework in `frontend/`.
 
 ---
 
+# ADR-0007
+
+Title
+
+Database-Authoritative Projects (No Project File in v1)
+
+Date
+
+2026-07-06
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 5 implements project management (create, open, save, delete, recent).
+Handbook parts 11/19 make SQLite the store for project metadata, with a
+`root_path` pointing at the project's media directory. Part 12 reserves
+Open/Save Project native dialogs, and Phase 3 deferred the project file
+extension question to this phase. Part 20 defines five `/projects` REST
+endpoints and four `project:*` IPC commands, and the part 19 `projects`
+table has no recency column.
+
+---
+
+## Decision
+
+Projects are database records; no on-disk project file format is introduced
+in v1.
+
+Opening a project means selecting a database record (from the library or
+recent list) and loading it into application state. Creating a project
+takes a name and a root directory. Saving persists pending edits through
+`PATCH /projects/{id}`; because writes commit as they happen, `project:save`
+is an explicit flush of unsaved UI state, not a file write. `project:close`
+clears the active project from application state.
+
+Recency is tracked in a nullable `last_opened_at` column on `projects`
+(migration on top of the Phase 4 schema). Opening a project sets it;
+the recent list is the project list ordered by `last_opened_at` descending.
+No REST endpoints beyond part 20's five are added: `last_opened_at` is
+updated through `PATCH /projects/{id}` with a server-set timestamp trigger
+field, never a client-supplied time.
+
+The part 12 Open/Save Project dialogs remain path pickers, reserved for
+project metadata export/import (part 11, Backups) in a later phase.
+
+---
+
+## Alternatives Considered
+
+On-disk project file (e.g. `.kdub`) — rejected for v1: duplicates the
+database as a source of truth, and parts 11/19 already commit all project
+metadata to SQLite; a portable export format belongs to the backup/export
+work.
+
+Dedicated `POST /projects/{id}/open` endpoint — rejected: part 20's
+endpoint list is the contract; recency fits within PATCH semantics.
+
+---
+
+## Consequences
+
+Benefits
+
+One source of truth; no file/database synchronization
+
+Recent projects work with a single indexed column
+
+Part 20's API surface stays unchanged
+
+Risks
+
+Projects are not portable between machines until an export format exists;
+mitigated by the deferred metadata export deliverable.
+
+---
+
+## Migration Strategy
+
+One reversible Alembic migration adds `last_opened_at` (nullable, indexed)
+to `projects`.
+
+---
+
+## Related Documents
+
+11 Database Design (Backups)
+
+12 Electron IPC (File Dialogs)
+
+19 Database ERD & Schema Specification
+
+20 API & IPC Specification
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0007
-
 ADR-0008
+
+ADR-0009
 
 ...
 

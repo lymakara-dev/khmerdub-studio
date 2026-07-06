@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-⬜ Not Started
+🟡 In Progress
 
 ---
 
@@ -64,17 +64,17 @@ part 20.
 
 ## WP-1 — Backend Project API
 
-* [ ] Application-layer use cases (part 05: `app/application/`) for create,
+* [x] Application-layer use cases (part 05: `app/application/`) for create,
   get, list, update, delete project — orchestrating Phase 4 repositories
   via `session_scope`; no business logic in route handlers
-* [ ] `/api/v1/projects` routes per part 20 (list, create, get, patch,
+* [x] `/api/v1/projects` routes per part 20 (list, create, get, patch,
   delete) with part 20 envelopes, error codes, and request validation
-* [ ] Recent projects: decide and record how "recent" is tracked (needs a
+* [x] Recent projects: decide and record how "recent" is tracked (needs a
   lead ruling + possibly migration `0003` and an ADR if a column is added)
-* [ ] Delete uses the repository subtree-delete path; RESTRICT semantics
+* [x] Delete uses the repository subtree-delete path; RESTRICT semantics
   respected (no orphaned rows — verify with the Phase 4 integrity helpers
   in tests)
-* [ ] Integration tests for every endpoint including error paths
+* [x] Integration tests for every endpoint including error paths
 
 ## WP-2 — Project IPC & Shell Integration (depends on WP-1)
 
@@ -358,6 +358,43 @@ Phase 5 notes:
   use cases), and parts 06/13/21 (frontend service/state/UI). Open design
   questions are listed under Risks and require lead rulings before the
   affected checklist items are implemented.
+* Lead rulings on the carried design questions, recorded as ADR-0007
+  (Database-Authoritative Projects):
+  * No on-disk project file in v1 — the database is the sole source of
+    truth; the part 12 Open/Save Project dialogs stay reserved for a later
+    metadata export/import phase. No project file extension is defined.
+  * Recency: nullable indexed `last_opened_at` on `projects` via a
+    reversible migration `0003`; updated through `PATCH /projects/{id}`
+    with a server-set trigger field (client never supplies the timestamp);
+    recent list = projects ordered by `last_opened_at` descending. No
+    endpoints beyond part 20's five.
+  * `project:save` = explicit flush of pending UI edits via PATCH;
+    `project:close` = clear active project state. `project:open` = load a
+    DB record and set recency.
+* WP-1 (Backend Project API) reviewed and accepted: part 05 commands/
+  queries split (no services layer — five use cases over one repository),
+  use cases own the `session_scope` unit of work, routes only call use
+  cases and map errors. Migration `20260706_0003` adds nullable indexed
+  `last_opened_at`; reversibility covered by a dedicated test. Lead
+  rulings:
+  * PATCH recency trigger `mark_opened: bool` accepted; request models use
+    `extra="forbid"` so client-supplied timestamps are rejected with 422
+    (test-verified). PATCH `description: null` clears via
+    `model_fields_set`.
+  * List ordering `last_opened_at DESC NULLS LAST, updated_at DESC, id`
+    accepted; no pagination (part 20 defines none; local desktop DB).
+  * `PROJECT_NOT_FOUND` (404, recoverable) accepted as a part 20 registry
+    extension (registry is explicitly examples-only) per the convention
+    from earlier phases.
+  * No duplicate-name rejection: `projects` has no unique name constraint
+    in part 19 — correctly not invented.
+  * `thumbnail_path` is read-only in the API; production of thumbnails
+    belongs to a later phase (Asset Management).
+  * DELETE orphan test seeds every dependent table and asserts
+    `find_orphan_rows` is clean afterwards — exactly the Phase 4
+    integration intended.
+* WP-1 quality gate (lead-verified): `ruff` clean, `mypy --strict` clean
+  (88 files), `pytest` 55 passed.
 
 Do not store permanent documentation here.
 

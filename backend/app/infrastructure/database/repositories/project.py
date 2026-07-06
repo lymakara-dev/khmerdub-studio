@@ -20,6 +20,7 @@ def _to_domain(model: models.Project) -> Project:
         root_path=model.root_path,
         description=model.description,
         thumbnail_path=model.thumbnail_path,
+        last_opened_at=model.last_opened_at,
         id=model.id,
         created_at=model.created_at,
         updated_at=model.updated_at,
@@ -39,6 +40,7 @@ class SqliteProjectRepository(SqliteRepository, ProjectRepository):
         model.root_path = project.root_path
         model.description = project.description
         model.thumbnail_path = project.thumbnail_path
+        model.last_opened_at = project.last_opened_at
         self._session.flush()
         return _to_domain(model)
 
@@ -51,6 +53,15 @@ class SqliteProjectRepository(SqliteRepository, ProjectRepository):
         """Return every project ordered by creation time."""
         statement = select(models.Project).order_by(
             models.Project.created_at, models.Project.id
+        )
+        return [_to_domain(model) for model in self._session.scalars(statement)]
+
+    def list_recent(self) -> list[Project]:
+        """Return every project ordered by recency (ADR-0007)."""
+        statement = select(models.Project).order_by(
+            models.Project.last_opened_at.desc().nulls_last(),
+            models.Project.updated_at.desc(),
+            models.Project.id,
         )
         return [_to_domain(model) for model in self._session.scalars(statement)]
 

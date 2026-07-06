@@ -1,8 +1,9 @@
 """Project persistence model."""
 
+from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import String, Text
+from sqlalchemy import DateTime, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.infrastructure.database.base import Base
@@ -25,6 +26,9 @@ class Project(UuidPrimaryKeyMixin, TimestampMixin, Base):
     root_path: Mapped[str] = mapped_column(String(), nullable=False)
     description: Mapped[str | None] = mapped_column(Text(), nullable=True)
     thumbnail_path: Mapped[str | None] = mapped_column(String(), nullable=True)
+    last_opened_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
 
     videos: Mapped[list["Video"]] = relationship(back_populates="project")
     settings: Mapped[list["Setting"]] = relationship(back_populates="project")

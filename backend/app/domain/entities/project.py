@@ -13,6 +13,7 @@ class Project:
     root_path: str
     description: str | None = None
     thumbnail_path: str | None = None
+    last_opened_at: datetime | None = None
     id: UUID = field(default_factory=uuid4)
     created_at: datetime | None = None
     updated_at: datetime | None = None

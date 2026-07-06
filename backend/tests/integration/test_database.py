@@ -25,7 +25,7 @@ def test_database_initialization_applies_migration(tmp_path: Path) -> None:
         foreign_keys = connection.execute("PRAGMA foreign_keys").fetchone()
         journal_mode = connection.execute("PRAGMA journal_mode").fetchone()
 
-    assert revision == ("20260706_0002",)
+    assert revision == ("20260706_0003",)
     # Foreign keys are enabled per SQLAlchemy connection, not globally in SQLite.
     assert foreign_keys == (0,)
     assert journal_mode == ("wal",)
