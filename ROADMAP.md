@@ -28,7 +28,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 1     | Backend Foundation             | ✅ Complete    |
 | 2     | Frontend Foundation            | ✅ Complete    |
 | 3     | Electron Foundation            | ✅ Complete    |
-| 4     | Database & Persistence         | ⬜ Not Started |
+| 4     | Database & Persistence         | ✅ Complete    |
 | 5     | Project Management             | ⬜ Not Started |
 | 6     | Queue Engine                   | ⬜ Not Started |
 | 7     | Video Import                   | ⬜ Not Started |
@@ -56,7 +56,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 4 — Database & Persistence**
+**Phase 5 — Project Management**
 
 Status
 
@@ -139,6 +139,20 @@ Deliverables
 * IPC contract tests for every registered channel; unit tests for renderer clients (both transports), main-process backend client, handler sender validation, and dialog path sanitization — 108 tests
 * Quality gate: `npm test` 108/108, `tsc -b` clean, Vite and Electron builds pass, oxlint clean; live check (Electron boot → menu → backend spawn → /system over IPC → dialogs exposed → graceful quit persisting window state and flushing logs) passed
 
+## Phase 4 — Database & Persistence
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* Full application schema per handbook part 19: 15 SQLAlchemy 2.x typed ORM models (projects, videos, jobs, stage checkpoints, transcripts, segments, speakers, translations, voice assignments, TTS outputs, render jobs, assets, settings, cache entries, logs) with UUID primary keys, timestamps, RESTRICT-delete/CASCADE-update foreign keys, spec'd unique constraints, and a justified index set
+* Reversible Alembic migration on the Phase 1 baseline; upgrade → downgrade → upgrade integrity test
+* Domain layer per part 05: entity dataclasses and 8 aggregate repository interfaces with no FastAPI/SQLAlchemy imports; SQLite implementations with unit-of-work transactions (`session_scope`), ordered subtree deletes, settings/cache upserts, batch inserts, N+1 guard
+* Automatic pre-migration backup via the SQLite backup API (failure aborts migration); integrity helpers: foreign-key check, orphan detection, expired-cache cleanup
+* Quality gate: `ruff` clean, `mypy --strict` clean (79 files), `pytest` 42 passed
+
 ---
 
 # Phase Completion Rules
@@ -169,7 +183,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 4 — Database & Persistence**
+**Phase 5 — Project Management**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 

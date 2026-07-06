@@ -20,85 +20,80 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 4 — Database & Persistence**
+**Phase 5 — Project Management**
 
 Status
 
-🟡 In Progress
+⬜ Not Started
 
 ---
 
 # Sprint Goal
 
-Implement the full application schema and persistence layer defined by
-handbook parts 11 (Database Design) and 19 (ERD & Schema Specification):
-SQLAlchemy ORM models for every specified table, reversible Alembic
-migrations on top of the Phase 1 baseline, domain repository interfaces with
-SQLite implementations per part 05 (Repository Pattern), and migration-time
-safety (automatic pre-migration backup, integrity checks).
+Deliver end-to-end project management per IMPLEMENTATION_SPEC.md ("Project
+Management": Create, Open, Save, Delete, Recent Projects) on the Phase 4
+persistence layer: application-layer use cases (part 05), the part 20
+`/projects` REST endpoints, the reserved `project:*` IPC commands, and the
+frontend project library UI (parts 06/13/21).
 
-Definition of Done
+Definition of Done (per IMPLEMENTATION_SPEC.md: "Projects persist
+correctly.")
 
-* Every table in part 19 exists as an ORM model with the specified naming
-  rules (plural snake_case tables, UUID primary keys, `created_at` /
-  `updated_at` timestamps), constraints, and indexes.
-* One reversible Alembic migration chain on top of `20260703_0001`;
-  upgrade and downgrade both tested.
-* Domain repository interfaces (no SQLAlchemy imports in `domain/`) with
-  SQLite implementations in `infrastructure/database/` for every aggregate;
-  transactions per parts 11/19 (queue updates, checkpoint writes, bulk
-  imports commit atomically).
-* Automatic pre-migration backup via the SQLite backup API (part 19,
-  Backup); integrity check helpers (foreign-key check, orphan detection).
-* Tests verify constraints, foreign keys, cascade rules, and migration
-  integrity (part 11, Testing).
-* Quality gate: `ruff` clean, `mypy --strict` clean, `pytest` green.
+* `/api/v1/projects` implements GET (list), POST, GET/{id}, PATCH/{id},
+  DELETE/{id} per part 20, using part 20 envelopes and error registry
+  codes, backed by the Phase 4 repositories through application-layer use
+  cases (no repository access from route handlers).
+* Projects can be created, opened, renamed, deleted, and listed as recent
+  from the UI running in Electron; deleting a project follows the
+  repository delete-ordering path and never orphans rows.
+* `project:*` IPC commands (part 20: create/open/save/close) are typed,
+  sender-validated, and covered by contract tests.
+* Frontend service layer validates responses with Zod; project state lives
+  in the store per part 06.
+* Both quality gates green: backend `ruff` + `mypy --strict` + `pytest`;
+  frontend `npm test` + `tsc -b` + Vite/Electron builds + oxlint. Live
+  check in Electron passes.
 
 ---
 
 # Work Packages
 
 Work is split into packages assigned to sub-agents. Packages must respect
-the folder structure in handbook parts 03/05 and the schema in parts 11/19.
-Where parts 11 and 19 disagree, part 19 (implementation reference) governs —
-report any conflict encountered, do not resolve silently.
+the folder structure in handbook parts 03/05/06 and the API/IPC contract in
+part 20.
 
-## WP-1 — Schema & Migrations
+## WP-1 — Backend Project API
 
-* [x] ORM models for all part 19 tables: projects, videos, jobs,
-  stage_checkpoints, transcripts, transcript_segments, speakers,
-  translations, voice_assignments, tts_outputs, render_jobs, assets,
-  settings, cache_entries, logs
-* [x] Naming rules per part 19: plural snake_case tables, UUID primary keys,
-  `<table>_id` foreign keys, `created_at`/`updated_at` timestamps
-* [x] Constraints per part 19: FKs enforced, restrict deletes on active
-  jobs, unique `project_id + checksum` on videos, unique
-  `transcript_id + label` on speakers
-* [x] Indexes per parts 11/19 index strategy (justified, no large text
-  columns)
-* [x] Reversible Alembic migration(s); upgrade + downgrade tested
-* [x] Migration integrity test joins the suite
+* [ ] Application-layer use cases (part 05: `app/application/`) for create,
+  get, list, update, delete project — orchestrating Phase 4 repositories
+  via `session_scope`; no business logic in route handlers
+* [ ] `/api/v1/projects` routes per part 20 (list, create, get, patch,
+  delete) with part 20 envelopes, error codes, and request validation
+* [ ] Recent projects: decide and record how "recent" is tracked (needs a
+  lead ruling + possibly migration `0003` and an ADR if a column is added)
+* [ ] Delete uses the repository subtree-delete path; RESTRICT semantics
+  respected (no orphaned rows — verify with the Phase 4 integrity helpers
+  in tests)
+* [ ] Integration tests for every endpoint including error paths
 
-## WP-2 — Repository Layer (depends on WP-1)
+## WP-2 — Project IPC & Shell Integration (depends on WP-1)
 
-* [x] Domain repository interfaces in `app/domain/repositories/` (pure
-  Python; no FastAPI/SQLAlchemy imports per part 05)
-* [x] SQLite implementations in `app/infrastructure/database/` using
-  SQLAlchemy; parameterized queries only
-* [x] Session/transaction handling: atomic commits for queue updates,
-  checkpoint writes, and bulk imports (parts 11/19, Transactions)
-* [x] Lazy relationship loading; no N+1 patterns in list operations
-* [x] Integration tests: constraints, foreign keys, cascade rules exercised
-  through the repositories
+* [ ] `project:*` IPC commands per part 20 (create/open/save/close) —
+  typed contract entries, preload methods, sender-validated handlers;
+  semantics ruled by the lead before implementation (DB-backed projects;
+  Phase 3 ruling deferred the project-file format question to this phase)
+* [ ] Dialog integration: Open Project flows through the Phase 3
+  `dialog:*` pickers where a path is required
+* [ ] IPC contract tests extended to the new channels
 
-## WP-3 — Migration Safety & Integrity (depends on WP-1; parallel with WP-2)
+## WP-3 — Frontend Project Library (depends on WP-1; parallel with WP-2)
 
-* [x] Automatic pre-migration backup using the SQLite backup API before
-  `upgrade` runs (part 19, Backup)
-* [x] Integrity check helpers: foreign-key check, orphan detection, expired
-  cache cleanup (part 19, Integrity Checks; retention rules per part 11 —
-  purge only expired cache, never user data)
-* [x] Tests for backup creation and integrity checks
+* [ ] Project service + Zod schemas for the part 20 project envelope
+* [ ] Project state in the Zustand store / TanStack Query per part 06
+* [ ] Project library UI (parts 13/21): create, open, rename, delete,
+  recent projects list
+* [ ] Unit tests for service and state; component tests for the library
+  page
 
 ---
 
@@ -121,13 +116,19 @@ None
 # Risks
 
 * `IMPLEMENTATION_SPEC.md` uses an older phase numbering (its "Phase 2" is
-  Project Management). `ROADMAP.md` v2.0 and this file govern phase order:
-  the current phase is Phase 4 — Database & Persistence.
-* Handbook parts 11 and 19 disagree on details (e.g. part 11 `renders` vs
-  part 19 `render_jobs`; part 11 hangs `transcripts` off `jobs`, part 19's
-  ERD hangs them off `videos`). Ruling: part 19 is the implementation
-  reference and governs; conflicts are reported in sprint notes as they are
-  found.
+  Project Management — which is ROADMAP v2.0's Phase 5, the current phase).
+  `ROADMAP.md` v2.0 and this file govern phase order.
+* Open design questions carried into Phase 5, to be ruled by the lead
+  during WP planning/review:
+  * Project file format: Phase 3 deferred the Open/Save Project file
+    extension question to this phase. The database is the authoritative
+    store (part 19); whether "Open/Save Project" means DB records only or
+    an on-disk project file needs an explicit ruling (and an ADR if a file
+    format is introduced).
+  * Recent projects tracking: part 19's `projects` table has no
+    last-opened column; adding one requires migration `0003`.
+  * `project:save` / `project:close` semantics with a DB-authoritative
+    store.
 
 ---
 
@@ -150,6 +151,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 1 — Backend Foundation (all high and medium priority tasks; reviewed and committed in `e81ccdc`)
 * [x] Phase 2 — Frontend Foundation (WP-1 → WP-4; each package reviewed against the handbook; live IPC integration check passed)
 * [x] Phase 3 — Electron Foundation (WP-1 → WP-3: native dialogs, desktop shell services, frontend test foundation; 108 frontend tests; live shell check passed)
+* [x] Phase 4 — Database & Persistence (WP-1 → WP-3: schema & migrations, repository layer, migration safety & integrity; 42 backend tests; each package lead-reviewed and committed)
 
 ---
 
@@ -344,6 +346,18 @@ Phase 4 notes:
 * WP-2 quality gate (lead-verified): `ruff` clean, `mypy --strict` clean
   (79 files), `pytest` 42 passed (includes WP-3's suite); N+1 guarded by a
   query-count test with a `before_cursor_execute` listener.
+* Phase 4 closed: all three work packages reviewed and accepted; Definition
+  of Done met; milestone recorded in ROADMAP.md.
+
+Phase 5 notes:
+
+* Scope derivation: ROADMAP v2.0 names the phase; scope comes from
+  IMPLEMENTATION_SPEC.md's Project Management section (Create/Open/Save/
+  Delete/Recent; DoD "Projects persist correctly."), part 20 (`/projects`
+  REST endpoints, `project:*` IPC commands), part 05 (application-layer
+  use cases), and parts 06/13/21 (frontend service/state/UI). Open design
+  questions are listed under Risks and require lead rulings before the
+  affected checklist items are implemented.
 
 Do not store permanent documentation here.
 
@@ -351,9 +365,9 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 5 — Project Management** (per `ROADMAP.md` v2.0)
+**Phase 6 — Queue Engine** (per `ROADMAP.md` v2.0)
 
-Do not begin this phase until Phase 4 is complete.
+Do not begin this phase until Phase 5 is complete.
 
 ---
 
