@@ -81,14 +81,14 @@ report any conflict encountered, do not resolve silently.
 
 ## WP-2 — Repository Layer (depends on WP-1)
 
-* [ ] Domain repository interfaces in `app/domain/repositories/` (pure
+* [x] Domain repository interfaces in `app/domain/repositories/` (pure
   Python; no FastAPI/SQLAlchemy imports per part 05)
-* [ ] SQLite implementations in `app/infrastructure/database/` using
+* [x] SQLite implementations in `app/infrastructure/database/` using
   SQLAlchemy; parameterized queries only
-* [ ] Session/transaction handling: atomic commits for queue updates,
+* [x] Session/transaction handling: atomic commits for queue updates,
   checkpoint writes, and bulk imports (parts 11/19, Transactions)
-* [ ] Lazy relationship loading; no N+1 patterns in list operations
-* [ ] Integration tests: constraints, foreign keys, cascade rules exercised
+* [x] Lazy relationship loading; no N+1 patterns in list operations
+* [x] Integration tests: constraints, foreign keys, cascade rules exercised
   through the repositories
 
 ## WP-3 — Migration Safety & Integrity (depends on WP-1; parallel with WP-2)
@@ -318,6 +318,32 @@ Phase 4 notes:
     new tables are covered automatically; expired-cache cleanup touches
     only `cache_entries` rows with a past non-NULL `expires_at` (part 11
     Data Retention).
+* WP-2 (Repository Layer) reviewed and accepted: 8 aggregate interfaces
+  over 15 tables following the part 19 ERD nesting (Project; Video+assets;
+  Job+checkpoints+render_jobs; Transcript+segments+speakers;
+  Translation+voice_assignments+tts_outputs; Settings; Cache; Log), frozen
+  slotted domain dataclasses as carriers, SQLite implementations with
+  ORM/Core constructs only. Domain purity lead-verified (zero
+  FastAPI/SQLAlchemy imports under `app/domain/`). Lead rulings:
+  * Unit of work: `session_scope()` added to the existing session module —
+    commits on block completion, logs and rolls back on failure;
+    repositories flush but never commit, so multi-repository writes are a
+    single atomic unit. Accepted as the transaction mechanism required by
+    parts 11/19.
+  * Ordered subtree deletes (`deletion.py`) accepted as the repository-owned
+    delete path under RESTRICT-everywhere: child-first bulk DELETEs driven
+    by subqueries, idempotent for missing ids, inside the caller's
+    transaction.
+  * Settings/cache upserts implemented select-then-write inside the scope's
+    transaction, satisfying the WP-1 upsert ruling; `list_by_status` takes
+    a string (part 19 defines no status vocabulary — Queue Engine phase
+    will) and `get_checkpoint` returns the most recent row since
+    (job_id, stage) is indexed but not unique.
+  * WP-2's sub-agent run was interrupted by a session limit and resumed;
+    the resumed run finished the test suite. No WP-1 model defects found.
+* WP-2 quality gate (lead-verified): `ruff` clean, `mypy --strict` clean
+  (79 files), `pytest` 42 passed (includes WP-3's suite); N+1 guarded by a
+  query-count test with a `before_cursor_execute` listener.
 
 Do not store permanent documentation here.
 

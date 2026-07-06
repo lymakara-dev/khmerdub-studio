@@ -1,6 +1,8 @@
 """SQLAlchemy engine and session lifecycle."""
 
+import logging
 from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 from sqlalchemy import Engine, create_engine, event
@@ -8,6 +10,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.config import Settings
+
+LOGGER = logging.getLogger(__name__)
 
 _engine: Engine | None = None
 _session_factory: sessionmaker[Session] | None = None
@@ -79,5 +83,28 @@ def get_database_session() -> Generator[Session]:
     session = _session_factory()
     try:
         yield session
+    finally:
+        session.close()
+
+
+@contextmanager
+def session_scope() -> Generator[Session]:
+    """Provide a unit-of-work session with atomic commit semantics.
+
+    The session commits once the block completes and rolls back on any
+    failure, so multi-write operations (queue updates, checkpoint
+    writes, bulk imports) apply atomically (parts 11/19, Transactions).
+    """
+    if _session_factory is None:
+        raise RuntimeError("Database has not been initialized")
+
+    session = _session_factory()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        LOGGER.exception("Unit of work failed; rolling back transaction")
+        session.rollback()
+        raise
     finally:
         session.close()

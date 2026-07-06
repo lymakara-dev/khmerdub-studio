@@ -1,0 +1,57 @@
+"""Job repository interface."""
+
+from abc import ABC, abstractmethod
+from uuid import UUID
+
+from backend.app.domain.entities.job import Job, RenderJob, StageCheckpoint
+
+
+class JobRepository(ABC):
+    """Persistence boundary for the job aggregate.
+
+    Covers jobs, their stage checkpoints, and their render jobs
+    (part 19 ERD: jobs own stage checkpoints and render jobs).
+    """
+
+    @abstractmethod
+    def save(self, job: Job) -> Job:
+        """Insert or update a job and return the persisted state."""
+
+    @abstractmethod
+    def get(self, job_id: UUID) -> Job | None:
+        """Return the job with the given identifier, if present."""
+
+    @abstractmethod
+    def list_for_video(self, video_id: UUID) -> list[Job]:
+        """Return a video's jobs ordered by creation time."""
+
+    @abstractmethod
+    def list_by_status(self, status: str) -> list[Job]:
+        """Return jobs in the given status ordered by creation time."""
+
+    @abstractmethod
+    def delete(self, job_id: UUID) -> None:
+        """Delete a job and all dependent rows in dependency order.
+
+        The operation is a no-op when the job does not exist.
+        """
+
+    @abstractmethod
+    def save_checkpoint(self, checkpoint: StageCheckpoint) -> StageCheckpoint:
+        """Insert or update a stage checkpoint and return the persisted state."""
+
+    @abstractmethod
+    def get_checkpoint(self, job_id: UUID, stage: str) -> StageCheckpoint | None:
+        """Return the most recent checkpoint for a job stage, if present."""
+
+    @abstractmethod
+    def list_checkpoints(self, job_id: UUID) -> list[StageCheckpoint]:
+        """Return a job's stage checkpoints ordered by creation time."""
+
+    @abstractmethod
+    def save_render_job(self, render_job: RenderJob) -> RenderJob:
+        """Insert or update a render job and return the persisted state."""
+
+    @abstractmethod
+    def list_render_jobs(self, job_id: UUID) -> list[RenderJob]:
+        """Return a job's render jobs ordered by creation time."""
