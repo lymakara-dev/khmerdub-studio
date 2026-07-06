@@ -111,16 +111,16 @@ the folder structure in handbook parts 03/05/06, the queue design in part
 * [x] Integration tests: endpoints incl. error paths; SSE stream delivers
   engine events
 
-## WP-3 — Queue IPC & Event Bridge (depends on WP-2)
+## WP-3 — Queue IPC & Event Bridge (depends on WP-2) ✅
 
-* [ ] Main process subscribes to the backend SSE stream and re-publishes
+* [x] Main process subscribes to the backend SSE stream and re-publishes
   the part 20 read-only events (queue.updated, job.created/started/
   completed/failed, stage.started/completed, progress.updated) to the
   renderer over the existing event channel pattern
-* [ ] `queue:*` IPC commands (start/pause/resume/cancel) — typed,
+* [x] `queue:*` IPC commands (start/pause/resume/cancel) — typed,
   sender-validated proxies to the queue endpoints; jobs/queue-status data
   proxy channels following the established per-endpoint pattern
-* [ ] Contract tests extended: commands, proxies, and event forwarding
+* [x] Contract tests extended: commands, proxies, and event forwarding
 
 ## WP-4 — Queue Page UI (depends on WP-3)
 
@@ -565,6 +565,27 @@ Phase 6 notes:
   * 132 backend tests / `ruff` / `mypy --strict` (93 files) green at
     commit time; full suite and the new SSE test rerun several times to
     rule out flakiness (following WP-1's precedent).
+* WP-3 reviewed and accepted (`9f8d6f8`). Lead rulings:
+  * `queue:retry` accepted as an extension channel: parts 12/20's
+    `queue:*` lists predate WP-2's five-action queue surface and name
+    only start/pause/resume/cancel; retry completes the set the Phase 6
+    DoD and part 20's REST endpoints require, following the same
+    accepted-extension convention as `backend:get-status`.
+  * Queue event payloads stay typed `unknown` on the IPC surface (not
+    per-event interfaces) — consistent with the established rule that
+    the main process is transport-only and Zod validation belongs to the
+    renderer service layer, even though the backend shapes are already
+    known from WP-1/WP-2.
+  * SSE reconnection: the main process's `SseClient` retries unconditionally
+    on any drop (bad status, network error, clean end) after a fixed
+    delay, so backend restarts and startup races are ordinary retries,
+    not special-cased. `stop()` was fixed during WP-3's own testing so it
+    settles even when called while the client is asleep between
+    reconnects (a pending wait had nothing left to resolve it otherwise).
+  * 372 frontend tests / `tsc -b` (app + electron) / oxlint (pre-existing
+    `button.tsx` warning only) green at commit time; full suite rerun
+    several times to rule out flakiness in the reconnect/event-forwarding
+    tests.
 
 Do not store permanent documentation here.
 
