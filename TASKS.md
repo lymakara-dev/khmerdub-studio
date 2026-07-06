@@ -78,13 +78,15 @@ part 20.
 
 ## WP-2 — Project IPC & Shell Integration (depends on WP-1)
 
-* [ ] `project:*` IPC commands per part 20 (create/open/save/close) —
+* [x] `project:*` IPC commands per part 20 (create/open/save/close) —
   typed contract entries, preload methods, sender-validated handlers;
   semantics ruled by the lead before implementation (DB-backed projects;
   Phase 3 ruling deferred the project-file format question to this phase)
-* [ ] Dialog integration: Open Project flows through the Phase 3
-  `dialog:*` pickers where a path is required
-* [ ] IPC contract tests extended to the new channels
+* [x] Dialog integration: Open Project flows through the Phase 3
+  `dialog:*` pickers where a path is required (per ADR-0007, opening is
+  selecting a DB record — no path is required; the create flow's root
+  directory picker is WP-3 UI work using the existing dialog channels)
+* [x] IPC contract tests extended to the new channels
 
 ## WP-3 — Frontend Project Library (depends on WP-1; parallel with WP-2)
 
@@ -395,6 +397,42 @@ Phase 5 notes:
     integration intended.
 * WP-1 quality gate (lead-verified): `ruff` clean, `mypy --strict` clean
   (88 files), `pytest` 55 passed.
+* Sequencing amendment: WP-2 and WP-3 were planned parallel but share the
+  preload surface (the data bridge is per-endpoint: contract + preload +
+  handlers live in `electron/`), so they ran sequentially — WP-2 owns all
+  electron-side changes including the five project data-proxy channels;
+  WP-3 is renderer-only.
+* WP-2 (Project IPC & Shell Integration) reviewed and accepted: five data
+  proxies (`backend:list/create/get/update/delete-project`) following the
+  established proxy pattern, four part 20 shell commands with ADR-0007
+  semantics, closure-scoped active-project store owned by the composition
+  root (ids-only logging), `composeWindowTitle` applied on success paths
+  only. `BackendHttpClient` generalized to GET/POST/PATCH/DELETE with one
+  private request path; bodies never logged. Lead rulings on reported
+  calls:
+  * Preload naming split accepted: shell commands take part 12's names
+    (`createProject`, `openProject`, `saveProject`, `closeProject`); data
+    proxies use `…ProjectRecord` names per ADR-0007's "projects are
+    database records".
+  * `project:create` sharing the POST handler with the data proxy
+    accepted (creating never opens under ADR-0007).
+  * Malformed-2xx handling accepted: `project:open` fails loudly with
+    `INVALID_RESPONSE` (state update is the command's core semantic);
+    `project:save` forwards the response and skips the snapshot refresh.
+  * `project:save` refreshing the active snapshot on rename, rejecting
+    `mark_opened` (saving is not opening), and never touching state on
+    failure — all accepted.
+  * Title format `"<name> — KhmerDub Studio"` accepted (no handbook spec;
+    matches index.html default when closed).
+  * Lead-authorized exception: the WP-2 agent updated the mock helper in
+    `src/services/ipc-client.test.ts` (renderer file) because the widened
+    `KhmerDubApi` type broke its mock — plumbing only, no behavioral test
+    changes.
+  * The WP-2 sub-agent run was interrupted by a session limit and resumed
+    to finish test coverage.
+* WP-2 quality gate (lead-verified): `npm test` 190/190 (9 files),
+  `tsc -b` clean, Vite and Electron builds pass, oxlint clean
+  (pre-existing `button.tsx` warning only).
 
 Do not store permanent documentation here.
 

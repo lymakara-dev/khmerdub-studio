@@ -59,6 +59,15 @@ describe("exposed surface", () => {
         "getBackendStatus",
         "getHealth",
         "getSystem",
+        "listProjectRecords",
+        "createProjectRecord",
+        "getProjectRecord",
+        "updateProjectRecord",
+        "deleteProjectRecord",
+        "createProject",
+        "openProject",
+        "saveProject",
+        "closeProject",
         "showOpenProjectDialog",
         "showSaveProjectDialog",
         "showImportVideosDialog",
@@ -74,27 +83,75 @@ describe("exposed surface", () => {
 });
 
 describe("request methods invoke their contract channels", () => {
-  const cases: readonly (readonly [string, () => Promise<unknown>])[] = [
-    [IPC_CHANNELS.backendGetStatus, () => api.getBackendStatus()],
-    [IPC_CHANNELS.backendGetHealth, () => api.getHealth()],
-    [IPC_CHANNELS.backendGetSystem, () => api.getSystem()],
-    [IPC_CHANNELS.dialogOpenProject, () => api.showOpenProjectDialog()],
-    [IPC_CHANNELS.dialogSaveProject, () => api.showSaveProjectDialog()],
-    [IPC_CHANNELS.dialogImportVideos, () => api.showImportVideosDialog()],
+  const PROJECT_ID = "0b6f39c4-8a9e-4a8c-9c1e-2f7d4b1a5e3d";
+  const createPayload = {
+    name: "Demo Project",
+    root_path: "/media/demo",
+    description: null,
+  };
+  const updatePayload = { name: "Renamed", mark_opened: true };
+  const savePayload = { description: "Edited" };
+
+  /** [channel, expected invoke arguments after the channel, call]. */
+  const cases: readonly (readonly [
+    string,
+    readonly unknown[],
+    () => Promise<unknown>,
+  ])[] = [
+    [IPC_CHANNELS.backendGetStatus, [], () => api.getBackendStatus()],
+    [IPC_CHANNELS.backendGetHealth, [], () => api.getHealth()],
+    [IPC_CHANNELS.backendGetSystem, [], () => api.getSystem()],
+    [IPC_CHANNELS.backendListProjects, [], () => api.listProjectRecords()],
+    [
+      IPC_CHANNELS.backendCreateProject,
+      [createPayload],
+      () => api.createProjectRecord(createPayload),
+    ],
+    [
+      IPC_CHANNELS.backendGetProject,
+      [PROJECT_ID],
+      () => api.getProjectRecord(PROJECT_ID),
+    ],
+    [
+      IPC_CHANNELS.backendUpdateProject,
+      [PROJECT_ID, updatePayload],
+      () => api.updateProjectRecord(PROJECT_ID, updatePayload),
+    ],
+    [
+      IPC_CHANNELS.backendDeleteProject,
+      [PROJECT_ID],
+      () => api.deleteProjectRecord(PROJECT_ID),
+    ],
+    [
+      IPC_CHANNELS.projectCreate,
+      [createPayload],
+      () => api.createProject(createPayload),
+    ],
+    [IPC_CHANNELS.projectOpen, [PROJECT_ID], () => api.openProject(PROJECT_ID)],
+    [
+      IPC_CHANNELS.projectSave,
+      [PROJECT_ID, savePayload],
+      () => api.saveProject(PROJECT_ID, savePayload),
+    ],
+    [IPC_CHANNELS.projectClose, [], () => api.closeProject()],
+    [IPC_CHANNELS.dialogOpenProject, [], () => api.showOpenProjectDialog()],
+    [IPC_CHANNELS.dialogSaveProject, [], () => api.showSaveProjectDialog()],
+    [IPC_CHANNELS.dialogImportVideos, [], () => api.showImportVideosDialog()],
     [
       IPC_CHANNELS.dialogSelectExportFolder,
+      [],
       () => api.showExportFolderDialog(),
     ],
   ];
 
-  it.each(cases)("%s", async (channel, callMethod) => {
+  it.each(cases)("%s", async (channel, args, callMethod) => {
     mocks.invoke.mockClear();
     const envelope = { ok: true, data: { cancelled: true } };
     mocks.invoke.mockResolvedValue(envelope);
 
     const result = await callMethod();
 
-    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith(channel);
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith(channel, ...args);
     expect(result).toBe(envelope);
   });
 });

@@ -10,6 +10,7 @@ import * as path from "node:path";
 
 import { app, dialog, BrowserWindow } from "electron";
 
+import { createActiveProjectStore } from "./active-project";
 import { BackendManager } from "./backend-manager";
 import { createShellConfig, type ShellConfig } from "./config";
 import { IPC_EVENTS, type BackendStatus } from "./ipc/contract";
@@ -54,6 +55,10 @@ async function runApplication(): Promise<void> {
   }
 
   const backend = new BackendManager(config.backend);
+  // Shell-side active project state (Phase 5 WP-2; ADR-0007). Owned by
+  // the composition root so future phases can read it alongside the IPC
+  // handlers that mutate it.
+  const activeProjects = createActiveProjectStore();
   let mainWindow: BrowserWindow | null = null;
   let quitting = false;
 
@@ -110,7 +115,7 @@ async function runApplication(): Promise<void> {
 
   await app.whenReady();
   installApplicationMenu(config);
-  registerIpcHandlers(config, backend);
+  registerIpcHandlers(config, backend, activeProjects);
 
   // Start the backend and open the window in parallel: the UI must not
   // block on backend startup (part 15, Startup Performance).

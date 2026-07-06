@@ -57,6 +57,21 @@ describe("IPC command channels", () => {
     expect(IPC_CHANNELS.backendGetHealth).toBe("backend:get-health");
     expect(IPC_CHANNELS.backendGetSystem).toBe("backend:get-system");
   });
+
+  it("include the five project data proxy channels (Phase 5 WP-2)", () => {
+    expect(IPC_CHANNELS.backendListProjects).toBe("backend:list-projects");
+    expect(IPC_CHANNELS.backendCreateProject).toBe("backend:create-project");
+    expect(IPC_CHANNELS.backendGetProject).toBe("backend:get-project");
+    expect(IPC_CHANNELS.backendUpdateProject).toBe("backend:update-project");
+    expect(IPC_CHANNELS.backendDeleteProject).toBe("backend:delete-project");
+  });
+
+  it("include the four part 20 project shell commands", () => {
+    expect(IPC_CHANNELS.projectCreate).toBe("project:create");
+    expect(IPC_CHANNELS.projectOpen).toBe("project:open");
+    expect(IPC_CHANNELS.projectSave).toBe("project:save");
+    expect(IPC_CHANNELS.projectClose).toBe("project:close");
+  });
 });
 
 describe("IPC event channels", () => {

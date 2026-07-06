@@ -9,6 +9,7 @@
 
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 
+import { composeWindowTitle, type ActiveProjectStore } from "../active-project";
 import { BackendHttpClient } from "../backend-client";
 import type { BackendManager } from "../backend-manager";
 import type { ShellConfig } from "../config";
@@ -28,6 +29,13 @@ import {
   type DialogFilesResult,
   type IpcResult,
 } from "./contract";
+import {
+  checkCreateProjectArgs,
+  checkProjectIdArgs,
+  checkSaveProjectArgs,
+  checkUpdateProjectArgs,
+  extractProjectFromEnvelope,
+} from "./project-payloads";
 
 const logger = createLogger("ipc");
 
@@ -58,9 +66,9 @@ function untrustedSenderResult<T>(): IpcResult<T> {
 
 /**
  * Structured rejection for unexpected payloads (part 12, Payload
- * Validation: "Validate every payload"). The dialog channels are
- * zero-argument by design, so any supplied argument is rejected before
- * a dialog is shown.
+ * Validation: "Validate every payload"). The dialog channels,
+ * `backend:list-projects`, and `project:close` are zero-argument by
+ * design, so any supplied argument is rejected before any work happens.
  */
 function invalidPayloadResult<T>(channel: string): IpcResult<T> {
   logger.warn(`Rejected unexpected payload on zero-argument channel ${channel}`);
@@ -74,8 +82,44 @@ function invalidPayloadResult<T>(channel: string): IpcResult<T> {
   };
 }
 
+/**
+ * Structured rejection for malformed payloads on channels that take
+ * arguments (part 12, Payload Validation). The reason is machine-readable
+ * and never contains payload values — ids and reasons only (part 15).
+ */
+function malformedPayloadResult<T>(channel: string, reason: string): IpcResult<T> {
+  logger.warn(`Rejected malformed payload on ${channel}: ${reason}`);
+  return {
+    ok: false,
+    error: {
+      code: "IPC_INVALID_PAYLOAD",
+      message: "The request payload is invalid.",
+      details: { reason },
+      recoverable: false,
+    },
+  };
+}
+
+/** True for a 2xx status: the part 20 envelope carries data, not an error. */
+function isSuccessStatus(status: number): boolean {
+  return status >= 200 && status < 300;
+}
+
+/** Apply `title` to every open shell window (project:open/save/close). */
+function applyWindowTitle(title: string): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) {
+      window.setTitle(title);
+    }
+  }
+}
+
 /** Register all main-process IPC handlers. */
-export function registerIpcHandlers(config: ShellConfig, backend: BackendManager): void {
+export function registerIpcHandlers(
+  config: ShellConfig,
+  backend: BackendManager,
+  activeProjects: ActiveProjectStore,
+): void {
   const client = new BackendHttpClient(config.backend);
 
   ipcMain.handle(
@@ -114,6 +158,148 @@ export function registerIpcHandlers(config: ShellConfig, backend: BackendManager
     },
   );
 
+  // Phase 5 WP-2 project data proxies (part 20, /projects): each channel
+  // forwards one REST endpoint through the main-process client with the
+  // part 20 API timeout (30s), following the backend:get-health /
+  // backend:get-system pattern. Envelopes are forwarded raw; Zod stays
+  // in the renderer service layer.
+  const apiTimeoutMs = config.backend.apiRequestTimeoutMs;
+
+  ipcMain.handle(
+    IPC_CHANNELS.backendListProjects,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      if (args.length > 0) {
+        return Promise.resolve(invalidPayloadResult(IPC_CHANNELS.backendListProjects));
+      }
+      return client.get("/projects", apiTimeoutMs);
+    },
+  );
+
+  registerCreateProjectHandler(config, IPC_CHANNELS.backendCreateProject, client);
+
+  registerProjectIdHandler(config, IPC_CHANNELS.backendGetProject, (projectId) =>
+    client.get(`/projects/${projectId}`, apiTimeoutMs),
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.backendUpdateProject,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkUpdateProjectArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(
+          malformedPayloadResult(IPC_CHANNELS.backendUpdateProject, check.reason),
+        );
+      }
+      const { projectId, updates } = check.value;
+      return client.patch(`/projects/${projectId}`, updates, apiTimeoutMs);
+    },
+  );
+
+  registerProjectIdHandler(config, IPC_CHANNELS.backendDeleteProject, (projectId) =>
+    client.delete(`/projects/${projectId}`, apiTimeoutMs),
+  );
+
+  // Phase 5 WP-2 project shell commands (part 20, project:*) with the
+  // ADR-0007 semantics ruled in TASKS.md: create = new database record;
+  // open = load record + set recency + become the active project;
+  // save = explicit flush of pending edits; close = clear active state.
+  // Active state and the window title change only on backend success.
+  registerCreateProjectHandler(config, IPC_CHANNELS.projectCreate, client);
+
+  registerProjectIdHandler(config, IPC_CHANNELS.projectOpen, async (projectId) => {
+    const result = await client.patch(
+      `/projects/${projectId}`,
+      { mark_opened: true },
+      apiTimeoutMs,
+    );
+    if (!result.ok || !isSuccessStatus(result.data.status)) {
+      // Forward the transport error or backend error envelope untouched;
+      // the active project never changes on failure.
+      logger.warn(`project:open failed for project ${projectId}`);
+      return result;
+    }
+    const project = extractProjectFromEnvelope(result.data.payload);
+    if (project === null) {
+      logger.error(
+        `project:open: backend success envelope carried no project (project ${projectId})`,
+      );
+      return {
+        ok: false,
+        error: {
+          code: "INVALID_RESPONSE",
+          message: "The backend response did not contain a project.",
+          recoverable: false,
+        },
+      };
+    }
+    activeProjects.setActive({
+      id: project.id,
+      name: project.name,
+      rootPath: project.rootPath,
+    });
+    applyWindowTitle(composeWindowTitle(config.appName, activeProjects.getActive()));
+    logger.info(`project:open activated project ${projectId}`);
+    return result;
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.projectSave,
+    async (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return untrustedSenderResult();
+      }
+      const check = checkSaveProjectArgs(args);
+      if (!check.ok) {
+        return malformedPayloadResult(IPC_CHANNELS.projectSave, check.reason);
+      }
+      const { projectId, edits } = check.value;
+      const result = await client.patch(`/projects/${projectId}`, edits, apiTimeoutMs);
+      if (!result.ok || !isSuccessStatus(result.data.status)) {
+        logger.warn(`project:save failed for project ${projectId}`);
+        return result;
+      }
+      // Saving the active project may rename it: refresh the recorded
+      // snapshot and the window title from the backend's response. A
+      // save for a non-active project leaves shell state untouched.
+      const active = activeProjects.getActive();
+      const project = extractProjectFromEnvelope(result.data.payload);
+      if (active !== null && project !== null && project.id === active.id) {
+        activeProjects.setActive({
+          id: project.id,
+          name: project.name,
+          rootPath: project.rootPath,
+        });
+        applyWindowTitle(
+          composeWindowTitle(config.appName, activeProjects.getActive()),
+        );
+      }
+      logger.info(`project:save flushed edits for project ${projectId}`);
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.projectClose,
+    (event, ...args: unknown[]): IpcResult<null> => {
+      if (!isTrustedSender(config, event)) {
+        return untrustedSenderResult();
+      }
+      if (args.length > 0) {
+        return invalidPayloadResult(IPC_CHANNELS.projectClose);
+      }
+      activeProjects.clear();
+      applyWindowTitle(composeWindowTitle(config.appName, null));
+      logger.info("project:close cleared the active project");
+      return { ok: true, data: null };
+    },
+  );
+
   // WP-1 native file dialogs (part 12, File Dialogs). Each handler
   // validates the sender, rejects unexpected payloads (the channels are
   // zero-argument), and parents the dialog to the focused window when
@@ -128,6 +314,57 @@ export function registerIpcHandlers(config: ShellConfig, backend: BackendManager
   );
 
   logger.info("IPC handlers registered");
+}
+
+/**
+ * Register one channel whose single argument is a project id, with the
+ * shared sender and payload guards (part 12). Used by the id-addressed
+ * data proxies and by `project:open`.
+ */
+function registerProjectIdHandler(
+  config: ShellConfig,
+  channel: string,
+  handle: (projectId: string) => Promise<IpcResult<BackendHttpResponse>>,
+): void {
+  ipcMain.handle(
+    channel,
+    (event: IpcMainInvokeEvent, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkProjectIdArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(malformedPayloadResult(channel, check.reason));
+      }
+      return handle(check.value);
+    },
+  );
+}
+
+/**
+ * Register one create-project channel. `backend:create-project` (data
+ * proxy) and `project:create` (part 20 shell command) share the exact
+ * POST /projects semantics under ADR-0007: creating never opens, so
+ * neither channel touches active-project state.
+ */
+function registerCreateProjectHandler(
+  config: ShellConfig,
+  channel: string,
+  client: BackendHttpClient,
+): void {
+  ipcMain.handle(
+    channel,
+    (event: IpcMainInvokeEvent, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkCreateProjectArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(malformedPayloadResult(channel, check.reason));
+      }
+      return client.post("/projects", check.value, config.backend.apiRequestTimeoutMs);
+    },
+  );
 }
 
 /** Register one zero-argument dialog channel with the shared guards. */
@@ -155,6 +392,15 @@ export function unregisterIpcHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.backendGetStatus);
   ipcMain.removeHandler(IPC_CHANNELS.backendGetHealth);
   ipcMain.removeHandler(IPC_CHANNELS.backendGetSystem);
+  ipcMain.removeHandler(IPC_CHANNELS.backendListProjects);
+  ipcMain.removeHandler(IPC_CHANNELS.backendCreateProject);
+  ipcMain.removeHandler(IPC_CHANNELS.backendGetProject);
+  ipcMain.removeHandler(IPC_CHANNELS.backendUpdateProject);
+  ipcMain.removeHandler(IPC_CHANNELS.backendDeleteProject);
+  ipcMain.removeHandler(IPC_CHANNELS.projectCreate);
+  ipcMain.removeHandler(IPC_CHANNELS.projectOpen);
+  ipcMain.removeHandler(IPC_CHANNELS.projectSave);
+  ipcMain.removeHandler(IPC_CHANNELS.projectClose);
   ipcMain.removeHandler(IPC_CHANNELS.dialogOpenProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogSaveProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogImportVideos);

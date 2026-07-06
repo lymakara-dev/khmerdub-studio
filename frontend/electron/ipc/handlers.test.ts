@@ -6,19 +6,26 @@
  * - registration under the shared contract name,
  * - sender validation (non-main frames and untrusted origins are
  *   rejected with IPC_SENDER_REJECTED before any work happens),
- * - payload rejection on the zero-argument dialog channels
- *   (IPC_INVALID_PAYLOAD),
+ * - payload rejection (IPC_INVALID_PAYLOAD) on the zero-argument
+ *   channels and on malformed project ids/payloads,
  * - the part 20 timeouts forwarded to the backend client
- *   (health 5s, API 30s).
+ *   (health 5s, API 30s),
+ * - the ADR-0007 project shell commands: active-project state
+ *   transitions and window title updates on success only.
  *
  * The `electron` module and the collaborators owned by other suites
  * (backend-client, dialogs) are mocked; sender-validation logic runs
- * for real via window-manager's allow-list.
+ * for real via window-manager's allow-list, and the active-project
+ * store is the real module.
  */
 
 import type { IpcMainInvokeEvent } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  createActiveProjectStore,
+  type ActiveProjectStore,
+} from "../active-project";
 import type { BackendManager } from "../backend-manager";
 import type { ShellConfig } from "../config";
 import {
@@ -32,7 +39,11 @@ const mocks = vi.hoisted(() => ({
   ipcHandle: vi.fn(),
   ipcRemoveHandler: vi.fn(),
   getFocusedWindow: vi.fn((): unknown => null),
+  getAllWindows: vi.fn((): unknown[] => []),
   clientGet: vi.fn(),
+  clientPost: vi.fn(),
+  clientPatch: vi.fn(),
+  clientDelete: vi.fn(),
   showOpenProjectDialog: vi.fn(),
   showSaveProjectDialog: vi.fn(),
   showImportVideosDialog: vi.fn(),
@@ -44,12 +55,18 @@ vi.mock("electron", () => ({
   shell: {},
   dialog: {},
   ipcMain: { handle: mocks.ipcHandle, removeHandler: mocks.ipcRemoveHandler },
-  BrowserWindow: { getFocusedWindow: mocks.getFocusedWindow },
+  BrowserWindow: {
+    getFocusedWindow: mocks.getFocusedWindow,
+    getAllWindows: mocks.getAllWindows,
+  },
 }));
 
 vi.mock("../backend-client", () => ({
   BackendHttpClient: class {
     get = mocks.clientGet;
+    post = mocks.clientPost;
+    patch = mocks.clientPatch;
+    delete = mocks.clientDelete;
   },
 }));
 
@@ -105,6 +122,46 @@ const backendManager = {
   getStatus: () => backendStatus,
 } as unknown as BackendManager;
 
+/** Register the handlers with a fresh active-project store. */
+function register(config: ShellConfig = createConfig()): ActiveProjectStore {
+  const store = createActiveProjectStore();
+  registerIpcHandlers(config, backendManager, store);
+  return store;
+}
+
+const PROJECT_ID = "0b6f39c4-8a9e-4a8c-9c1e-2f7d4b1a5e3d";
+const OTHER_PROJECT_ID = "7f1c2d3e-4b5a-4c6d-8e9f-0a1b2c3d4e5f";
+
+/** Part 20 project record as returned by the backend (WP-1 shape). */
+const projectRecord = {
+  id: PROJECT_ID,
+  name: "Demo Project",
+  root_path: "/media/demo",
+  description: null,
+  thumbnail_path: null,
+  last_opened_at: "2026-07-06T00:00:00Z",
+  created_at: "2026-07-06T00:00:00Z",
+  updated_at: "2026-07-06T00:00:00Z",
+};
+
+const projectEnvelope = { success: true, data: projectRecord, meta: {} };
+
+const proxiedProject = {
+  ok: true,
+  data: { status: 200, requestId: "req-1", payload: projectEnvelope },
+};
+
+const createPayload = {
+  name: "Demo Project",
+  root_path: "/media/demo",
+  description: "A demo",
+};
+
+/** Window stub capturing title updates. */
+function fakeWindow(): { isDestroyed: () => boolean; setTitle: ReturnType<typeof vi.fn> } {
+  return { isDestroyed: () => false, setTitle: vi.fn() };
+}
+
 /** Event whose sender frame is the main frame at a trusted URL. */
 function trustedEvent(url = `${DEV_SERVER_URL}/`): IpcMainInvokeEvent {
   const mainFrame = { url };
@@ -154,6 +211,15 @@ const IMPLEMENTED_CHANNELS = [
   IPC_CHANNELS.backendGetStatus,
   IPC_CHANNELS.backendGetHealth,
   IPC_CHANNELS.backendGetSystem,
+  IPC_CHANNELS.backendListProjects,
+  IPC_CHANNELS.backendCreateProject,
+  IPC_CHANNELS.backendGetProject,
+  IPC_CHANNELS.backendUpdateProject,
+  IPC_CHANNELS.backendDeleteProject,
+  IPC_CHANNELS.projectCreate,
+  IPC_CHANNELS.projectOpen,
+  IPC_CHANNELS.projectSave,
+  IPC_CHANNELS.projectClose,
   IPC_CHANNELS.dialogOpenProject,
   IPC_CHANNELS.dialogSaveProject,
   IPC_CHANNELS.dialogImportVideos,
@@ -169,9 +235,16 @@ const DIALOG_CHANNEL_MOCKS = [
 
 beforeEach(() => {
   mocks.getFocusedWindow.mockReturnValue(null);
+  mocks.getAllWindows.mockReturnValue([]);
   mocks.clientGet.mockResolvedValue({
     ok: true,
     data: { status: 200, payload: {} },
+  });
+  mocks.clientPost.mockResolvedValue(proxiedProject);
+  mocks.clientPatch.mockResolvedValue(proxiedProject);
+  mocks.clientDelete.mockResolvedValue({
+    ok: true,
+    data: { status: 200, payload: { success: true, data: null, meta: {} } },
   });
   for (const [, dialogMock] of DIALOG_CHANNEL_MOCKS) {
     dialogMock.mockResolvedValue({ ok: true, data: { cancelled: true } });
@@ -184,7 +257,7 @@ afterEach(() => {
 
 describe("registerIpcHandlers", () => {
   it("registers a handler for every implemented contract channel", () => {
-    registerIpcHandlers(createConfig(), backendManager);
+    register();
     const registered = mocks.ipcHandle.mock.calls.map(
       (call) => call[0] as string,
     );
@@ -196,7 +269,7 @@ describe("sender validation", () => {
   it.each([...IMPLEMENTED_CHANNELS])(
     "%s rejects a non-main frame with IPC_SENDER_REJECTED",
     async (channel) => {
-      registerIpcHandlers(createConfig(), backendManager);
+      register();
       const result = await invoke(channel, subFrameEvent());
       expect(result).toEqual({
         ok: false,
@@ -212,7 +285,7 @@ describe("sender validation", () => {
   it.each([...IMPLEMENTED_CHANNELS])(
     "%s rejects an untrusted origin with IPC_SENDER_REJECTED",
     async (channel) => {
-      registerIpcHandlers(createConfig(), backendManager);
+      register();
       const result = await invoke(channel, untrustedOriginEvent());
       expect(result).toMatchObject({
         ok: false,
@@ -222,20 +295,29 @@ describe("sender validation", () => {
   );
 
   it("does no backend or dialog work for rejected senders", async () => {
-    registerIpcHandlers(createConfig(), backendManager);
+    const store = register();
     await invoke(IPC_CHANNELS.backendGetHealth, untrustedOriginEvent());
     await invoke(IPC_CHANNELS.backendGetSystem, subFrameEvent());
+    await invoke(IPC_CHANNELS.backendListProjects, untrustedOriginEvent());
+    await invoke(IPC_CHANNELS.backendCreateProject, untrustedOriginEvent(), createPayload);
+    await invoke(IPC_CHANNELS.projectOpen, untrustedOriginEvent(), PROJECT_ID);
+    await invoke(IPC_CHANNELS.projectSave, subFrameEvent(), PROJECT_ID, {});
+    await invoke(IPC_CHANNELS.backendDeleteProject, subFrameEvent(), PROJECT_ID);
     for (const [channel] of DIALOG_CHANNEL_MOCKS) {
       await invoke(channel, untrustedOriginEvent());
     }
     expect(mocks.clientGet).not.toHaveBeenCalled();
+    expect(mocks.clientPost).not.toHaveBeenCalled();
+    expect(mocks.clientPatch).not.toHaveBeenCalled();
+    expect(mocks.clientDelete).not.toHaveBeenCalled();
+    expect(store.getActive()).toBeNull();
     for (const [, dialogMock] of DIALOG_CHANNEL_MOCKS) {
       expect(dialogMock).not.toHaveBeenCalled();
     }
   });
 
   it("trusts only the packaged renderer file URL in production", async () => {
-    registerIpcHandlers(createConfig({ isDev: false }), backendManager);
+    register(createConfig({ isDev: false }));
 
     const fromDevServer = await invoke(
       IPC_CHANNELS.backendGetStatus,
@@ -256,13 +338,13 @@ describe("sender validation", () => {
 
 describe("backend channels", () => {
   it("backend:get-status returns the manager snapshot in the IpcResult envelope", async () => {
-    registerIpcHandlers(createConfig(), backendManager);
+    register();
     const result = await invoke(IPC_CHANNELS.backendGetStatus, trustedEvent());
     expect(result).toEqual({ ok: true, data: backendStatus });
   });
 
   it("backend:get-health proxies /health with the part 20 health timeout (5s)", async () => {
-    registerIpcHandlers(createConfig(), backendManager);
+    register();
     const proxied = {
       ok: true,
       data: { status: 200, requestId: "req-9", payload: { success: true } },
@@ -279,7 +361,7 @@ describe("backend channels", () => {
   });
 
   it("backend:get-system proxies /system with the part 20 API timeout (30s)", async () => {
-    registerIpcHandlers(createConfig(), backendManager);
+    register();
     const result = await invoke(IPC_CHANNELS.backendGetSystem, trustedEvent());
 
     expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
@@ -290,7 +372,7 @@ describe("backend channels", () => {
   });
 
   it("forwards structured transport errors from the backend client untouched", async () => {
-    registerIpcHandlers(createConfig(), backendManager);
+    register();
     const failure = {
       ok: false,
       error: {
@@ -306,13 +388,483 @@ describe("backend channels", () => {
   });
 });
 
+describe("project data proxy channels", () => {
+  it("backend:list-projects proxies GET /projects with the part 20 API timeout (30s)", async () => {
+    register();
+    const proxied = {
+      ok: true,
+      data: { status: 200, requestId: "req-2", payload: { success: true, data: [] } },
+    };
+    mocks.clientGet.mockResolvedValue(proxied);
+
+    const result = await invoke(IPC_CHANNELS.backendListProjects, trustedEvent());
+
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      "/projects",
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxied);
+  });
+
+  it("backend:list-projects rejects unexpected payloads with IPC_INVALID_PAYLOAD", async () => {
+    register();
+    const result = await invoke(
+      IPC_CHANNELS.backendListProjects,
+      trustedEvent(),
+      { unexpected: true },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "IPC_INVALID_PAYLOAD" },
+    });
+    expect(mocks.clientGet).not.toHaveBeenCalled();
+  });
+
+  it("backend:create-project posts the validated payload with the API timeout", async () => {
+    register();
+    const result = await invoke(
+      IPC_CHANNELS.backendCreateProject,
+      trustedEvent(),
+      createPayload,
+    );
+    expect(mocks.clientPost).toHaveBeenCalledExactlyOnceWith(
+      "/projects",
+      createPayload,
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxiedProject);
+  });
+
+  it("backend:get-project proxies GET /projects/{id} with the API timeout", async () => {
+    register();
+    await invoke(IPC_CHANNELS.backendGetProject, trustedEvent(), PROJECT_ID);
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      `/projects/${PROJECT_ID}`,
+      API_TIMEOUT_MS,
+    );
+  });
+
+  it("backend:update-project patches the validated updates with the API timeout", async () => {
+    register();
+    const updates = { name: "Renamed", description: null, mark_opened: true };
+
+    const result = await invoke(
+      IPC_CHANNELS.backendUpdateProject,
+      trustedEvent(),
+      PROJECT_ID,
+      updates,
+    );
+
+    expect(mocks.clientPatch).toHaveBeenCalledExactlyOnceWith(
+      `/projects/${PROJECT_ID}`,
+      updates,
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxiedProject);
+  });
+
+  it("backend:delete-project proxies DELETE /projects/{id} with the API timeout", async () => {
+    register();
+    await invoke(IPC_CHANNELS.backendDeleteProject, trustedEvent(), PROJECT_ID);
+    expect(mocks.clientDelete).toHaveBeenCalledExactlyOnceWith(
+      `/projects/${PROJECT_ID}`,
+      API_TIMEOUT_MS,
+    );
+  });
+
+  const MALFORMED_ID_CASES = [
+    [IPC_CHANNELS.backendGetProject, ["not-a-uuid"]],
+    [IPC_CHANNELS.backendGetProject, []],
+    [IPC_CHANNELS.backendUpdateProject, ["not-a-uuid", {}]],
+    [IPC_CHANNELS.backendDeleteProject, [42]],
+    [IPC_CHANNELS.projectOpen, ["not-a-uuid"]],
+    [IPC_CHANNELS.projectSave, ["not-a-uuid", {}]],
+  ] as const;
+
+  it.each(MALFORMED_ID_CASES)(
+    "%s rejects a malformed project id with IPC_INVALID_PAYLOAD",
+    async (channel, args) => {
+      register();
+      const result = await invoke(channel, trustedEvent(), ...args);
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "IPC_INVALID_PAYLOAD" },
+      });
+      expect(mocks.clientGet).not.toHaveBeenCalled();
+      expect(mocks.clientPatch).not.toHaveBeenCalled();
+      expect(mocks.clientDelete).not.toHaveBeenCalled();
+    },
+  );
+
+  const MALFORMED_CREATE_PAYLOADS = [
+    ["non-object payload", "not-an-object"],
+    ["blank name", { name: "   ", root_path: "/media/demo" }],
+    ["missing root_path", { name: "Demo" }],
+    ["relative root_path", { name: "Demo", root_path: "media/demo" }],
+    ["null byte in root_path", { name: "Demo", root_path: "/media/\0demo" }],
+    ["non-string description", { name: "Demo", root_path: "/media/demo", description: 7 }],
+    ["unknown field", { name: "Demo", root_path: "/media/demo", extra: true }],
+  ] as const;
+
+  it.each(MALFORMED_CREATE_PAYLOADS)(
+    "backend:create-project rejects %s with IPC_INVALID_PAYLOAD",
+    async (_label, payload) => {
+      register();
+      const result = await invoke(
+        IPC_CHANNELS.backendCreateProject,
+        trustedEvent(),
+        payload,
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "IPC_INVALID_PAYLOAD" },
+      });
+      expect(mocks.clientPost).not.toHaveBeenCalled();
+    },
+  );
+
+  const MALFORMED_UPDATE_BODIES = [
+    ["non-object updates", "rename"],
+    ["blank name", { name: "" }],
+    ["non-boolean mark_opened", { mark_opened: "yes" }],
+    ["non-string description", { description: 7 }],
+    ["unknown field", { last_opened_at: "2026-07-06T00:00:00Z" }],
+  ] as const;
+
+  it.each(MALFORMED_UPDATE_BODIES)(
+    "backend:update-project rejects %s with IPC_INVALID_PAYLOAD",
+    async (_label, updates) => {
+      register();
+      const result = await invoke(
+        IPC_CHANNELS.backendUpdateProject,
+        trustedEvent(),
+        PROJECT_ID,
+        updates,
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "IPC_INVALID_PAYLOAD" },
+      });
+      expect(mocks.clientPatch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("forwards backend error envelopes on the data proxies untouched", async () => {
+    register();
+    const errorEnvelope = {
+      ok: true,
+      data: {
+        status: 404,
+        requestId: "req-3",
+        payload: {
+          success: false,
+          error: {
+            code: "PROJECT_NOT_FOUND",
+            message: "The requested project does not exist.",
+            recoverable: true,
+          },
+        },
+      },
+    };
+    mocks.clientGet.mockResolvedValue(errorEnvelope);
+
+    const result = await invoke(
+      IPC_CHANNELS.backendGetProject,
+      trustedEvent(),
+      PROJECT_ID,
+    );
+    expect(result).toEqual(errorEnvelope);
+  });
+});
+
+describe("project shell commands", () => {
+  it("project:create posts to /projects and never touches active state", async () => {
+    const store = register();
+    const window = fakeWindow();
+    mocks.getAllWindows.mockReturnValue([window]);
+
+    const result = await invoke(
+      IPC_CHANNELS.projectCreate,
+      trustedEvent(),
+      createPayload,
+    );
+
+    expect(mocks.clientPost).toHaveBeenCalledExactlyOnceWith(
+      "/projects",
+      createPayload,
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxiedProject);
+    expect(store.getActive()).toBeNull();
+    expect(window.setTitle).not.toHaveBeenCalled();
+  });
+
+  it("project:create rejects malformed payloads with IPC_INVALID_PAYLOAD", async () => {
+    register();
+    const result = await invoke(IPC_CHANNELS.projectCreate, trustedEvent(), {
+      name: "Demo",
+      root_path: "relative/path",
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "IPC_INVALID_PAYLOAD" },
+    });
+    expect(mocks.clientPost).not.toHaveBeenCalled();
+  });
+
+  it("project:open patches mark_opened, records the active project, and titles the window", async () => {
+    const store = register();
+    const window = fakeWindow();
+    mocks.getAllWindows.mockReturnValue([window]);
+
+    const result = await invoke(IPC_CHANNELS.projectOpen, trustedEvent(), PROJECT_ID);
+
+    expect(mocks.clientPatch).toHaveBeenCalledExactlyOnceWith(
+      `/projects/${PROJECT_ID}`,
+      { mark_opened: true },
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxiedProject);
+    expect(store.getActive()).toEqual({
+      id: PROJECT_ID,
+      name: "Demo Project",
+      rootPath: "/media/demo",
+    });
+    expect(window.setTitle).toHaveBeenCalledExactlyOnceWith(
+      "Demo Project — KhmerDub Studio",
+    );
+  });
+
+  it("project:open forwards a backend error envelope and leaves state untouched", async () => {
+    const store = register();
+    const window = fakeWindow();
+    mocks.getAllWindows.mockReturnValue([window]);
+    const notFound = {
+      ok: true,
+      data: {
+        status: 404,
+        requestId: "req-4",
+        payload: {
+          success: false,
+          error: {
+            code: "PROJECT_NOT_FOUND",
+            message: "The requested project does not exist.",
+            recoverable: true,
+          },
+        },
+      },
+    };
+    mocks.clientPatch.mockResolvedValue(notFound);
+
+    const result = await invoke(IPC_CHANNELS.projectOpen, trustedEvent(), PROJECT_ID);
+
+    expect(result).toEqual(notFound);
+    expect(store.getActive()).toBeNull();
+    expect(window.setTitle).not.toHaveBeenCalled();
+  });
+
+  it("project:open forwards transport failures and leaves state untouched", async () => {
+    const store = register();
+    const failure = {
+      ok: false,
+      error: {
+        code: "REQUEST_TIMEOUT",
+        message: "The backend did not respond in time.",
+        recoverable: true,
+      },
+    };
+    mocks.clientPatch.mockResolvedValue(failure);
+
+    const result = await invoke(IPC_CHANNELS.projectOpen, trustedEvent(), PROJECT_ID);
+
+    expect(result).toEqual(failure);
+    expect(store.getActive()).toBeNull();
+  });
+
+  it("project:open maps a success envelope without a project to INVALID_RESPONSE", async () => {
+    const store = register();
+    mocks.clientPatch.mockResolvedValue({
+      ok: true,
+      data: { status: 200, payload: { success: true, data: { id: 1 } } },
+    });
+
+    const result = await invoke(IPC_CHANNELS.projectOpen, trustedEvent(), PROJECT_ID);
+
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "INVALID_RESPONSE",
+        message: "The backend response did not contain a project.",
+        recoverable: false,
+      },
+    });
+    expect(store.getActive()).toBeNull();
+  });
+
+  it("project:save flushes pending edits through PATCH", async () => {
+    register();
+    const edits = { name: "Renamed", description: null };
+
+    const result = await invoke(
+      IPC_CHANNELS.projectSave,
+      trustedEvent(),
+      PROJECT_ID,
+      edits,
+    );
+
+    expect(mocks.clientPatch).toHaveBeenCalledExactlyOnceWith(
+      `/projects/${PROJECT_ID}`,
+      edits,
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxiedProject);
+  });
+
+  it("project:save rejects the mark_opened recency trigger (saving is not opening)", async () => {
+    register();
+    const result = await invoke(
+      IPC_CHANNELS.projectSave,
+      trustedEvent(),
+      PROJECT_ID,
+      { mark_opened: true },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "IPC_INVALID_PAYLOAD" },
+    });
+    expect(mocks.clientPatch).not.toHaveBeenCalled();
+  });
+
+  it("project:save refreshes the active project and title when saving the open project", async () => {
+    const store = register();
+    const window = fakeWindow();
+    mocks.getAllWindows.mockReturnValue([window]);
+    store.setActive({ id: PROJECT_ID, name: "Old Name", rootPath: "/media/demo" });
+    mocks.clientPatch.mockResolvedValue({
+      ok: true,
+      data: {
+        status: 200,
+        payload: {
+          success: true,
+          data: { ...projectRecord, name: "Renamed" },
+          meta: {},
+        },
+      },
+    });
+
+    await invoke(IPC_CHANNELS.projectSave, trustedEvent(), PROJECT_ID, {
+      name: "Renamed",
+    });
+
+    expect(store.getActive()).toEqual({
+      id: PROJECT_ID,
+      name: "Renamed",
+      rootPath: "/media/demo",
+    });
+    expect(window.setTitle).toHaveBeenCalledExactlyOnceWith(
+      "Renamed — KhmerDub Studio",
+    );
+  });
+
+  it("project:save leaves the active project alone when saving another project", async () => {
+    const store = register();
+    const window = fakeWindow();
+    mocks.getAllWindows.mockReturnValue([window]);
+    const active = { id: OTHER_PROJECT_ID, name: "Other", rootPath: "/media/other" };
+    store.setActive(active);
+
+    await invoke(IPC_CHANNELS.projectSave, trustedEvent(), PROJECT_ID, {
+      name: "Renamed",
+    });
+
+    expect(store.getActive()).toEqual(active);
+    expect(window.setTitle).not.toHaveBeenCalled();
+  });
+
+  it("project:save forwards backend errors and leaves the active project untouched", async () => {
+    const store = register();
+    const active = { id: PROJECT_ID, name: "Old Name", rootPath: "/media/demo" };
+    store.setActive(active);
+    const failure = {
+      ok: true,
+      data: {
+        status: 404,
+        payload: {
+          success: false,
+          error: {
+            code: "PROJECT_NOT_FOUND",
+            message: "The requested project does not exist.",
+            recoverable: true,
+          },
+        },
+      },
+    };
+    mocks.clientPatch.mockResolvedValue(failure);
+
+    const result = await invoke(
+      IPC_CHANNELS.projectSave,
+      trustedEvent(),
+      PROJECT_ID,
+      { name: "Renamed" },
+    );
+
+    expect(result).toEqual(failure);
+    expect(store.getActive()).toEqual(active);
+  });
+
+  it("project:close clears the active project and restores the default title", async () => {
+    const store = register();
+    const window = fakeWindow();
+    mocks.getAllWindows.mockReturnValue([window]);
+    store.setActive({ id: PROJECT_ID, name: "Demo Project", rootPath: "/media/demo" });
+
+    const result = await invoke(IPC_CHANNELS.projectClose, trustedEvent());
+
+    expect(result).toEqual({ ok: true, data: null });
+    expect(store.getActive()).toBeNull();
+    expect(window.setTitle).toHaveBeenCalledExactlyOnceWith("KhmerDub Studio");
+  });
+
+  it("project:close is idempotent when no project is open", async () => {
+    const store = register();
+    const result = await invoke(IPC_CHANNELS.projectClose, trustedEvent());
+    expect(result).toEqual({ ok: true, data: null });
+    expect(store.getActive()).toBeNull();
+  });
+
+  it("project:close rejects unexpected payloads with IPC_INVALID_PAYLOAD", async () => {
+    const store = register();
+    store.setActive({ id: PROJECT_ID, name: "Demo Project", rootPath: "/media/demo" });
+
+    const result = await invoke(IPC_CHANNELS.projectClose, trustedEvent(), PROJECT_ID);
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "IPC_INVALID_PAYLOAD" },
+    });
+    expect(store.getActive()).not.toBeNull();
+  });
+
+  it("skips destroyed windows when applying the title", async () => {
+    register();
+    const destroyed = { isDestroyed: () => true, setTitle: vi.fn() };
+    const live = fakeWindow();
+    mocks.getAllWindows.mockReturnValue([destroyed, live]);
+
+    await invoke(IPC_CHANNELS.projectOpen, trustedEvent(), PROJECT_ID);
+
+    expect(destroyed.setTitle).not.toHaveBeenCalled();
+    expect(live.setTitle).toHaveBeenCalledOnce();
+  });
+});
+
 describe("dialog channels", () => {
   it.each([...DIALOG_CHANNEL_MOCKS])(
     "%s forwards the focused window to the dialog module",
     async (channel, dialogMock) => {
       const focusedWindow = { id: 1 };
       mocks.getFocusedWindow.mockReturnValue(focusedWindow);
-      registerIpcHandlers(createConfig(), backendManager);
+      register();
 
       const result = await invoke(channel, trustedEvent());
 
@@ -324,7 +876,7 @@ describe("dialog channels", () => {
   it.each([...DIALOG_CHANNEL_MOCKS])(
     "%s rejects unexpected payloads with IPC_INVALID_PAYLOAD",
     async (channel, dialogMock) => {
-      registerIpcHandlers(createConfig(), backendManager);
+      register();
 
       const result = await invoke(channel, trustedEvent(), {
         unexpected: true,
@@ -343,7 +895,7 @@ describe("dialog channels", () => {
   );
 
   it("passes a null parent through when no window has focus", async () => {
-    registerIpcHandlers(createConfig(), backendManager);
+    register();
     await invoke(IPC_CHANNELS.dialogOpenProject, trustedEvent());
     expect(mocks.showOpenProjectDialog).toHaveBeenCalledExactlyOnceWith(null);
   });
@@ -351,7 +903,7 @@ describe("dialog channels", () => {
 
 describe("unregisterIpcHandlers", () => {
   it("removes the handler for every implemented channel", () => {
-    registerIpcHandlers(createConfig(), backendManager);
+    register();
     unregisterIpcHandlers();
     const removed = mocks.ipcRemoveHandler.mock.calls.map(
       (call) => call[0] as string,

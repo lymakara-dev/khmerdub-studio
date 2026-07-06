@@ -53,6 +53,40 @@ export interface BackendHttpResponse {
 }
 
 /**
+ * Payload for `project:create` and `backend:create-project` (part 20,
+ * POST /projects; ADR-0007: a project is a name plus a root directory).
+ * Field names match the backend wire format because the payload is
+ * forwarded to the REST endpoint as-is.
+ */
+export interface ProjectCreatePayload {
+  readonly name: string;
+  readonly root_path: string;
+  readonly description?: string | null;
+}
+
+/**
+ * Partial update for `backend:update-project` (PATCH /projects/{id}).
+ * `mark_opened` is the ADR-0007 recency trigger: the backend stamps
+ * `last_opened_at` with its own clock; clients never supply a timestamp.
+ * `description: null` clears the description.
+ */
+export interface ProjectUpdatePayload {
+  readonly name?: string;
+  readonly description?: string | null;
+  readonly mark_opened?: boolean;
+}
+
+/**
+ * Pending UI edits flushed by `project:save` (ADR-0007: save is an
+ * explicit flush through PATCH, not a file write). Deliberately excludes
+ * the `mark_opened` recency trigger — saving is not opening.
+ */
+export interface ProjectSavePayload {
+  readonly name?: string;
+  readonly description?: string | null;
+}
+
+/**
  * Result of a native dialog returning at most one path (part 12, File
  * Dialogs). The renderer receives either a cancellation marker or a
  * sanitized absolute path — never file contents.
@@ -80,9 +114,18 @@ export type DialogFilesResult =
  * with their backend endpoints in later phases.
  */
 export const IPC_CHANNELS = {
+  // Project shell commands (part 20, IPC Channels; ADR-0007 semantics).
+  /** Create a project record; proxies `POST /api/v1/projects`. */
   projectCreate: "project:create",
+  /**
+   * Open a project: proxies `PATCH /api/v1/projects/{id}` with the
+   * `mark_opened` recency trigger and records the returned project as
+   * the shell's active project.
+   */
   projectOpen: "project:open",
+  /** Flush pending edits; proxies `PATCH /api/v1/projects/{id}`. */
   projectSave: "project:save",
+  /** Clear the shell's active project. No backend call (ADR-0007). */
   projectClose: "project:close",
   queueStart: "queue:start",
   queuePause: "queue:pause",
@@ -98,6 +141,20 @@ export const IPC_CHANNELS = {
   backendGetHealth: "backend:get-health",
   /** Proxies `GET /api/v1/system`; returns the raw backend envelope. */
   backendGetSystem: "backend:get-system",
+  // Project data proxy channels (part 20, /projects). Each proxies one
+  // REST endpoint through the main-process backend client and returns
+  // the raw part 20 envelope; Zod validation stays in the renderer
+  // service layer, exactly like backend:get-health / backend:get-system.
+  /** Proxies `GET /api/v1/projects`; returns the raw backend envelope. */
+  backendListProjects: "backend:list-projects",
+  /** Proxies `POST /api/v1/projects`; returns the raw backend envelope. */
+  backendCreateProject: "backend:create-project",
+  /** Proxies `GET /api/v1/projects/{id}`; returns the raw envelope. */
+  backendGetProject: "backend:get-project",
+  /** Proxies `PATCH /api/v1/projects/{id}`; returns the raw envelope. */
+  backendUpdateProject: "backend:update-project",
+  /** Proxies `DELETE /api/v1/projects/{id}`; returns the raw envelope. */
+  backendDeleteProject: "backend:delete-project",
   // Native file dialog channels (part 12, File Dialogs). Dialogs run in
   // the main process only; each channel takes no payload and returns a
   // DialogFileResult / DialogFilesResult inside the IpcResult envelope.
@@ -133,6 +190,15 @@ export type IpcEvent = (typeof IPC_EVENTS)[keyof typeof IPC_EVENTS];
 export type BackendGetStatusChannel = typeof IPC_CHANNELS.backendGetStatus;
 export type BackendGetHealthChannel = typeof IPC_CHANNELS.backendGetHealth;
 export type BackendGetSystemChannel = typeof IPC_CHANNELS.backendGetSystem;
+export type BackendListProjectsChannel = typeof IPC_CHANNELS.backendListProjects;
+export type BackendCreateProjectChannel = typeof IPC_CHANNELS.backendCreateProject;
+export type BackendGetProjectChannel = typeof IPC_CHANNELS.backendGetProject;
+export type BackendUpdateProjectChannel = typeof IPC_CHANNELS.backendUpdateProject;
+export type BackendDeleteProjectChannel = typeof IPC_CHANNELS.backendDeleteProject;
+export type ProjectCreateChannel = typeof IPC_CHANNELS.projectCreate;
+export type ProjectOpenChannel = typeof IPC_CHANNELS.projectOpen;
+export type ProjectSaveChannel = typeof IPC_CHANNELS.projectSave;
+export type ProjectCloseChannel = typeof IPC_CHANNELS.projectClose;
 export type DialogOpenProjectChannel = typeof IPC_CHANNELS.dialogOpenProject;
 export type DialogSaveProjectChannel = typeof IPC_CHANNELS.dialogSaveProject;
 export type DialogImportVideosChannel = typeof IPC_CHANNELS.dialogImportVideos;
@@ -156,10 +222,45 @@ export interface KhmerDubApi {
   getHealth(): Promise<IpcResult<BackendHttpResponse>>;
   /** Proxy `GET /api/v1/system` through the main process. */
   getSystem(): Promise<IpcResult<BackendHttpResponse>>;
+  // Project data proxies (part 20, /projects). "Record" names mirror
+  // ADR-0007 ("projects are database records") and keep the raw REST
+  // data plane distinct from the project shell commands below.
+  /** Proxy `GET /api/v1/projects`; recent-first project list. */
+  listProjectRecords(): Promise<IpcResult<BackendHttpResponse>>;
+  /** Proxy `POST /api/v1/projects`. */
+  createProjectRecord(
+    payload: ProjectCreatePayload,
+  ): Promise<IpcResult<BackendHttpResponse>>;
+  /** Proxy `GET /api/v1/projects/{id}`. */
+  getProjectRecord(projectId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /** Proxy `PATCH /api/v1/projects/{id}`. */
+  updateProjectRecord(
+    projectId: string,
+    updates: ProjectUpdatePayload,
+  ): Promise<IpcResult<BackendHttpResponse>>;
+  /** Proxy `DELETE /api/v1/projects/{id}`. */
+  deleteProjectRecord(projectId: string): Promise<IpcResult<BackendHttpResponse>>;
+  // Project shell commands (part 20, project:*; ADR-0007 semantics).
+  /** `project:create`: create a project record. */
+  createProject(payload: ProjectCreatePayload): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * `project:open`: load the project, set its recency, and record it as
+   * the shell's active project (the window title follows).
+   */
+  openProject(projectId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /** `project:save`: flush pending UI edits through PATCH. */
+  saveProject(
+    projectId: string,
+    edits: ProjectSavePayload,
+  ): Promise<IpcResult<BackendHttpResponse>>;
+  /** `project:close`: clear the shell's active project. No backend call. */
+  closeProject(): Promise<IpcResult<null>>;
   /**
    * Show the Open Project native dialog (part 12, File Dialogs).
-   * Named `show…Dialog` because it only picks a path; the reserved
-   * `project:open` channel will perform the actual open in a later phase.
+   * Named `show…Dialog` because it only picks a path. Per ADR-0007
+   * projects are database records, so this picker is reserved for the
+   * later metadata export/import phase; `project:open` performs the
+   * real open against the database.
    */
   showOpenProjectDialog(): Promise<IpcResult<DialogFileResult>>;
   /** Show the Save Project native dialog; picks a destination path. */

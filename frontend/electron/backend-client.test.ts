@@ -204,4 +204,109 @@ describe("BackendHttpClient.get", () => {
       },
     });
   });
+
+  it("sends no request body and no Content-Type header", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(successEnvelope)),
+    );
+    const client = new BackendHttpClient(config);
+
+    await client.get("/projects", config.apiRequestTimeoutMs);
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init.method).toBe("GET");
+    expect(init.body).toBeUndefined();
+    expect(init.headers).toEqual({ Accept: "application/json" });
+  });
+});
+
+describe("BackendHttpClient write methods", () => {
+  const projectBody = {
+    name: "Demo Project",
+    root_path: "/media/demo",
+    description: null,
+  };
+
+  it("post sends the JSON body with a Content-Type header", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(successEnvelope, { status: 201 })),
+    );
+    const client = new BackendHttpClient(config);
+
+    const result = await client.post(
+      "/projects",
+      projectBody,
+      config.apiRequestTimeoutMs,
+    );
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`${BASE_URL}/api/v1/projects`);
+    expect(init.method).toBe("POST");
+    expect(init.headers).toEqual({
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    });
+    expect(init.body).toBe(JSON.stringify(projectBody));
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(result).toEqual({
+      ok: true,
+      data: { status: 201, requestId: undefined, payload: successEnvelope },
+    });
+  });
+
+  it("patch sends the JSON body and preserves null fields", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(successEnvelope)),
+    );
+    const client = new BackendHttpClient(config);
+    const updates = { description: null, mark_opened: true };
+
+    await client.patch("/projects/abc", updates, config.apiRequestTimeoutMs);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`${BASE_URL}/api/v1/projects/abc`);
+    expect(init.method).toBe("PATCH");
+    expect(init.body).toBe('{"description":null,"mark_opened":true}');
+  });
+
+  it("delete sends no body and forwards the envelope", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse({ success: true, data: null, meta: {} })),
+    );
+    const client = new BackendHttpClient(config);
+
+    const result = await client.delete("/projects/abc", config.apiRequestTimeoutMs);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`${BASE_URL}/api/v1/projects/abc`);
+    expect(init.method).toBe("DELETE");
+    expect(init.body).toBeUndefined();
+    expect(init.headers).toEqual({ Accept: "application/json" });
+    expect(result).toEqual({
+      ok: true,
+      data: {
+        status: 200,
+        requestId: undefined,
+        payload: { success: true, data: null, meta: {} },
+      },
+    });
+  });
+
+  it("maps write-path transport failures to structured errors, never rejecting", async () => {
+    stubFetch(() => Promise.reject(new TypeError("fetch failed")));
+    const client = new BackendHttpClient(config);
+
+    await expect(
+      client.post("/projects", projectBody, config.apiRequestTimeoutMs),
+    ).resolves.toEqual({
+      ok: false,
+      error: {
+        code: "BACKEND_UNREACHABLE",
+        message: "The backend could not be reached.",
+        details: { reason: "fetch failed" },
+        recoverable: true,
+      },
+    });
+  });
 });
