@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-⬜ Not Started
+🟡 In Progress
 
 ---
 
@@ -525,6 +525,18 @@ Phase 6 notes:
   streaming, `queue:*` commands, read-only events, progress payload), and
   parts 06/13/21 for the queue page. Real pipeline stages and video import
   are later phases — the engine ships pluggable with a test stage.
+* Lead rulings on the open design questions, recorded as ADR-0008 (Queue
+  Vocabularies, Priority Encoding, and Event Stream Endpoint):
+  * Status strings: created/validating/waiting/running/paused/completed/
+    failed/cancelled; `resumed` is an event, not a stored state (resume =
+    paused → waiting).
+  * Stage strings (part 10 order): validate, extract_audio,
+    speech_recognition, speaker_detection, translation, tts,
+    audio_alignment, rendering, export.
+  * Priority: low=0, normal=10, high=20, critical=30 (higher first);
+    model default becomes 10.
+  * SSE: single `GET /api/v1/events` stream; the Electron main process
+    holds the one connection and fans out to renderers over IPC.
 
 Do not store permanent documentation here.
 

@@ -587,13 +587,112 @@ to `projects`.
 
 ---
 
+# ADR-0008
+
+Title
+
+Queue Vocabularies, Priority Encoding, and Event Stream Endpoint
+
+Date
+
+2026-07-06
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 6 implements the queue engine. Part 10 defines the job lifecycle,
+four priority levels, and nine processing stages, but part 19 deliberately
+left `jobs.status`, `jobs.stage`, and the integer `jobs.priority` without
+canonical values (Phase 4 ruling: vocabularies belong to the Queue Engine
+phase). Part 20 mandates SSE between Electron and FastAPI but names no
+endpoint.
+
+---
+
+## Decision
+
+Job status values (lowercase strings): `created`, `validating`, `waiting`,
+`running`, `paused`, `completed`, `failed`, `cancelled`. Part 10's RESUMED
+is an event, not a stored state — resuming transitions `paused` back to
+`waiting` (rescheduled) and is published as an event.
+
+Stage values (lowercase snake_case, part 10 order): `validate`,
+`extract_audio`, `speech_recognition`, `speaker_detection`, `translation`,
+`tts`, `audio_alignment`, `rendering`, `export`.
+
+Priority encoding on the part 19 integer column, spaced for future
+insertions: `low = 0`, `normal = 10`, `high = 20`, `critical = 30`.
+Higher values are selected first; the model default becomes `10` (normal).
+
+Event streaming: a single SSE endpoint `GET /api/v1/events` carries every
+part 20 event (`queue.updated`, `job.*`, `stage.*`, `progress.updated`,
+…) as named SSE events with JSON data. The Electron main process holds the
+one SSE connection and fans events out to renderers over IPC; renderers
+never connect to the stream directly.
+
+---
+
+## Alternatives Considered
+
+Integer enums for status/stage — rejected: strings are self-describing in
+the database and part 19 typed both columns as strings.
+
+Per-topic SSE endpoints (`/queue/events`, `/jobs/{id}/events`) — rejected:
+one desktop client consumes everything; a single stream is simpler and the
+main process already fans out.
+
+Storing `resumed` as a status — rejected: it is a transition marker; a
+job is never at rest in a "resumed" state.
+
+---
+
+## Consequences
+
+Benefits
+
+Canonical vocabularies shared by backend, IPC contract, and UI
+
+Priority gaps allow later levels without renumbering
+
+One connection to supervise for reconnection/backpressure
+
+Risks
+
+String columns accept any value at the schema level; enforcement lives in
+the domain state machine and validators.
+
+---
+
+## Migration Strategy
+
+None — part 19's string/integer columns already fit. The Python-side
+priority default changes from 0 to 10 (no schema change; no existing job
+rows in any real database).
+
+---
+
+## Related Documents
+
+10 Queue System
+
+19 Database ERD & Schema Specification
+
+20 API & IPC Specification
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0008
-
 ADR-0009
+
+ADR-0010
 
 ...
 
