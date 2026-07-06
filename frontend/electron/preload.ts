@@ -19,10 +19,15 @@ import type {
   BackendDeleteProjectChannel,
   BackendDisconnectedEvent,
   BackendGetHealthChannel,
+  BackendGetJobChannel,
+  BackendGetJobLogsChannel,
+  BackendGetJobStagesChannel,
   BackendGetProjectChannel,
+  BackendGetQueueStatusChannel,
   BackendGetStatusChannel,
   BackendGetSystemChannel,
   BackendHttpResponse,
+  BackendListJobsChannel,
   BackendListProjectsChannel,
   BackendStatus,
   BackendUpdateProjectChannel,
@@ -33,7 +38,13 @@ import type {
   DialogSaveProjectChannel,
   DialogSelectExportFolderChannel,
   IpcResult,
+  JobCompletedEvent,
+  JobCreatedEvent,
+  JobFailedEvent,
+  JobStartedEvent,
+  JobStatusFilter,
   KhmerDubApi,
+  ProgressUpdatedEvent,
   ProjectCloseChannel,
   ProjectCreateChannel,
   ProjectCreatePayload,
@@ -41,6 +52,14 @@ import type {
   ProjectSaveChannel,
   ProjectSavePayload,
   ProjectUpdatePayload,
+  QueueCancelChannel,
+  QueuePauseChannel,
+  QueueResumeChannel,
+  QueueRetryChannel,
+  QueueStartChannel,
+  QueueUpdatedEvent,
+  StageCompletedEvent,
+  StageStartedEvent,
   Unsubscribe,
 } from "./ipc/contract";
 
@@ -56,6 +75,17 @@ const PROJECT_CREATE: ProjectCreateChannel = "project:create";
 const PROJECT_OPEN: ProjectOpenChannel = "project:open";
 const PROJECT_SAVE: ProjectSaveChannel = "project:save";
 const PROJECT_CLOSE: ProjectCloseChannel = "project:close";
+const QUEUE_START: QueueStartChannel = "queue:start";
+const QUEUE_PAUSE: QueuePauseChannel = "queue:pause";
+const QUEUE_RESUME: QueueResumeChannel = "queue:resume";
+const QUEUE_CANCEL: QueueCancelChannel = "queue:cancel";
+const QUEUE_RETRY: QueueRetryChannel = "queue:retry";
+const BACKEND_LIST_JOBS: BackendListJobsChannel = "backend:list-jobs";
+const BACKEND_GET_JOB: BackendGetJobChannel = "backend:get-job";
+const BACKEND_GET_JOB_LOGS: BackendGetJobLogsChannel = "backend:get-job-logs";
+const BACKEND_GET_JOB_STAGES: BackendGetJobStagesChannel = "backend:get-job-stages";
+const BACKEND_GET_QUEUE_STATUS: BackendGetQueueStatusChannel =
+  "backend:get-queue-status";
 const DIALOG_OPEN_PROJECT: DialogOpenProjectChannel = "dialog:open-project";
 const DIALOG_SAVE_PROJECT: DialogSaveProjectChannel = "dialog:save-project";
 const DIALOG_IMPORT_VIDEOS: DialogImportVideosChannel = "dialog:import-videos";
@@ -63,6 +93,14 @@ const DIALOG_SELECT_EXPORT_FOLDER: DialogSelectExportFolderChannel =
   "dialog:select-export-folder";
 const BACKEND_CONNECTED: BackendConnectedEvent = "backend.connected";
 const BACKEND_DISCONNECTED: BackendDisconnectedEvent = "backend.disconnected";
+const QUEUE_UPDATED: QueueUpdatedEvent = "queue.updated";
+const JOB_CREATED: JobCreatedEvent = "job.created";
+const JOB_STARTED: JobStartedEvent = "job.started";
+const JOB_COMPLETED: JobCompletedEvent = "job.completed";
+const JOB_FAILED: JobFailedEvent = "job.failed";
+const STAGE_STARTED: StageStartedEvent = "stage.started";
+const STAGE_COMPLETED: StageCompletedEvent = "stage.completed";
+const PROGRESS_UPDATED: ProgressUpdatedEvent = "progress.updated";
 
 function subscribe(
   channel: BackendConnectedEvent | BackendDisconnectedEvent,
@@ -70,6 +108,33 @@ function subscribe(
 ): Unsubscribe {
   const handler = (_event: IpcRendererEvent, status: BackendStatus): void => {
     listener(status);
+  };
+  ipcRenderer.on(channel, handler);
+  return () => {
+    ipcRenderer.removeListener(channel, handler);
+  };
+}
+
+/**
+ * Subscribe to one of the eight ADR-0008 queue engine events (part 20,
+ * IPC Events). Payloads are forwarded unvalidated, matching the
+ * `backend:*` data proxies — Zod validation stays in the renderer
+ * service layer.
+ */
+function subscribeQueueEvent(
+  channel:
+    | QueueUpdatedEvent
+    | JobCreatedEvent
+    | JobStartedEvent
+    | JobCompletedEvent
+    | JobFailedEvent
+    | StageStartedEvent
+    | StageCompletedEvent
+    | ProgressUpdatedEvent,
+  listener: (payload: unknown) => void,
+): Unsubscribe {
+  const handler = (_event: IpcRendererEvent, payload: unknown): void => {
+    listener(payload);
   };
   ipcRenderer.on(channel, handler);
   return () => {
@@ -150,6 +215,61 @@ const api: KhmerDubApi = {
   closeProject(): Promise<IpcResult<null>> {
     return ipcRenderer.invoke(PROJECT_CLOSE) as Promise<IpcResult<null>>;
   },
+  // Queue action commands (part 20, queue:*; WP-3).
+  startJob(jobId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(QUEUE_START, jobId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  pauseJob(jobId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(QUEUE_PAUSE, jobId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  resumeJob(jobId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(QUEUE_RESUME, jobId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  cancelJob(jobId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(QUEUE_CANCEL, jobId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  retryJob(jobId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(QUEUE_RETRY, jobId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  // Job / queue-status data proxies (part 20, /jobs, /queue/status; WP-3).
+  listJobRecords(
+    statusFilter?: JobStatusFilter,
+  ): Promise<IpcResult<BackendHttpResponse>> {
+    const args = statusFilter === undefined ? [] : [statusFilter];
+    return ipcRenderer.invoke(BACKEND_LIST_JOBS, ...args) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  getJobRecord(jobId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(BACKEND_GET_JOB, jobId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  getJobLogs(jobId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(BACKEND_GET_JOB_LOGS, jobId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  getJobStages(jobId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(BACKEND_GET_JOB_STAGES, jobId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  getQueueStatus(): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(BACKEND_GET_QUEUE_STATUS) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
   // Native file dialogs (part 12, File Dialogs). Zero-argument by
   // design; the main process returns sanitized paths or a cancel marker.
   showOpenProjectDialog(): Promise<IpcResult<DialogFileResult>> {
@@ -171,6 +291,31 @@ const api: KhmerDubApi = {
   },
   onBackendDisconnected(listener): Unsubscribe {
     return subscribe(BACKEND_DISCONNECTED, listener);
+  },
+  // ADR-0008 read-only queue engine events (part 20, IPC Events; WP-3).
+  onQueueUpdated(listener): Unsubscribe {
+    return subscribeQueueEvent(QUEUE_UPDATED, listener);
+  },
+  onJobCreated(listener): Unsubscribe {
+    return subscribeQueueEvent(JOB_CREATED, listener);
+  },
+  onJobStarted(listener): Unsubscribe {
+    return subscribeQueueEvent(JOB_STARTED, listener);
+  },
+  onJobCompleted(listener): Unsubscribe {
+    return subscribeQueueEvent(JOB_COMPLETED, listener);
+  },
+  onJobFailed(listener): Unsubscribe {
+    return subscribeQueueEvent(JOB_FAILED, listener);
+  },
+  onStageStarted(listener): Unsubscribe {
+    return subscribeQueueEvent(STAGE_STARTED, listener);
+  },
+  onStageCompleted(listener): Unsubscribe {
+    return subscribeQueueEvent(STAGE_COMPLETED, listener);
+  },
+  onProgressUpdated(listener): Unsubscribe {
+    return subscribeQueueEvent(PROGRESS_UPDATED, listener);
   },
 };
 

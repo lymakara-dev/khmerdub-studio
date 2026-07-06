@@ -17,6 +17,8 @@ import { IPC_EVENTS, type BackendStatus } from "./ipc/contract";
 import { registerIpcHandlers, unregisterIpcHandlers } from "./ipc/handlers";
 import { createLogger, flushLogs, initializeFileLogging } from "./logger";
 import { installApplicationMenu } from "./menu";
+import { createQueueEventForwarder } from "./queue-events";
+import { SseClient } from "./sse-client";
 import { createMainWindow } from "./window-manager";
 
 const logger = createLogger("main");
@@ -62,6 +64,18 @@ async function runApplication(): Promise<void> {
   let mainWindow: BrowserWindow | null = null;
   let quitting = false;
 
+  // ADR-0008: the main process holds the single `GET /api/v1/events` SSE
+  // connection and fans events out to the renderer over IPC. The client
+  // owns its own reconnect loop (part 12, Backend Client: "Streaming
+  // events"), so it is started unconditionally here — connection
+  // attempts before the backend is healthy, or after it restarts, are
+  // just ordinary failures the loop already retries. `getMainWindow`
+  // reads the live `mainWindow` binding, not a snapshot.
+  const queueEvents = new SseClient(
+    { url: config.backend.eventsUrl, reconnectDelayMs: config.backend.sseReconnectDelayMs },
+    createQueueEventForwarder(() => mainWindow),
+  );
+
   // Forward backend state transitions to the renderer as documented
   // events (part 12/20: backend.connected, backend.disconnected).
   backend.onStatusChange((status: BackendStatus) => {
@@ -100,7 +114,11 @@ async function runApplication(): Promise<void> {
     event.preventDefault();
     void (async () => {
       try {
-        await backend.stop();
+        // Stop the backend and the SSE bridge together (part 12,
+        // Shutdown order groups "stop queue" ahead of "close backend";
+        // neither `stop()` throws, so no connection or timer survives
+        // this app instance).
+        await Promise.all([backend.stop(), queueEvents.stop()]);
       } catch (stopError) {
         logger.error(`Backend shutdown failed: ${String(stopError)}`);
       } finally {
@@ -116,6 +134,7 @@ async function runApplication(): Promise<void> {
   await app.whenReady();
   installApplicationMenu(config);
   registerIpcHandlers(config, backend, activeProjects);
+  queueEvents.start();
 
   // Start the backend and open the window in parallel: the UI must not
   // block on backend startup (part 15, Startup Performance).

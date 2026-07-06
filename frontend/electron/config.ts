@@ -27,6 +27,13 @@ const API_REQUEST_TIMEOUT_MS = 30_000;
 const HEALTH_POLL_INTERVAL_MS = 500;
 const BACKEND_STARTUP_TIMEOUT_MS = 30_000;
 const BACKEND_SHUTDOWN_TIMEOUT_MS = 5_000;
+/**
+ * Delay before retrying the ADR-0008 `GET /api/v1/events` SSE stream
+ * after it ends or fails (WP-3, Event Streaming). Part 20 gives the
+ * stream itself an unlimited timeout while active; this bounds only how
+ * quickly the main process notices and recovers from a drop.
+ */
+const SSE_RECONNECT_DELAY_MS = 2_000;
 
 const WINDOW_DEFAULT_WIDTH = 1280;
 const WINDOW_DEFAULT_HEIGHT = 800;
@@ -44,12 +51,15 @@ export interface BackendConfig {
   readonly port: number;
   readonly baseUrl: string;
   readonly healthUrl: string;
+  /** ADR-0008 SSE endpoint: `GET /api/v1/events`. */
+  readonly eventsUrl: string;
   readonly spawn: BackendSpawnConfig;
   readonly healthRequestTimeoutMs: number;
   readonly apiRequestTimeoutMs: number;
   readonly healthPollIntervalMs: number;
   readonly startupTimeoutMs: number;
   readonly shutdownTimeoutMs: number;
+  readonly sseReconnectDelayMs: number;
 }
 
 export interface WindowConfig {
@@ -115,6 +125,7 @@ export function createShellConfig(isPackaged: boolean): ShellConfig {
       port,
       baseUrl,
       healthUrl: `${baseUrl}/api/v1/health`,
+      eventsUrl: `${baseUrl}/api/v1/events`,
       spawn: {
         command: "uv",
         args: [
@@ -137,6 +148,7 @@ export function createShellConfig(isPackaged: boolean): ShellConfig {
       healthPollIntervalMs: HEALTH_POLL_INTERVAL_MS,
       startupTimeoutMs: BACKEND_STARTUP_TIMEOUT_MS,
       shutdownTimeoutMs: BACKEND_SHUTDOWN_TIMEOUT_MS,
+      sseReconnectDelayMs: SSE_RECONNECT_DELAY_MS,
     },
     window: {
       width: WINDOW_DEFAULT_WIDTH,

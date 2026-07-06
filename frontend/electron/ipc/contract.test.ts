@@ -72,6 +72,29 @@ describe("IPC command channels", () => {
     expect(IPC_CHANNELS.projectSave).toBe("project:save");
     expect(IPC_CHANNELS.projectClose).toBe("project:close");
   });
+
+  it("include the part 20 queue action command channels (WP-3)", () => {
+    expect(IPC_CHANNELS.queueStart).toBe("queue:start");
+    expect(IPC_CHANNELS.queuePause).toBe("queue:pause");
+    expect(IPC_CHANNELS.queueResume).toBe("queue:resume");
+    expect(IPC_CHANNELS.queueCancel).toBe("queue:cancel");
+  });
+
+  it("includes the accepted queue:retry extension channel (WP-3)", () => {
+    // Parts 12/20's queue:* lists predate WP-2's five-action queue
+    // surface and name only start/pause/resume/cancel; retry completes
+    // the set per the Phase 6 Definition of Done and part 20's REST
+    // endpoints (accepted extension, same convention as backend:get-status).
+    expect(IPC_CHANNELS.queueRetry).toBe("queue:retry");
+  });
+
+  it("include the five job / queue-status data proxy channels (WP-3)", () => {
+    expect(IPC_CHANNELS.backendListJobs).toBe("backend:list-jobs");
+    expect(IPC_CHANNELS.backendGetJob).toBe("backend:get-job");
+    expect(IPC_CHANNELS.backendGetJobLogs).toBe("backend:get-job-logs");
+    expect(IPC_CHANNELS.backendGetJobStages).toBe("backend:get-job-stages");
+    expect(IPC_CHANNELS.backendGetQueueStatus).toBe("backend:get-queue-status");
+  });
 });
 
 describe("IPC event channels", () => {
@@ -91,5 +114,16 @@ describe("IPC event channels", () => {
   it("include the backend lifecycle events", () => {
     expect(IPC_EVENTS.backendConnected).toBe("backend.connected");
     expect(IPC_EVENTS.backendDisconnected).toBe("backend.disconnected");
+  });
+
+  it("include the eight ADR-0008 read-only queue engine events (WP-3)", () => {
+    expect(IPC_EVENTS.queueUpdated).toBe("queue.updated");
+    expect(IPC_EVENTS.jobCreated).toBe("job.created");
+    expect(IPC_EVENTS.jobStarted).toBe("job.started");
+    expect(IPC_EVENTS.jobCompleted).toBe("job.completed");
+    expect(IPC_EVENTS.jobFailed).toBe("job.failed");
+    expect(IPC_EVENTS.stageStarted).toBe("stage.started");
+    expect(IPC_EVENTS.stageCompleted).toBe("stage.completed");
+    expect(IPC_EVENTS.progressUpdated).toBe("progress.updated");
   });
 });

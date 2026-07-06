@@ -25,12 +25,14 @@ const config: BackendConfig = {
   port: 8000,
   baseUrl: BASE_URL,
   healthUrl: `${BASE_URL}/api/v1/health`,
+  eventsUrl: `${BASE_URL}/api/v1/events`,
   spawn: { command: "uv", args: [], cwd: "/opt/khmerdub" },
   healthRequestTimeoutMs: 5_000,
   apiRequestTimeoutMs: 30_000,
   healthPollIntervalMs: 500,
   startupTimeoutMs: 30_000,
   shutdownTimeoutMs: 5_000,
+  sseReconnectDelayMs: 2_000,
 };
 
 const successEnvelope = {

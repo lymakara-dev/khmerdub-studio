@@ -68,12 +68,30 @@ describe("exposed surface", () => {
         "openProject",
         "saveProject",
         "closeProject",
+        "startJob",
+        "pauseJob",
+        "resumeJob",
+        "cancelJob",
+        "retryJob",
+        "listJobRecords",
+        "getJobRecord",
+        "getJobLogs",
+        "getJobStages",
+        "getQueueStatus",
         "showOpenProjectDialog",
         "showSaveProjectDialog",
         "showImportVideosDialog",
         "showExportFolderDialog",
         "onBackendConnected",
         "onBackendDisconnected",
+        "onQueueUpdated",
+        "onJobCreated",
+        "onJobStarted",
+        "onJobCompleted",
+        "onJobFailed",
+        "onStageStarted",
+        "onStageCompleted",
+        "onProgressUpdated",
       ].sort(),
     );
     for (const value of Object.values(api)) {
@@ -84,6 +102,7 @@ describe("exposed surface", () => {
 
 describe("request methods invoke their contract channels", () => {
   const PROJECT_ID = "0b6f39c4-8a9e-4a8c-9c1e-2f7d4b1a5e3d";
+  const JOB_ID = "7f1c2d3e-4b5a-4c6d-8e9f-0a1b2c3d4e5f";
   const createPayload = {
     name: "Demo Project",
     root_path: "/media/demo",
@@ -134,6 +153,25 @@ describe("request methods invoke their contract channels", () => {
       () => api.saveProject(PROJECT_ID, savePayload),
     ],
     [IPC_CHANNELS.projectClose, [], () => api.closeProject()],
+    [IPC_CHANNELS.queueStart, [JOB_ID], () => api.startJob(JOB_ID)],
+    [IPC_CHANNELS.queuePause, [JOB_ID], () => api.pauseJob(JOB_ID)],
+    [IPC_CHANNELS.queueResume, [JOB_ID], () => api.resumeJob(JOB_ID)],
+    [IPC_CHANNELS.queueCancel, [JOB_ID], () => api.cancelJob(JOB_ID)],
+    [IPC_CHANNELS.queueRetry, [JOB_ID], () => api.retryJob(JOB_ID)],
+    [IPC_CHANNELS.backendListJobs, [], () => api.listJobRecords()],
+    [
+      IPC_CHANNELS.backendListJobs,
+      ["waiting"],
+      () => api.listJobRecords("waiting"),
+    ],
+    [IPC_CHANNELS.backendGetJob, [JOB_ID], () => api.getJobRecord(JOB_ID)],
+    [IPC_CHANNELS.backendGetJobLogs, [JOB_ID], () => api.getJobLogs(JOB_ID)],
+    [
+      IPC_CHANNELS.backendGetJobStages,
+      [JOB_ID],
+      () => api.getJobStages(JOB_ID),
+    ],
+    [IPC_CHANNELS.backendGetQueueStatus, [], () => api.getQueueStatus()],
     [IPC_CHANNELS.dialogOpenProject, [], () => api.showOpenProjectDialog()],
     [IPC_CHANNELS.dialogSaveProject, [], () => api.showSaveProjectDialog()],
     [IPC_CHANNELS.dialogImportVideos, [], () => api.showImportVideosDialog()],
@@ -188,6 +226,51 @@ describe("event subscriptions", () => {
 
       registration[1]({} as IpcRendererEvent, status);
       expect(listener).toHaveBeenCalledExactlyOnceWith(status);
+
+      unsubscribe();
+      expect(mocks.removeListener).toHaveBeenCalledExactlyOnceWith(
+        event,
+        registration[1],
+      );
+    },
+  );
+});
+
+describe("queue event subscriptions (ADR-0008)", () => {
+  const payload = { jobId: "7f1c2d3e-4b5a-4c6d-8e9f-0a1b2c3d4e5f" };
+
+  const cases: readonly (readonly [
+    string,
+    (listener: (payload: unknown) => void) => () => void,
+  ])[] = [
+    [IPC_EVENTS.queueUpdated, (l) => api.onQueueUpdated(l)],
+    [IPC_EVENTS.jobCreated, (l) => api.onJobCreated(l)],
+    [IPC_EVENTS.jobStarted, (l) => api.onJobStarted(l)],
+    [IPC_EVENTS.jobCompleted, (l) => api.onJobCompleted(l)],
+    [IPC_EVENTS.jobFailed, (l) => api.onJobFailed(l)],
+    [IPC_EVENTS.stageStarted, (l) => api.onStageStarted(l)],
+    [IPC_EVENTS.stageCompleted, (l) => api.onStageCompleted(l)],
+    [IPC_EVENTS.progressUpdated, (l) => api.onProgressUpdated(l)],
+  ];
+
+  it.each(cases)(
+    "%s subscribes, forwards the raw payload, and unsubscribes",
+    (event, subscribeMethod) => {
+      mocks.on.mockClear();
+      mocks.removeListener.mockClear();
+      const listener = vi.fn();
+
+      const unsubscribe = subscribeMethod(listener);
+
+      expect(mocks.on).toHaveBeenCalledOnce();
+      const registration = mocks.on.mock.calls[0] as [
+        string,
+        (event: IpcRendererEvent, payload: unknown) => void,
+      ];
+      expect(registration[0]).toBe(event);
+
+      registration[1]({} as IpcRendererEvent, payload);
+      expect(listener).toHaveBeenCalledExactlyOnceWith(payload);
 
       unsubscribe();
       expect(mocks.removeListener).toHaveBeenCalledExactlyOnceWith(

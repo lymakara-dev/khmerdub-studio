@@ -101,12 +101,14 @@ function createConfig(overrides: Partial<ShellConfig> = {}): ShellConfig {
       port: 8000,
       baseUrl: "http://127.0.0.1:8000",
       healthUrl: "http://127.0.0.1:8000/api/v1/health",
+      eventsUrl: "http://127.0.0.1:8000/api/v1/events",
       spawn: { command: "uv", args: [], cwd: "/opt/khmerdub" },
       healthRequestTimeoutMs: HEALTH_TIMEOUT_MS,
       apiRequestTimeoutMs: API_TIMEOUT_MS,
       healthPollIntervalMs: 500,
       startupTimeoutMs: 30_000,
       shutdownTimeoutMs: 5_000,
+      sseReconnectDelayMs: 2_000,
     },
     window: { width: 1280, height: 800, minWidth: 1024, minHeight: 640 },
     ...overrides,
@@ -220,6 +222,16 @@ const IMPLEMENTED_CHANNELS = [
   IPC_CHANNELS.projectOpen,
   IPC_CHANNELS.projectSave,
   IPC_CHANNELS.projectClose,
+  IPC_CHANNELS.queueStart,
+  IPC_CHANNELS.queuePause,
+  IPC_CHANNELS.queueResume,
+  IPC_CHANNELS.queueCancel,
+  IPC_CHANNELS.queueRetry,
+  IPC_CHANNELS.backendListJobs,
+  IPC_CHANNELS.backendGetJob,
+  IPC_CHANNELS.backendGetJobLogs,
+  IPC_CHANNELS.backendGetJobStages,
+  IPC_CHANNELS.backendGetQueueStatus,
   IPC_CHANNELS.dialogOpenProject,
   IPC_CHANNELS.dialogSaveProject,
   IPC_CHANNELS.dialogImportVideos,
@@ -855,6 +867,249 @@ describe("project shell commands", () => {
 
     expect(destroyed.setTitle).not.toHaveBeenCalled();
     expect(live.setTitle).toHaveBeenCalledOnce();
+  });
+});
+
+describe("queue action channels", () => {
+  const JOB_ID = "0b6f39c4-8a9e-4a8c-9c1e-2f7d4b1a5e3d";
+
+  const jobEnvelope = {
+    success: true,
+    data: {
+      id: JOB_ID,
+      video_id: "7f1c2d3e-4b5a-4c6d-8e9f-0a1b2c3d4e5f",
+      status: "waiting",
+      stage: "validate",
+      progress: 0,
+      priority: 10,
+      retry_count: 0,
+      error_code: null,
+      error_message: null,
+      created_at: "2026-07-06T00:00:00Z",
+      updated_at: "2026-07-06T00:00:00Z",
+    },
+    meta: {},
+  };
+  const proxiedJob = {
+    ok: true,
+    data: { status: 200, requestId: "req-5", payload: jobEnvelope },
+  };
+
+  const QUEUE_ACTION_CASES = [
+    [IPC_CHANNELS.queueStart, "start"],
+    [IPC_CHANNELS.queuePause, "pause"],
+    [IPC_CHANNELS.queueResume, "resume"],
+    [IPC_CHANNELS.queueCancel, "cancel"],
+    [IPC_CHANNELS.queueRetry, "retry"],
+  ] as const;
+
+  it.each(QUEUE_ACTION_CASES)(
+    "%s posts { job_id } to /queue/%s with the API timeout",
+    async (channel, action) => {
+      register();
+      mocks.clientPost.mockResolvedValue(proxiedJob);
+
+      const result = await invoke(channel, trustedEvent(), JOB_ID);
+
+      expect(mocks.clientPost).toHaveBeenCalledExactlyOnceWith(
+        `/queue/${action}`,
+        { job_id: JOB_ID },
+        API_TIMEOUT_MS,
+      );
+      expect(result).toEqual(proxiedJob);
+    },
+  );
+
+  it.each(QUEUE_ACTION_CASES)(
+    "%s rejects a malformed job id with IPC_INVALID_PAYLOAD",
+    async (channel) => {
+      register();
+      const result = await invoke(channel, trustedEvent(), "not-a-uuid");
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "IPC_INVALID_PAYLOAD" },
+      });
+      expect(mocks.clientPost).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(QUEUE_ACTION_CASES)(
+    "%s rejects a missing job id with IPC_INVALID_PAYLOAD",
+    async (channel) => {
+      register();
+      const result = await invoke(channel, trustedEvent());
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "IPC_INVALID_PAYLOAD" },
+      });
+      expect(mocks.clientPost).not.toHaveBeenCalled();
+    },
+  );
+
+  it("forwards a backend transition error (e.g. QUEUE_BUSY) untouched", async () => {
+    register();
+    const conflict = {
+      ok: true,
+      data: {
+        status: 409,
+        payload: {
+          success: false,
+          error: { code: "QUEUE_BUSY", message: "Job is busy.", recoverable: true },
+        },
+      },
+    };
+    mocks.clientPost.mockResolvedValue(conflict);
+
+    const result = await invoke(IPC_CHANNELS.queueStart, trustedEvent(), JOB_ID);
+
+    expect(result).toEqual(conflict);
+  });
+});
+
+describe("job / queue-status data proxy channels", () => {
+  const JOB_ID = "0b6f39c4-8a9e-4a8c-9c1e-2f7d4b1a5e3d";
+
+  it("backend:list-jobs proxies GET /jobs with no filter by default", async () => {
+    register();
+    const proxied = {
+      ok: true,
+      data: { status: 200, payload: { success: true, data: [] } },
+    };
+    mocks.clientGet.mockResolvedValue(proxied);
+
+    const result = await invoke(IPC_CHANNELS.backendListJobs, trustedEvent());
+
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith("/jobs", API_TIMEOUT_MS);
+    expect(result).toEqual(proxied);
+  });
+
+  it("backend:list-jobs applies a valid ADR-0008 status filter", async () => {
+    register();
+    await invoke(IPC_CHANNELS.backendListJobs, trustedEvent(), "waiting");
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      "/jobs?status=waiting",
+      API_TIMEOUT_MS,
+    );
+  });
+
+  it("backend:list-jobs rejects an invalid status filter with IPC_INVALID_PAYLOAD", async () => {
+    register();
+    const result = await invoke(
+      IPC_CHANNELS.backendListJobs,
+      trustedEvent(),
+      "not-a-status",
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "IPC_INVALID_PAYLOAD" },
+    });
+    expect(mocks.clientGet).not.toHaveBeenCalled();
+  });
+
+  it("backend:get-job proxies GET /jobs/{id} with the API timeout", async () => {
+    register();
+    await invoke(IPC_CHANNELS.backendGetJob, trustedEvent(), JOB_ID);
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      `/jobs/${JOB_ID}`,
+      API_TIMEOUT_MS,
+    );
+  });
+
+  it("backend:get-job-logs proxies GET /jobs/{id}/logs with the API timeout", async () => {
+    register();
+    await invoke(IPC_CHANNELS.backendGetJobLogs, trustedEvent(), JOB_ID);
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      `/jobs/${JOB_ID}/logs`,
+      API_TIMEOUT_MS,
+    );
+  });
+
+  it("backend:get-job-stages proxies GET /jobs/{id}/stages with the API timeout", async () => {
+    register();
+    await invoke(IPC_CHANNELS.backendGetJobStages, trustedEvent(), JOB_ID);
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      `/jobs/${JOB_ID}/stages`,
+      API_TIMEOUT_MS,
+    );
+  });
+
+  const MALFORMED_JOB_ID_CASES = [
+    [IPC_CHANNELS.backendGetJob, ["not-a-uuid"]],
+    [IPC_CHANNELS.backendGetJob, []],
+    [IPC_CHANNELS.backendGetJobLogs, ["not-a-uuid"]],
+    [IPC_CHANNELS.backendGetJobStages, [42]],
+  ] as const;
+
+  it.each(MALFORMED_JOB_ID_CASES)(
+    "%s rejects a malformed job id with IPC_INVALID_PAYLOAD",
+    async (channel, args) => {
+      register();
+      const result = await invoke(channel, trustedEvent(), ...args);
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "IPC_INVALID_PAYLOAD" },
+      });
+      expect(mocks.clientGet).not.toHaveBeenCalled();
+    },
+  );
+
+  it("backend:get-queue-status proxies GET /queue/status with the API timeout", async () => {
+    register();
+    const proxied = {
+      ok: true,
+      data: {
+        status: 200,
+        payload: {
+          success: true,
+          data: { counts_by_status: {}, running_job_ids: {}, waiting_count: 0 },
+        },
+      },
+    };
+    mocks.clientGet.mockResolvedValue(proxied);
+
+    const result = await invoke(IPC_CHANNELS.backendGetQueueStatus, trustedEvent());
+
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      "/queue/status",
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxied);
+  });
+
+  it("backend:get-queue-status rejects unexpected payloads with IPC_INVALID_PAYLOAD", async () => {
+    register();
+    const result = await invoke(
+      IPC_CHANNELS.backendGetQueueStatus,
+      trustedEvent(),
+      { unexpected: true },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "IPC_INVALID_PAYLOAD" },
+    });
+    expect(mocks.clientGet).not.toHaveBeenCalled();
+  });
+
+  it("forwards backend error envelopes on the job proxies untouched", async () => {
+    register();
+    const notFound = {
+      ok: true,
+      data: {
+        status: 404,
+        payload: {
+          success: false,
+          error: {
+            code: "JOB_NOT_FOUND",
+            message: "The requested job does not exist.",
+            recoverable: true,
+          },
+        },
+      },
+    };
+    mocks.clientGet.mockResolvedValue(notFound);
+
+    const result = await invoke(IPC_CHANNELS.backendGetJob, trustedEvent(), JOB_ID);
+    expect(result).toEqual(notFound);
   });
 });
 

@@ -87,6 +87,20 @@ export interface ProjectSavePayload {
 }
 
 /**
+ * ADR-0008 canonical job status vocabulary, usable as the optional
+ * `backend:list-jobs` filter (`GET /api/v1/jobs?status=`).
+ */
+export type JobStatusFilter =
+  | "created"
+  | "validating"
+  | "waiting"
+  | "running"
+  | "paused"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+/**
  * Result of a native dialog returning at most one path (part 12, File
  * Dialogs). The renderer receives either a cancellation marker or a
  * sanitized absolute path — never file contents.
@@ -127,10 +141,28 @@ export const IPC_CHANNELS = {
   projectSave: "project:save",
   /** Clear the shell's active project. No backend call (ADR-0007). */
   projectClose: "project:close",
+  // Queue action commands (part 20, IPC Channels; WP-3): typed,
+  // sender-validated proxies to the five `/api/v1/queue/*` action
+  // endpoints. Every action targets one job, so the payload is a single
+  // job id (part 20 names no path parameter for these routes; WP-2's
+  // lead-accepted body shape is `{"job_id": "<uuid>"}`).
+  /** Proxies `POST /api/v1/queue/start`. */
   queueStart: "queue:start",
+  /** Proxies `POST /api/v1/queue/pause`. */
   queuePause: "queue:pause",
+  /** Proxies `POST /api/v1/queue/resume`. */
   queueResume: "queue:resume",
+  /** Proxies `POST /api/v1/queue/cancel`. */
   queueCancel: "queue:cancel",
+  /**
+   * Proxies `POST /api/v1/queue/retry`. Accepted extension (WP-3): parts
+   * 12/20's `queue:*` channel lists predate WP-2's five-action queue
+   * surface and name only start/pause/resume/cancel; `retry` completes
+   * the set documented in the Phase 6 Definition of Done and part 20's
+   * REST endpoints, following the same accepted-extension convention as
+   * `backend:get-status` (Phase 2) and the project data proxies.
+   */
+  queueRetry: "queue:retry",
   settingsGet: "settings:get",
   settingsUpdate: "settings:update",
   logsStream: "logs:stream",
@@ -155,6 +187,22 @@ export const IPC_CHANNELS = {
   backendUpdateProject: "backend:update-project",
   /** Proxies `DELETE /api/v1/projects/{id}`; returns the raw envelope. */
   backendDeleteProject: "backend:delete-project",
+  // Job / queue-status data proxy channels (part 20, /jobs, /queue/status;
+  // WP-3): the same per-endpoint proxy pattern as the project data
+  // proxies above.
+  /**
+   * Proxies `GET /api/v1/jobs`, optionally filtered by an ADR-0008
+   * status. Returns the raw backend envelope.
+   */
+  backendListJobs: "backend:list-jobs",
+  /** Proxies `GET /api/v1/jobs/{id}`; returns the raw envelope. */
+  backendGetJob: "backend:get-job",
+  /** Proxies `GET /api/v1/jobs/{id}/logs`; returns the raw envelope. */
+  backendGetJobLogs: "backend:get-job-logs",
+  /** Proxies `GET /api/v1/jobs/{id}/stages`; returns the raw envelope. */
+  backendGetJobStages: "backend:get-job-stages",
+  /** Proxies `GET /api/v1/queue/status`; returns the raw envelope. */
+  backendGetQueueStatus: "backend:get-queue-status",
   // Native file dialog channels (part 12, File Dialogs). Dialogs run in
   // the main process only; each channel takes no payload and returns a
   // DialogFileResult / DialogFilesResult inside the IpcResult envelope.
@@ -177,6 +225,27 @@ export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
 export const IPC_EVENTS = {
   backendConnected: "backend.connected",
   backendDisconnected: "backend.disconnected",
+  // ADR-0008 read-only queue engine events (part 20, IPC Events): the
+  // main process holds the single `GET /api/v1/events` SSE connection
+  // and re-publishes exactly these eight names to the renderer, unaltered
+  // (WP-3). Payloads are forwarded as the backend's raw JSON — validation
+  // stays in the renderer service layer, same as the `backend:*` proxies.
+  /** A job's queue state changed; part 20 payload: `{ jobId, event? }`. */
+  queueUpdated: "queue.updated",
+  /** A job entered `created`/`validating`/`waiting`. */
+  jobCreated: "job.created",
+  /** A job entered `running`. */
+  jobStarted: "job.started",
+  /** A job reached `completed`. */
+  jobCompleted: "job.completed",
+  /** A job reached `failed`. */
+  jobFailed: "job.failed",
+  /** A pipeline stage started for a job. */
+  stageStarted: "stage.started",
+  /** A pipeline stage finished for a job. */
+  stageCompleted: "stage.completed",
+  /** Part 20 Progress Payload: jobId, stage, percentage, elapsedMs, etaMs, provider, status. */
+  progressUpdated: "progress.updated",
 } as const;
 
 export type IpcEvent = (typeof IPC_EVENTS)[keyof typeof IPC_EVENTS];
@@ -199,6 +268,16 @@ export type ProjectCreateChannel = typeof IPC_CHANNELS.projectCreate;
 export type ProjectOpenChannel = typeof IPC_CHANNELS.projectOpen;
 export type ProjectSaveChannel = typeof IPC_CHANNELS.projectSave;
 export type ProjectCloseChannel = typeof IPC_CHANNELS.projectClose;
+export type QueueStartChannel = typeof IPC_CHANNELS.queueStart;
+export type QueuePauseChannel = typeof IPC_CHANNELS.queuePause;
+export type QueueResumeChannel = typeof IPC_CHANNELS.queueResume;
+export type QueueCancelChannel = typeof IPC_CHANNELS.queueCancel;
+export type QueueRetryChannel = typeof IPC_CHANNELS.queueRetry;
+export type BackendListJobsChannel = typeof IPC_CHANNELS.backendListJobs;
+export type BackendGetJobChannel = typeof IPC_CHANNELS.backendGetJob;
+export type BackendGetJobLogsChannel = typeof IPC_CHANNELS.backendGetJobLogs;
+export type BackendGetJobStagesChannel = typeof IPC_CHANNELS.backendGetJobStages;
+export type BackendGetQueueStatusChannel = typeof IPC_CHANNELS.backendGetQueueStatus;
 export type DialogOpenProjectChannel = typeof IPC_CHANNELS.dialogOpenProject;
 export type DialogSaveProjectChannel = typeof IPC_CHANNELS.dialogSaveProject;
 export type DialogImportVideosChannel = typeof IPC_CHANNELS.dialogImportVideos;
@@ -206,6 +285,14 @@ export type DialogSelectExportFolderChannel =
   typeof IPC_CHANNELS.dialogSelectExportFolder;
 export type BackendConnectedEvent = typeof IPC_EVENTS.backendConnected;
 export type BackendDisconnectedEvent = typeof IPC_EVENTS.backendDisconnected;
+export type QueueUpdatedEvent = typeof IPC_EVENTS.queueUpdated;
+export type JobCreatedEvent = typeof IPC_EVENTS.jobCreated;
+export type JobStartedEvent = typeof IPC_EVENTS.jobStarted;
+export type JobCompletedEvent = typeof IPC_EVENTS.jobCompleted;
+export type JobFailedEvent = typeof IPC_EVENTS.jobFailed;
+export type StageStartedEvent = typeof IPC_EVENTS.stageStarted;
+export type StageCompletedEvent = typeof IPC_EVENTS.stageCompleted;
+export type ProgressUpdatedEvent = typeof IPC_EVENTS.progressUpdated;
 
 /** Unsubscribe function returned by every event subscription. */
 export type Unsubscribe = () => void;
@@ -255,6 +342,31 @@ export interface KhmerDubApi {
   ): Promise<IpcResult<BackendHttpResponse>>;
   /** `project:close`: clear the shell's active project. No backend call. */
   closeProject(): Promise<IpcResult<null>>;
+  // Queue action commands (part 20, queue:*; WP-3). Each proxies one
+  // `/api/v1/queue/*` action for the supplied job id.
+  /** `queue:start`: submit a created job for validation and queueing. */
+  startJob(jobId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /** `queue:pause`: ask a running job to pause after its current stage. */
+  pauseJob(jobId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /** `queue:resume`: resume a paused job. */
+  resumeJob(jobId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /** `queue:cancel`: cancel a job. */
+  cancelJob(jobId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /** `queue:retry`: manually requeue a failed job. */
+  retryJob(jobId: string): Promise<IpcResult<BackendHttpResponse>>;
+  // Job / queue-status data proxies (part 20, /jobs, /queue/status; WP-3).
+  /** Proxy `GET /api/v1/jobs`, optionally filtered by status. */
+  listJobRecords(
+    statusFilter?: JobStatusFilter,
+  ): Promise<IpcResult<BackendHttpResponse>>;
+  /** Proxy `GET /api/v1/jobs/{id}`. */
+  getJobRecord(jobId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /** Proxy `GET /api/v1/jobs/{id}/logs`. */
+  getJobLogs(jobId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /** Proxy `GET /api/v1/jobs/{id}/stages`. */
+  getJobStages(jobId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /** Proxy `GET /api/v1/queue/status`. */
+  getQueueStatus(): Promise<IpcResult<BackendHttpResponse>>;
   /**
    * Show the Open Project native dialog (part 12, File Dialogs).
    * Named `show…Dialog` because it only picks a path. Per ADR-0007
@@ -273,4 +385,24 @@ export interface KhmerDubApi {
   onBackendConnected(listener: (status: BackendStatus) => void): Unsubscribe;
   /** Fired when the backend stops or fails. */
   onBackendDisconnected(listener: (status: BackendStatus) => void): Unsubscribe;
+  // ADR-0008 read-only queue engine events (part 20, IPC Events; WP-3).
+  // Payloads are forwarded unvalidated — the same transport-only contract
+  // as the `backend:*` data proxies above; Zod validation belongs to the
+  // renderer service layer that consumes these subscriptions.
+  /** `queue.updated`: a job's queue state changed. */
+  onQueueUpdated(listener: (payload: unknown) => void): Unsubscribe;
+  /** `job.created`. */
+  onJobCreated(listener: (payload: unknown) => void): Unsubscribe;
+  /** `job.started`. */
+  onJobStarted(listener: (payload: unknown) => void): Unsubscribe;
+  /** `job.completed`. */
+  onJobCompleted(listener: (payload: unknown) => void): Unsubscribe;
+  /** `job.failed`. */
+  onJobFailed(listener: (payload: unknown) => void): Unsubscribe;
+  /** `stage.started`. */
+  onStageStarted(listener: (payload: unknown) => void): Unsubscribe;
+  /** `stage.completed`. */
+  onStageCompleted(listener: (payload: unknown) => void): Unsubscribe;
+  /** `progress.updated`: the part 20 Progress Payload. */
+  onProgressUpdated(listener: (payload: unknown) => void): Unsubscribe;
 }

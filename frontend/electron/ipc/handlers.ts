@@ -36,6 +36,7 @@ import {
   checkUpdateProjectArgs,
   extractProjectFromEnvelope,
 } from "./project-payloads";
+import { checkJobIdArgs, checkListJobsArgs } from "./queue-payloads";
 
 const logger = createLogger("ipc");
 
@@ -300,6 +301,83 @@ export function registerIpcHandlers(
     },
   );
 
+  // WP-3 queue action commands (part 20, queue:*): typed, sender-validated
+  // proxies to the five `/api/v1/queue/*` action endpoints. Every action
+  // targets one job; the payload is a single job id, posted as
+  // `{"job_id": "<uuid>"}` (the WP-2 lead-accepted body shape — part 20
+  // names these routes at the queue level with no path parameter).
+  registerQueueActionHandler(config, client, IPC_CHANNELS.queueStart, "start", apiTimeoutMs);
+  registerQueueActionHandler(config, client, IPC_CHANNELS.queuePause, "pause", apiTimeoutMs);
+  registerQueueActionHandler(
+    config,
+    client,
+    IPC_CHANNELS.queueResume,
+    "resume",
+    apiTimeoutMs,
+  );
+  registerQueueActionHandler(
+    config,
+    client,
+    IPC_CHANNELS.queueCancel,
+    "cancel",
+    apiTimeoutMs,
+  );
+  registerQueueActionHandler(config, client, IPC_CHANNELS.queueRetry, "retry", apiTimeoutMs);
+
+  // WP-3 job / queue-status data proxies (part 20, /jobs, /queue/status):
+  // the same per-endpoint proxy pattern as the project data proxies above.
+  ipcMain.handle(
+    IPC_CHANNELS.backendListJobs,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkListJobsArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(
+          malformedPayloadResult(IPC_CHANNELS.backendListJobs, check.reason),
+        );
+      }
+      const path = check.value === undefined ? "/jobs" : `/jobs?status=${check.value}`;
+      return client.get(path, apiTimeoutMs);
+    },
+  );
+
+  registerJobIdGetHandler(
+    config,
+    client,
+    IPC_CHANNELS.backendGetJob,
+    (jobId) => `/jobs/${jobId}`,
+    apiTimeoutMs,
+  );
+  registerJobIdGetHandler(
+    config,
+    client,
+    IPC_CHANNELS.backendGetJobLogs,
+    (jobId) => `/jobs/${jobId}/logs`,
+    apiTimeoutMs,
+  );
+  registerJobIdGetHandler(
+    config,
+    client,
+    IPC_CHANNELS.backendGetJobStages,
+    (jobId) => `/jobs/${jobId}/stages`,
+    apiTimeoutMs,
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.backendGetQueueStatus,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      if (args.length > 0) {
+        return Promise.resolve(invalidPayloadResult(IPC_CHANNELS.backendGetQueueStatus));
+      }
+      return client.get("/queue/status", apiTimeoutMs);
+    },
+  );
+
   // WP-1 native file dialogs (part 12, File Dialogs). Each handler
   // validates the sender, rejects unexpected payloads (the channels are
   // zero-argument), and parents the dialog to the focused window when
@@ -337,6 +415,60 @@ function registerProjectIdHandler(
         return Promise.resolve(malformedPayloadResult(channel, check.reason));
       }
       return handle(check.value);
+    },
+  );
+}
+
+/**
+ * Register one queue action channel (part 20, `queue:*`): validates a
+ * single job-id argument, then posts `{"job_id": jobId}` to
+ * `/queue/{action}` with the part 20 API timeout.
+ */
+function registerQueueActionHandler(
+  config: ShellConfig,
+  client: BackendHttpClient,
+  channel: string,
+  action: string,
+  apiTimeoutMs: number,
+): void {
+  ipcMain.handle(
+    channel,
+    (event: IpcMainInvokeEvent, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkJobIdArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(malformedPayloadResult(channel, check.reason));
+      }
+      return client.post(`/queue/${action}`, { job_id: check.value }, apiTimeoutMs);
+    },
+  );
+}
+
+/**
+ * Register one channel whose single argument is a job id (part 20,
+ * `/jobs/{id}` family): the shared sender and payload guards, then a GET
+ * at the caller-supplied path with the part 20 API timeout.
+ */
+function registerJobIdGetHandler(
+  config: ShellConfig,
+  client: BackendHttpClient,
+  channel: string,
+  path: (jobId: string) => string,
+  apiTimeoutMs: number,
+): void {
+  ipcMain.handle(
+    channel,
+    (event: IpcMainInvokeEvent, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkJobIdArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(malformedPayloadResult(channel, check.reason));
+      }
+      return client.get(path(check.value), apiTimeoutMs);
     },
   );
 }
@@ -401,6 +533,16 @@ export function unregisterIpcHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.projectOpen);
   ipcMain.removeHandler(IPC_CHANNELS.projectSave);
   ipcMain.removeHandler(IPC_CHANNELS.projectClose);
+  ipcMain.removeHandler(IPC_CHANNELS.queueStart);
+  ipcMain.removeHandler(IPC_CHANNELS.queuePause);
+  ipcMain.removeHandler(IPC_CHANNELS.queueResume);
+  ipcMain.removeHandler(IPC_CHANNELS.queueCancel);
+  ipcMain.removeHandler(IPC_CHANNELS.queueRetry);
+  ipcMain.removeHandler(IPC_CHANNELS.backendListJobs);
+  ipcMain.removeHandler(IPC_CHANNELS.backendGetJob);
+  ipcMain.removeHandler(IPC_CHANNELS.backendGetJobLogs);
+  ipcMain.removeHandler(IPC_CHANNELS.backendGetJobStages);
+  ipcMain.removeHandler(IPC_CHANNELS.backendGetQueueStatus);
   ipcMain.removeHandler(IPC_CHANNELS.dialogOpenProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogSaveProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogImportVideos);
