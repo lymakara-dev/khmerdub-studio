@@ -29,7 +29,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 2     | Frontend Foundation            | ✅ Complete    |
 | 3     | Electron Foundation            | ✅ Complete    |
 | 4     | Database & Persistence         | ✅ Complete    |
-| 5     | Project Management             | ⬜ Not Started |
+| 5     | Project Management             | ✅ Complete    |
 | 6     | Queue Engine                   | ⬜ Not Started |
 | 7     | Video Import                   | ⬜ Not Started |
 | 8     | FFmpeg Core Pipeline           | ⬜ Not Started |
@@ -56,7 +56,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 5 — Project Management**
+**Phase 6 — Queue Engine**
 
 Status
 
@@ -153,6 +153,21 @@ Deliverables
 * Automatic pre-migration backup via the SQLite backup API (failure aborts migration); integrity helpers: foreign-key check, orphan detection, expired-cache cleanup
 * Quality gate: `ruff` clean, `mypy --strict` clean (79 files), `pytest` 42 passed
 
+## Phase 5 — Project Management
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* ADR-0007: database-authoritative projects (no project file in v1); recency via a nullable indexed `last_opened_at` (migration `0003`), set only through PATCH's server-side `mark_opened` trigger
+* Application layer per part 05 (commands/queries owning the unit of work); `/api/v1/projects` implements the five part 20 endpoints with envelopes, `PROJECT_NOT_FOUND`, and validation; DELETE walks the subtree-delete path with an integrity-verified no-orphans test
+* The four part 20 `project:*` IPC commands plus five sender-validated data-proxy channels; main-process active-project store and window-title integration; payload validators mirroring the backend
+* Frontend project library per parts 06/13/21: Zod schemas, data service over both transports, shell-command wrappers with browser fallbacks, TanStack Query list + Zustand active id, and the projects page (create with native directory picker, open, rename, delete with confirmation, recent-first list)
+* Quality gates: backend `ruff`/`mypy --strict` clean, `pytest` 55 passed; frontend `npm test` 255/255, `tsc -b` clean, builds pass, oxlint clean
+* Live check in Electron (CDP-driven): create → open (recency + active) → rename via `project:save` → recent-first list → close → delete → 404 → client-side payload rejection, all over real IPC; native window title code-verified (not observable over CDP on Wayland)
+
 ---
 
 # Phase Completion Rules
@@ -183,7 +198,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 5 — Project Management**
+**Phase 6 — Queue Engine**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 

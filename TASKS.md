@@ -20,82 +20,116 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 5 — Project Management**
+**Phase 6 — Queue Engine**
 
 Status
 
-🟡 In Progress
+⬜ Not Started
 
 ---
 
 # Sprint Goal
 
-Deliver end-to-end project management per IMPLEMENTATION_SPEC.md ("Project
-Management": Create, Open, Save, Delete, Recent Projects) on the Phase 4
-persistence layer: application-layer use cases (part 05), the part 20
-`/projects` REST endpoints, the reserved `project:*` IPC commands, and the
-frontend project library UI (parts 06/13/21).
+Build the queue engine per handbook part 10 on the Phase 4 persistence
+layer: the job lifecycle state machine with persisted transitions, a
+priority scheduler with concurrency limits and startup recovery, a
+pluggable stage-execution framework with checkpoints (real pipeline stages
+arrive in Phases 7+), the part 20 queue/jobs API with SSE progress
+streaming, the `queue:*` IPC commands and read-only event bridge, and the
+queue page UI with live progress.
 
-Definition of Done (per IMPLEMENTATION_SPEC.md: "Projects persist
-correctly.")
+Definition of Done
 
-* `/api/v1/projects` implements GET (list), POST, GET/{id}, PATCH/{id},
-  DELETE/{id} per part 20, using part 20 envelopes and error registry
-  codes, backed by the Phase 4 repositories through application-layer use
-  cases (no repository access from route handlers).
-* Projects can be created, opened, renamed, deleted, and listed as recent
-  from the UI running in Electron; deleting a project follows the
-  repository delete-ordering path and never orphans rows.
-* `project:*` IPC commands (part 20: create/open/save/close) are typed,
-  sender-validated, and covered by contract tests.
-* Frontend service layer validates responses with Zod; project state lives
-  in the store per part 06.
-* Both quality gates green: backend `ruff` + `mypy --strict` + `pytest`;
-  frontend `npm test` + `tsc -b` + Vite/Electron builds + oxlint. Live
-  check in Electron passes.
+* Job lifecycle (part 10: CREATED → VALIDATING → WAITING → RUNNING →
+  PAUSED/RESUMED → COMPLETED, plus FAILED/CANCELLED) is enforced by a
+  state machine; every transition is persisted via the Phase 4
+  repositories.
+* Scheduler selects by priority (Critical/High/Normal/Low), enforces the
+  part 10 default concurrency (one AI pipeline; one render pipeline when
+  resources permit), and resumes eligible interrupted jobs at startup
+  with a recovery report.
+* Stages execute through a registry with a checkpoint after each stage;
+  pause finishes the current atomic operation, cancel stops safely and
+  persists partial results; retry policy distinguishes retryable from
+  non-retryable failures with a configurable maximum.
+* `/api/v1/queue/*` (start/pause/resume/cancel/retry/status) and
+  `/api/v1/jobs*` (list/get/logs/stages) per part 20; progress streams
+  over SSE Electron←FastAPI and IPC events Electron→React (part 20:
+  never poll).
+* `queue:*` IPC commands and the part 20 read-only events
+  (queue.updated, job.*, stage.*, progress.updated) are typed,
+  sender-validated, and contract-tested.
+* Queue page shows live queue state and per-job progress in Electron.
+* Both quality gates green; live check in Electron passes.
 
 ---
 
 # Work Packages
 
 Work is split into packages assigned to sub-agents. Packages must respect
-the folder structure in handbook parts 03/05/06 and the API/IPC contract in
-part 20.
+the folder structure in handbook parts 03/05/06, the queue design in part
+10, and the API/IPC contract in part 20.
 
-## WP-1 — Backend Project API
+## WP-1 — Queue Domain & Scheduler (backend core)
 
-* [x] Application-layer use cases (part 05: `app/application/`) for create,
-  get, list, update, delete project — orchestrating Phase 4 repositories
-  via `session_scope`; no business logic in route handlers
-* [x] `/api/v1/projects` routes per part 20 (list, create, get, patch,
-  delete) with part 20 envelopes, error codes, and request validation
-* [x] Recent projects: decide and record how "recent" is tracked (needs a
-  lead ruling + possibly migration `0003` and an ADR if a column is added)
-* [x] Delete uses the repository subtree-delete path; RESTRICT semantics
-  respected (no orphaned rows — verify with the Phase 4 integrity helpers
-  in tests)
-* [x] Integration tests for every endpoint including error paths
+* [ ] Job lifecycle state machine in the domain layer (part 10 states;
+  invalid transitions rejected); priority levels Critical/High/Normal/Low
+  mapped onto the part 19 `jobs.priority` column (lead ruling on the
+  encoding before implementation)
+* [ ] Every state transition persisted atomically (part 10: "Persist every
+  state transition") through the Phase 4 job repository/unit of work
+* [ ] Scheduler: priority-first selection, part 10 default concurrency
+  (one AI pipeline + one render pipeline), no busy waiting
+* [ ] Stage registry + worker execution framework (part 05 `workers/`):
+  stages are pluggable; checkpoint written after each stage via
+  `stage_checkpoints`; a test stage exercises the framework (real stages
+  arrive in Phases 7+)
+* [ ] Retry policy: retryable vs non-retryable error classification,
+  configurable maximum (settings-backed), no retry for invalid media or
+  configuration errors
+* [ ] Pause/resume/cancel semantics per part 10 (pause completes the
+  current atomic operation; cancel persists partial results and releases
+  locks)
+* [ ] Startup recovery: detect unfinished jobs, validate checkpoints,
+  restore the queue, resume eligible jobs, produce a recovery report
+* [ ] Resource manager interface with a minimal CPU/RAM/disk
+  implementation (GPU/VRAM monitoring deferred to the AI pipeline phases
+  — interface only)
+* [ ] Scheduler, retry, recovery, pause/resume, cancellation, and
+  persistence tests (part 10, Testing)
 
-## WP-2 — Project IPC & Shell Integration (depends on WP-1)
+## WP-2 — Queue API & SSE (depends on WP-1)
 
-* [x] `project:*` IPC commands per part 20 (create/open/save/close) —
-  typed contract entries, preload methods, sender-validated handlers;
-  semantics ruled by the lead before implementation (DB-backed projects;
-  Phase 3 ruling deferred the project-file format question to this phase)
-* [x] Dialog integration: Open Project flows through the Phase 3
-  `dialog:*` pickers where a path is required (per ADR-0007, opening is
-  selecting a DB record — no path is required; the create flow's root
-  directory picker is WP-3 UI work using the existing dialog channels)
-* [x] IPC contract tests extended to the new channels
+* [ ] `/api/v1/queue/start|pause|resume|cancel|retry` + `GET
+  /api/v1/queue/status` per part 20 with envelopes and error codes
+  (`QUEUE_BUSY`, `JOB_NOT_FOUND`, …)
+* [ ] `GET /api/v1/jobs`, `/jobs/{id}`, `/jobs/{id}/logs`,
+  `/jobs/{id}/stages` per part 20
+* [ ] SSE progress stream (part 20, Streaming: unlimited timeout while
+  active) publishing the part 20 progress payload and queue/job/stage
+  events from the engine's event bus
+* [ ] Integration tests: endpoints incl. error paths; SSE stream delivers
+  engine events
 
-## WP-3 — Frontend Project Library (depends on WP-1; parallel with WP-2)
+## WP-3 — Queue IPC & Event Bridge (depends on WP-2)
 
-* [x] Project service + Zod schemas for the part 20 project envelope
-* [x] Project state in the Zustand store / TanStack Query per part 06
-* [x] Project library UI (parts 13/21): create, open, rename, delete,
-  recent projects list
-* [x] Unit tests for service and state; component tests for the library
-  page
+* [ ] Main process subscribes to the backend SSE stream and re-publishes
+  the part 20 read-only events (queue.updated, job.created/started/
+  completed/failed, stage.started/completed, progress.updated) to the
+  renderer over the existing event channel pattern
+* [ ] `queue:*` IPC commands (start/pause/resume/cancel) — typed,
+  sender-validated proxies to the queue endpoints; jobs/queue-status data
+  proxy channels following the established per-endpoint pattern
+* [ ] Contract tests extended: commands, proxies, and event forwarding
+
+## WP-4 — Queue Page UI (depends on WP-3)
+
+* [ ] Queue service + Zod schemas (queue status, jobs, progress payload)
+* [ ] Event subscription hook feeding TanStack Query/Zustand per part 06
+  (server events invalidate/patch; never poll)
+* [ ] Queue page per parts 13/21: queue controls (start/pause/resume),
+  job list with status/stage/progress, per-job cancel/retry
+* [ ] Unit and component tests
 
 ---
 
@@ -117,20 +151,21 @@ None
 
 # Risks
 
-* `IMPLEMENTATION_SPEC.md` uses an older phase numbering (its "Phase 2" is
-  Project Management — which is ROADMAP v2.0's Phase 5, the current phase).
-  `ROADMAP.md` v2.0 and this file govern phase order.
-* Open design questions carried into Phase 5, to be ruled by the lead
-  during WP planning/review:
-  * Project file format: Phase 3 deferred the Open/Save Project file
-    extension question to this phase. The database is the authoritative
-    store (part 19); whether "Open/Save Project" means DB records only or
-    an on-disk project file needs an explicit ruling (and an ADR if a file
-    format is introduced).
-  * Recent projects tracking: part 19's `projects` table has no
-    last-opened column; adding one requires migration `0003`.
-  * `project:save` / `project:close` semantics with a DB-authoritative
-    store.
+* `IMPLEMENTATION_SPEC.md` uses an older phase numbering. `ROADMAP.md`
+  v2.0 and this file govern phase order: the current phase is Phase 6 —
+  Queue Engine.
+* Phase 6 has no real pipeline stages or importable videos yet (Video
+  Import is Phase 7; FFmpeg/AI stages are Phases 8+). The engine ships
+  with a pluggable stage registry exercised by a test stage; the queue UI
+  will show an empty queue until Phase 7 feeds it. Job creation in this
+  phase exists for tests/dev only.
+* Open design questions for lead rulings during Phase 6:
+  * Priority encoding: part 19 `jobs.priority` is an integer; part 10
+    names four levels (Critical/High/Normal/Low) — mapping needs a ruling.
+  * Job status/stage vocabularies: part 19 deliberately defined none
+    (Phase 4 ruling); part 10's lifecycle and stage list now supply them —
+    the canonical string values need recording (likely an ADR).
+  * SSE endpoint path: part 20 mandates SSE but names no endpoint.
 
 ---
 
@@ -154,6 +189,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 2 — Frontend Foundation (WP-1 → WP-4; each package reviewed against the handbook; live IPC integration check passed)
 * [x] Phase 3 — Electron Foundation (WP-1 → WP-3: native dialogs, desktop shell services, frontend test foundation; 108 frontend tests; live shell check passed)
 * [x] Phase 4 — Database & Persistence (WP-1 → WP-3: schema & migrations, repository layer, migration safety & integrity; 42 backend tests; each package lead-reviewed and committed)
+* [x] Phase 5 — Project Management (WP-1 → WP-3: project API + ADR-0007, project IPC & shell integration, project library UI; 55 backend + 255 frontend tests; CDP-driven live check passed)
 
 ---
 
@@ -466,6 +502,29 @@ Phase 5 notes:
   (pre-existing `button.tsx` warning only).
 * The WP-3 sub-agent run was interrupted by a session limit and resumed
   to finish components and tests (same recovery as WP-2).
+* Phase 5 lead live check (CDP-driven against the running Electron app,
+  renderer → preload → IPC → backend → SQLite): all nine project methods
+  on `window.khmerdub`; create → 201; open set `last_opened_at` and the
+  active project; rename via `project:save`; list returned recent-first;
+  close restored default state; delete → 200 then refetch → 404
+  `PROJECT_NOT_FOUND`; relative `root_path` rejected client-side with
+  `IPC_INVALID_PAYLOAD`. Native window title is code-verified only (WP-2
+  unit tests): CDP exposes `document.title`, not the BrowserWindow title,
+  and Wayland offers no generic title query — same class of caveat as
+  Phase 3's window-position note. Boot also exercised Phase 4 live: a
+  pre-migration backup was written and migration `0003` applied before
+  the backend reported healthy.
+* Phase 5 closed: all three work packages reviewed and accepted;
+  Definition of Done met; milestone recorded in ROADMAP.md.
+
+Phase 6 notes:
+
+* Scope derivation: ROADMAP v2.0 names the phase; scope comes from part 10
+  (Queue System — lifecycle, scheduler, checkpoints, retry, recovery,
+  monitoring), part 05 (`workers/`), part 20 (queue/jobs endpoints, SSE
+  streaming, `queue:*` commands, read-only events, progress payload), and
+  parts 06/13/21 for the queue page. Real pipeline stages and video import
+  are later phases — the engine ships pluggable with a test stage.
 
 Do not store permanent documentation here.
 
@@ -473,9 +532,9 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 6 — Queue Engine** (per `ROADMAP.md` v2.0)
+**Phase 7 — Video Import** (per `ROADMAP.md` v2.0)
 
-Do not begin this phase until Phase 5 is complete.
+Do not begin this phase until Phase 6 is complete.
 
 ---
 
