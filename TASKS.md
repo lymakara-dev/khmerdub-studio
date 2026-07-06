@@ -98,17 +98,17 @@ the folder structure in handbook parts 03/05/06, the queue design in part
 * [x] Scheduler, retry, recovery, pause/resume, cancellation, and
   persistence tests (part 10, Testing)
 
-## WP-2 — Queue API & SSE (depends on WP-1)
+## WP-2 — Queue API & SSE (depends on WP-1) ✅
 
-* [ ] `/api/v1/queue/start|pause|resume|cancel|retry` + `GET
+* [x] `/api/v1/queue/start|pause|resume|cancel|retry` + `GET
   /api/v1/queue/status` per part 20 with envelopes and error codes
   (`QUEUE_BUSY`, `JOB_NOT_FOUND`, …)
-* [ ] `GET /api/v1/jobs`, `/jobs/{id}`, `/jobs/{id}/logs`,
+* [x] `GET /api/v1/jobs`, `/jobs/{id}`, `/jobs/{id}/logs`,
   `/jobs/{id}/stages` per part 20
-* [ ] SSE progress stream (part 20, Streaming: unlimited timeout while
+* [x] SSE progress stream (part 20, Streaming: unlimited timeout while
   active) publishing the part 20 progress payload and queue/job/stage
   events from the engine's event bus
-* [ ] Integration tests: endpoints incl. error paths; SSE stream delivers
+* [x] Integration tests: endpoints incl. error paths; SSE stream delivers
   engine events
 
 ## WP-3 — Queue IPC & Event Bridge (depends on WP-2)
@@ -544,6 +544,27 @@ Phase 6 notes:
     it into the FastAPI lifespan alongside its endpoints.
   * 113 backend tests / `ruff` / `mypy --strict` (90 files) green at
     commit time.
+* WP-2 reviewed and accepted (`d3693ed`). Lead rulings on reported
+  judgment calls:
+  * Queue-action payload shape: part 20 names `/queue/start` etc. with no
+    path parameter, but every underlying command acts on one job. Body
+    `{"job_id": "<uuid>"}` accepted — consistent with the rest of the API
+    using path params only for resource identity, not action targets.
+  * `/jobs/{id}/logs` is synthesized from stage checkpoints plus the
+    job's terminal error fields, not read from a persisted per-job log
+    stream (the Phase 6 `logs` table has no `job_id` column and nothing
+    writes to it). Accepted for this phase; a real per-job log stream is
+    out of scope until a phase that needs one.
+  * Real bug caught during WP-2's own test-writing: httpx's
+    `ASGITransport` buffers a whole ASGI call before returning, so it
+    cannot represent a long-lived SSE stream — it hangs forever against
+    `GET /api/v1/events`. Fixed by testing the SSE endpoint against a real
+    loopback `uvicorn` server instead of `ASGITransport`. No production
+    code changed; any future SSE test must use the same real-server
+    pattern.
+  * 132 backend tests / `ruff` / `mypy --strict` (93 files) green at
+    commit time; full suite and the new SSE test rerun several times to
+    rule out flakiness (following WP-1's precedent).
 
 Do not store permanent documentation here.
 
