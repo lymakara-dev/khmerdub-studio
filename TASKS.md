@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -122,14 +122,14 @@ the folder structure in handbook parts 03/05/06, the queue design in part
   proxy channels following the established per-endpoint pattern
 * [x] Contract tests extended: commands, proxies, and event forwarding
 
-## WP-4 — Queue Page UI (depends on WP-3)
+## WP-4 — Queue Page UI (depends on WP-3) ✅
 
-* [ ] Queue service + Zod schemas (queue status, jobs, progress payload)
-* [ ] Event subscription hook feeding TanStack Query/Zustand per part 06
+* [x] Queue service + Zod schemas (queue status, jobs, progress payload)
+* [x] Event subscription hook feeding TanStack Query/Zustand per part 06
   (server events invalidate/patch; never poll)
-* [ ] Queue page per parts 13/21: queue controls (start/pause/resume),
+* [x] Queue page per parts 13/21: queue controls (start/pause/resume),
   job list with status/stage/progress, per-job cancel/retry
-* [ ] Unit and component tests
+* [x] Unit and component tests
 
 ---
 
@@ -185,6 +185,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 3 — Electron Foundation (WP-1 → WP-3: native dialogs, desktop shell services, frontend test foundation; 108 frontend tests; live shell check passed)
 * [x] Phase 4 — Database & Persistence (WP-1 → WP-3: schema & migrations, repository layer, migration safety & integrity; 42 backend tests; each package lead-reviewed and committed)
 * [x] Phase 5 — Project Management (WP-1 → WP-3: project API + ADR-0007, project IPC & shell integration, project library UI; 55 backend + 255 frontend tests; CDP-driven live check passed)
+* [x] Phase 6 — Queue Engine (WP-1 → WP-4: domain state machine & scheduler, queue API & SSE, IPC event bridge, queue page UI; ADR-0008; 132 backend + 428 frontend tests; CDP-driven live check passed)
 
 ---
 
@@ -586,6 +587,38 @@ Phase 6 notes:
     `button.tsx` warning only) green at commit time; full suite rerun
     several times to rule out flakiness in the reconnect/event-forwarding
     tests.
+* WP-4 reviewed and accepted (`6aa5eed`). Lead rulings:
+  * Queue actions proxied through the same generic `IPC_ROUTES` table as
+    the data-plane reads rather than a separate `queue-shell-service.ts`:
+    unlike `project:*` (open/save/close carry client-side side effects —
+    active-project id, window title), none of the five queue actions have
+    any client-side side effect beyond invalidating server state.
+  * `useQueueEvents()` is mounted only in `QueuePage`, not app-global —
+    accepted for now since no other page consumes queue data yet
+    (Dashboard is still a placeholder); revisit when a later phase adds a
+    Dashboard queue widget.
+  * Provider/duration/ETA columns from part 13/21's aspirational Queue
+    View column list, and sort/search/reorder/multi-select, are not
+    built: those fields only exist transiently on `progress.updated`, not
+    on persisted `JobData`, and Phase 6 has no real providers/stages to
+    populate them meaningfully. Narrower than parts 13/21 but matches the
+    literal WP-4 checklist; revisit once Phase 7+ populates real data.
+  * 428 frontend tests / `tsc -b` / oxlint / Vite + Electron builds green
+    at commit time, rerun several times with no flakiness.
+* Phase 6 closure: all four work packages reviewed, gate-checked, and
+  committed. Live check (CDP-driven, `live-check.mjs` pattern): launched
+  a real Vite dev server + Electron with remote debugging, navigated to
+  the Queue page, confirmed `window.khmerdub` present and the page
+  rendering the real (empty) queue state — all-zero status counts,
+  "No jobs yet" — with `getQueueStatus()`/`listJobRecords()` returning
+  live backend data over real IPC. Two transient console errors were
+  observed from the page's initial query racing the backend's startup;
+  TanStack Query's built-in retry recovered automatically before the
+  check completed, which is the designed behavior, not a bug.
+* Combined final gate at phase close: backend `ruff`/`mypy --strict` (93
+  files) clean, `pytest` 132 passed; frontend `npm test` 428/428,
+  `tsc -b` clean, Vite + Electron builds pass, oxlint clean (pre-existing
+  `button.tsx` warning only).
 
 Do not store permanent documentation here.
 

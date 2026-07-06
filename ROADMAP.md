@@ -30,7 +30,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 3     | Electron Foundation            | ✅ Complete    |
 | 4     | Database & Persistence         | ✅ Complete    |
 | 5     | Project Management             | ✅ Complete    |
-| 6     | Queue Engine                   | ⬜ Not Started |
+| 6     | Queue Engine                   | ✅ Complete    |
 | 7     | Video Import                   | ⬜ Not Started |
 | 8     | FFmpeg Core Pipeline           | ⬜ Not Started |
 | 9     | Speech Recognition             | ⬜ Not Started |
@@ -56,7 +56,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 6 — Queue Engine**
+**Phase 7 — Video Import**
 
 Status
 
@@ -168,6 +168,23 @@ Deliverables
 * Quality gates: backend `ruff`/`mypy --strict` clean, `pytest` 55 passed; frontend `npm test` 255/255, `tsc -b` clean, builds pass, oxlint clean
 * Live check in Electron (CDP-driven): create → open (recency + active) → rename via `project:save` → recent-first list → close → delete → 404 → client-side payload rejection, all over real IPC; native window title code-verified (not observable over CDP on Wayland)
 
+## Phase 6 — Queue Engine
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* ADR-0008: canonical job status/stage string vocabularies, the priority integer encoding (low=0/normal=10/high=20/critical=30), and the single `GET /api/v1/events` SSE endpoint
+* Domain state machine enforcing the part 10 job lifecycle; a priority scheduler with per-pipeline concurrency (one AI, one render, the render slot resource-gated) and no busy-waiting; a pluggable stage registry with checkpointing exercised by a test stage (real stages arrive in Phases 7+); a retry policy distinguishing retryable/non-retryable failures; cooperative pause/resume/cancel; startup recovery reconciling interrupted jobs against their checkpoints with a recovery report
+* `/api/v1/queue/{start,pause,resume,cancel,retry}` + `/queue/status`, `/api/v1/jobs` (list/get/logs/stages) per part 20, and the ADR-0008 SSE stream fanning out every engine event; `Scheduler.start()/stop()` wired into the FastAPI lifespan
+* Electron main process holds the single SSE connection (a reconnecting client tolerant of backend restarts) and fans the eight read-only events out to the renderer; `queue:*` IPC commands and job/queue-status data proxies mirroring the Phase 5 `project:*`/`backend:*` conventions
+* Queue page per parts 06/13/21: Zod-validated queue service, an event-subscription hook that invalidates lifecycle-event queries and patches high-frequency progress updates directly (never polls), and the queue page (status filter, occupancy panel, per-job start/pause/resume/cancel/retry)
+* Quality gates: backend `ruff`/`mypy --strict` (93 files) clean, `pytest` 132 passed; frontend `npm test` 428/428, `tsc -b` clean, Vite + Electron builds pass, oxlint clean (pre-existing `button.tsx` warning only)
+* Live check in Electron (CDP-driven): navigated to the Queue page, confirmed `window.khmerdub` present, the page rendering real (empty) queue state with all-zero status counts, and `getQueueStatus()`/`listJobRecords()` returning live backend data over real IPC
+* Phase 6 ships with no real pipeline stages or importable videos (Video Import is Phase 7); job creation exists for tests/dev only, so the queue is expected to be empty until Phase 7 feeds it
+
 ---
 
 # Phase Completion Rules
@@ -198,7 +215,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 6 — Queue Engine**
+**Phase 7 — Video Import**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 
