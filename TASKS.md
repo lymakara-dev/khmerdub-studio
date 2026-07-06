@@ -90,11 +90,11 @@ part 20.
 
 ## WP-3 — Frontend Project Library (depends on WP-1; parallel with WP-2)
 
-* [ ] Project service + Zod schemas for the part 20 project envelope
-* [ ] Project state in the Zustand store / TanStack Query per part 06
-* [ ] Project library UI (parts 13/21): create, open, rename, delete,
+* [x] Project service + Zod schemas for the part 20 project envelope
+* [x] Project state in the Zustand store / TanStack Query per part 06
+* [x] Project library UI (parts 13/21): create, open, rename, delete,
   recent projects list
-* [ ] Unit tests for service and state; component tests for the library
+* [x] Unit tests for service and state; component tests for the library
   page
 
 ---
@@ -433,6 +433,39 @@ Phase 5 notes:
 * WP-2 quality gate (lead-verified): `npm test` 190/190 (9 files),
   `tsc -b` clean, Vite and Electron builds pass, oxlint clean
   (pre-existing `button.tsx` warning only).
+* WP-3 (Frontend Project Library) reviewed and accepted: Zod project
+  schemas (snake_case wire → camelCase), data service over both
+  transports with a method-aware `"METHOD /path"` route map, shell-command
+  wrappers with browser fallbacks, TanStack Query list + Zustand
+  `activeProjectId` (session-only), full library UI wired into the
+  existing lazy route. 65 new tests (255 total, 15 files). Lead rulings:
+  * Schemas in `src/types/` accepted — follows the existing
+    `types/backend.ts` convention.
+  * New client-side error code `IPC_COMMAND_FAILED` accepted (same
+    category as prior client-side transport codes).
+  * Rename flowing through `project:save` accepted — keeps the WP-2
+    active-snapshot/window-title refresh correct.
+  * Delete-of-open-project closes first, close failure aborts the delete
+    — accepted (fails safe).
+  * Browser fallbacks accepted (close = no-op outside Electron; shell
+    side effects don't exist there).
+  * Feature components in `src/components/projects/` accepted; part 06's
+    feature-module layout vs the flat tree is a doc/structure ambiguity
+    for a later docs pass (`src/features/` exists but is empty).
+  * Part 21 library extras (Grid/List toggle, Search, Sort, Tags,
+    Duplicate) deferred: Tags/Duplicate have no backend in parts 19/20;
+    the rest are enhancement work beyond the phase DoD. Part 13's Ctrl+O
+    shortcut deferred until shortcut infrastructure exists (menu
+    accelerators are the current entry points). `thumbnail_path` not
+    rendered until Asset Management populates it.
+  * `pickDirectory` wraps `showExportFolderDialog` per the lead ruling
+    that it is the shell's generic directory picker; renaming the channel
+    is a candidate for a later phase.
+* WP-3 quality gate (lead-verified): `npm test` 255/255 (15 files),
+  `tsc -b` clean, Vite and Electron builds pass, oxlint clean
+  (pre-existing `button.tsx` warning only).
+* The WP-3 sub-agent run was interrupted by a session limit and resumed
+  to finish components and tests (same recovery as WP-2).
 
 Do not store permanent documentation here.
 

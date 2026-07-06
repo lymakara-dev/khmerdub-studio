@@ -191,7 +191,7 @@ describe("IPC transport (preload API present)", () => {
     });
     stubIpcApi(() => Promise.resolve(ipcResult(successEnvelope)));
 
-    const error = await captureRejection(apiGet("/projects", dataSchema));
+    const error = await captureRejection(apiGet("/unknown", dataSchema));
 
     expect(error.code).toBe("IPC_CHANNEL_MISSING");
     expect(fetchMock).not.toHaveBeenCalled();

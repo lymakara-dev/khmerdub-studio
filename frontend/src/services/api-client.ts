@@ -1,7 +1,7 @@
 import type { z } from "zod";
 
 import { ApiError } from "@/services/api-error";
-import { getIpcApi, ipcGet } from "@/services/ipc-client";
+import { getIpcApi, ipcRequest, type HttpMethod } from "@/services/ipc-client";
 import { errorEnvelopeSchema, successEnvelopeSchema } from "@/types/api";
 
 import type { BackendHttpResponse } from "../../electron/ipc/contract";
@@ -49,10 +49,50 @@ export interface ApiRequestOptions {
  * @throws ApiError for transport failures, timeouts, backend error
  *   envelopes, and contract violations.
  */
-export async function apiGet<TSchema extends z.ZodType>(
+export function apiGet<TSchema extends z.ZodType>(
   path: string,
   dataSchema: TSchema,
   options: ApiRequestOptions = {},
+): Promise<z.output<TSchema>> {
+  return apiRequest("GET", path, undefined, dataSchema, options);
+}
+
+/** Perform a POST request with a JSON body. See {@link apiGet}. */
+export function apiPost<TSchema extends z.ZodType>(
+  path: string,
+  body: unknown,
+  dataSchema: TSchema,
+  options: ApiRequestOptions = {},
+): Promise<z.output<TSchema>> {
+  return apiRequest("POST", path, body, dataSchema, options);
+}
+
+/** Perform a PATCH request with a JSON body. See {@link apiGet}. */
+export function apiPatch<TSchema extends z.ZodType>(
+  path: string,
+  body: unknown,
+  dataSchema: TSchema,
+  options: ApiRequestOptions = {},
+): Promise<z.output<TSchema>> {
+  return apiRequest("PATCH", path, body, dataSchema, options);
+}
+
+/** Perform a DELETE request. See {@link apiGet}. */
+export function apiDelete<TSchema extends z.ZodType>(
+  path: string,
+  dataSchema: TSchema,
+  options: ApiRequestOptions = {},
+): Promise<z.output<TSchema>> {
+  return apiRequest("DELETE", path, undefined, dataSchema, options);
+}
+
+/** Transport-agnostic request pipeline shared by every method helper. */
+async function apiRequest<TSchema extends z.ZodType>(
+  method: HttpMethod,
+  path: string,
+  body: unknown,
+  dataSchema: TSchema,
+  options: ApiRequestOptions,
 ): Promise<z.output<TSchema>> {
   const ipcApi = getIpcApi();
   const target =
@@ -63,25 +103,50 @@ export async function apiGet<TSchema extends z.ZodType>(
   try {
     response =
       ipcApi !== undefined
-        ? await ipcGet(ipcApi, path, options.signal)
-        : await httpGet(path, options);
+        ? await ipcRequest(ipcApi, { method, path, body }, options.signal)
+        : await httpRequest(method, path, body, options);
   } catch (cause) {
     throw logAndReturn(
+      method,
       target,
       startedAt,
       cause instanceof ApiError ? cause : toTransportError(cause),
     );
   }
 
+  let data: z.output<TSchema>;
+  try {
+    data = unwrapBackendEnvelope(response, dataSchema);
+  } catch (cause) {
+    throw logAndReturn(
+      method,
+      target,
+      startedAt,
+      cause instanceof ApiError ? cause : toTransportError(cause),
+    );
+  }
+
+  logRequest(method, target, startedAt, response.status, response.requestId);
+  return data;
+}
+
+/**
+ * Validate a raw backend response against the part 20 envelope contract
+ * and the endpoint payload schema. Exported for the project shell-command
+ * service, whose `project:*` channels return the same raw envelope shape.
+ *
+ * @throws ApiError carrying the backend error envelope, or
+ *   `INVALID_RESPONSE` when the envelope or payload violates the contract.
+ */
+export function unwrapBackendEnvelope<TSchema extends z.ZodType>(
+  response: BackendHttpResponse,
+  dataSchema: TSchema,
+): z.output<TSchema> {
   const { status, requestId, payload } = response;
 
   const errorEnvelope = errorEnvelopeSchema.safeParse(payload);
   if (errorEnvelope.success) {
-    throw logAndReturn(
-      target,
-      startedAt,
-      new ApiError(errorEnvelope.data.error, { status, requestId }),
-    );
+    throw new ApiError(errorEnvelope.data.error, { status, requestId });
   }
 
   const envelope = successEnvelopeSchema.safeParse(payload);
@@ -89,21 +154,16 @@ export async function apiGet<TSchema extends z.ZodType>(
     ? dataSchema.safeParse(envelope.data.data)
     : envelope;
   if (!data.success) {
-    throw logAndReturn(
-      target,
-      startedAt,
-      new ApiError(
-        {
-          code: "INVALID_RESPONSE",
-          message: "The backend response did not match the expected schema.",
-          recoverable: false,
-        },
-        { status, requestId, cause: data.error },
-      ),
+    throw new ApiError(
+      {
+        code: "INVALID_RESPONSE",
+        message: "The backend response did not match the expected schema.",
+        recoverable: false,
+      },
+      { status, requestId, cause: data.error },
     );
   }
 
-  logRequest(target, startedAt, status, requestId);
   return data.data as z.output<TSchema>;
 }
 
@@ -113,8 +173,10 @@ export async function apiGet<TSchema extends z.ZodType>(
  * do it. Returns the same raw-response shape as the IPC path so the
  * validation above stays transport-agnostic.
  */
-async function httpGet(
+async function httpRequest(
+  method: HttpMethod,
   path: string,
+  body: unknown,
   options: ApiRequestOptions,
 ): Promise<BackendHttpResponse> {
   const url = `${API_BASE_URL}${API_PREFIX}${path}`;
@@ -125,11 +187,18 @@ async function httpGet(
     ? AbortSignal.any([options.signal, timeoutSignal])
     : timeoutSignal;
 
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+
   let response: Response;
   try {
     response = await fetch(url, {
+      method,
       signal,
-      headers: { Accept: "application/json" },
+      headers,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
   } catch (cause) {
     throw toTransportError(cause);
@@ -188,23 +257,27 @@ function toTransportError(cause: unknown): ApiError {
 
 /** Log target, duration, and status per handbook part 20 ("Logging"). */
 function logRequest(
+  method: HttpMethod,
   target: string,
   startedAt: number,
   status: number,
   requestId: string | undefined,
 ): void {
   const durationMs = Math.round(performance.now() - startedAt);
-  console.debug(`GET ${target} ${status} (${durationMs}ms)`, { requestId });
+  console.debug(`${method} ${target} ${status} (${durationMs}ms)`, {
+    requestId,
+  });
 }
 
 /** Log a failed request and return the error for throwing at the call site. */
 function logAndReturn(
+  method: HttpMethod,
   target: string,
   startedAt: number,
   error: ApiError,
 ): ApiError {
   const durationMs = Math.round(performance.now() - startedAt);
-  console.error(`GET ${target} failed after ${durationMs}ms`, {
+  console.error(`${method} ${target} failed after ${durationMs}ms`, {
     code: error.code,
     status: error.status,
     requestId: error.requestId,

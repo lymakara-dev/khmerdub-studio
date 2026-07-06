@@ -9,7 +9,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/services/api-error";
-import { getIpcApi, ipcGet } from "@/services/ipc-client";
+import { getIpcApi, ipcGet, ipcRequest } from "@/services/ipc-client";
 
 import type {
   BackendHttpResponse,
@@ -106,12 +106,87 @@ describe("ipcGet routing", () => {
   it("fails loudly with IPC_CHANNEL_MISSING for a path without a proxy channel", async () => {
     const api = createApi();
 
-    const error = await captureRejection(ipcGet(api, "/projects"));
+    const error = await captureRejection(ipcGet(api, "/unknown"));
 
     expect(error.code).toBe("IPC_CHANNEL_MISSING");
     expect(error.recoverable).toBe(false);
     expect(api.getHealth).not.toHaveBeenCalled();
     expect(api.getSystem).not.toHaveBeenCalled();
+  });
+});
+
+describe("ipcRequest project data-proxy routing", () => {
+  it("routes GET /projects to the backend:list-projects proxy", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/projects" });
+
+    expect(api.listProjectRecords).toHaveBeenCalledOnce();
+    expect(api.getProjectRecord).not.toHaveBeenCalled();
+  });
+
+  it("routes POST /projects with the wire body to backend:create-project", async () => {
+    const api = createApi();
+    const body = { name: "Demo", root_path: "/media/demo" };
+
+    await ipcRequest(api, { method: "POST", path: "/projects", body });
+
+    expect(api.createProjectRecord).toHaveBeenCalledExactlyOnceWith(body);
+  });
+
+  it("routes GET /projects/{id} to backend:get-project with the captured id", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/projects/proj-1" });
+
+    expect(api.getProjectRecord).toHaveBeenCalledExactlyOnceWith("proj-1");
+    expect(api.listProjectRecords).not.toHaveBeenCalled();
+  });
+
+  it("routes PATCH /projects/{id} with id and body to backend:update-project", async () => {
+    const api = createApi();
+    const body = { name: "Renamed", mark_opened: true };
+
+    await ipcRequest(api, {
+      method: "PATCH",
+      path: "/projects/proj-2",
+      body,
+    });
+
+    expect(api.updateProjectRecord).toHaveBeenCalledExactlyOnceWith(
+      "proj-2",
+      body,
+    );
+  });
+
+  it("routes DELETE /projects/{id} to backend:delete-project", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "DELETE", path: "/projects/proj-3" });
+
+    expect(api.deleteProjectRecord).toHaveBeenCalledExactlyOnceWith("proj-3");
+  });
+
+  it("rejects a method without a proxy channel with IPC_CHANNEL_MISSING", async () => {
+    const api = createApi();
+
+    const error = await captureRejection(
+      ipcRequest(api, { method: "POST", path: "/health" }),
+    );
+
+    expect(error.code).toBe("IPC_CHANNEL_MISSING");
+    expect(api.getHealth).not.toHaveBeenCalled();
+  });
+
+  it("does not match an id route against a trailing empty segment", async () => {
+    const api = createApi();
+
+    const error = await captureRejection(
+      ipcRequest(api, { method: "GET", path: "/projects/" }),
+    );
+
+    expect(error.code).toBe("IPC_CHANNEL_MISSING");
+    expect(api.getProjectRecord).not.toHaveBeenCalled();
   });
 });
 

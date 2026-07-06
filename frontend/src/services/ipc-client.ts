@@ -4,6 +4,8 @@ import type {
   BackendHttpResponse,
   IpcResult,
   KhmerDubApi,
+  ProjectCreatePayload,
+  ProjectUpdatePayload,
 } from "../../electron/ipc/contract";
 
 /**
@@ -23,48 +25,105 @@ import type {
  * discarded.
  */
 
+/** HTTP methods with backend data-proxy channels (part 20, /projects). */
+export type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
+
+/** A backend request routed over the IPC data proxies. */
+export interface IpcRequest {
+  readonly method: HttpMethod;
+  /** Versioned-API path, e.g. `/projects/{id}` with the id substituted. */
+  readonly path: string;
+  /** JSON body for POST/PATCH requests, already in wire format. */
+  readonly body?: unknown;
+}
+
 /** The preload API when running inside Electron, otherwise undefined. */
 export function getIpcApi(): KhmerDubApi | undefined {
   return window.khmerdub;
 }
 
 /**
- * Endpoint path → proxy channel invocation. One channel per action per
- * part 12; extend this map together with the IPC contract when new
- * endpoints gain proxy channels.
+ * Invocation of one proxy channel. `params` holds the values captured by
+ * the `:param` segments of the route template; `body` is the wire-format
+ * JSON body built by the service layer, so the payload casts below only
+ * restate what the typed services already guarantee.
  */
-const IPC_ROUTES: Readonly<
-  Record<string, (api: KhmerDubApi) => Promise<IpcResult<BackendHttpResponse>>>
-> = {
-  "/health": (api) => api.getHealth(),
-  "/system": (api) => api.getSystem(),
-};
+type IpcRouteInvoke = (
+  api: KhmerDubApi,
+  params: Readonly<Record<string, string>>,
+  body: unknown,
+) => Promise<IpcResult<BackendHttpResponse>>;
 
 /**
- * Perform a GET request over IPC and return the raw proxied response.
- * The caller (api-client) validates the envelope and payload with Zod.
- *
- * @throws ApiError when the path has no proxy channel, the request is
- *   cancelled, or the main process reports a transport failure.
+ * `"METHOD /path/template"` → proxy channel invocation. One channel per
+ * action per part 12; `:param` segments match exactly one path segment.
+ * Extend this map together with the IPC contract when new endpoints gain
+ * proxy channels.
  */
-export async function ipcGet(
-  api: KhmerDubApi,
-  path: string,
-  signal?: AbortSignal,
-): Promise<BackendHttpResponse> {
-  const route = IPC_ROUTES[path];
-  if (route === undefined) {
-    // Client-side code (same category as BACKEND_UNREACHABLE): surfaces
-    // a missing contract entry explicitly instead of silently falling
-    // back to renderer HTTP, which is not the production path.
-    throw new ApiError({
-      code: "IPC_CHANNEL_MISSING",
-      message: `No IPC channel is registered for GET ${path}.`,
-      recoverable: false,
-    });
-  }
+const IPC_ROUTES: Readonly<Record<string, IpcRouteInvoke>> = {
+  "GET /health": (api) => api.getHealth(),
+  "GET /system": (api) => api.getSystem(),
+  // Project data proxies (part 20, /projects; ADR-0007 "…Record" naming).
+  "GET /projects": (api) => api.listProjectRecords(),
+  "POST /projects": (api, _params, body) =>
+    api.createProjectRecord(body as ProjectCreatePayload),
+  "GET /projects/:id": (api, params) => api.getProjectRecord(params.id),
+  "PATCH /projects/:id": (api, params, body) =>
+    api.updateProjectRecord(params.id, body as ProjectUpdatePayload),
+  "DELETE /projects/:id": (api, params) => api.deleteProjectRecord(params.id),
+};
 
-  const result = await abortable(route(api), signal);
+/** A route resolved for a concrete request path. */
+interface IpcRouteMatch {
+  readonly invoke: IpcRouteInvoke;
+  readonly params: Readonly<Record<string, string>>;
+}
+
+/** Resolve `method path` against the route templates above. */
+function matchRoute(method: HttpMethod, path: string): IpcRouteMatch | undefined {
+  const requestSegments = path.split("/");
+  for (const [key, invoke] of Object.entries(IPC_ROUTES)) {
+    const [routeMethod, template] = key.split(" ");
+    if (routeMethod !== method || template === undefined) {
+      continue;
+    }
+    const params = matchTemplate(template.split("/"), requestSegments);
+    if (params !== undefined) {
+      return { invoke, params };
+    }
+  }
+  return undefined;
+}
+
+/** Match path segments against template segments, capturing `:param`s. */
+function matchTemplate(
+  templateSegments: readonly string[],
+  requestSegments: readonly string[],
+): Record<string, string> | undefined {
+  if (templateSegments.length !== requestSegments.length) {
+    return undefined;
+  }
+  const params: Record<string, string> = {};
+  for (const [index, templateSegment] of templateSegments.entries()) {
+    const requestSegment = requestSegments[index];
+    if (templateSegment.startsWith(":")) {
+      if (requestSegment === "") {
+        return undefined;
+      }
+      params[templateSegment.slice(1)] = requestSegment;
+    } else if (templateSegment !== requestSegment) {
+      return undefined;
+    }
+  }
+  return params;
+}
+
+/**
+ * Unwrap an {@link IpcResult}, mapping the structured IpcError of a
+ * failed invocation onto {@link ApiError}. Shared by the data-proxy
+ * routing below and the project shell-command service.
+ */
+export function unwrapIpcResult<T>(result: IpcResult<T>): T {
   if (!result.ok) {
     throw new ApiError({
       code: result.error.code,
@@ -73,6 +132,49 @@ export async function ipcGet(
     });
   }
   return result.data;
+}
+
+/**
+ * Perform a backend request over IPC and return the raw proxied response.
+ * The caller (api-client) validates the envelope and payload with Zod.
+ *
+ * @throws ApiError when the path has no proxy channel, the request is
+ *   cancelled, or the main process reports a transport failure.
+ */
+export async function ipcRequest(
+  api: KhmerDubApi,
+  request: IpcRequest,
+  signal?: AbortSignal,
+): Promise<BackendHttpResponse> {
+  const route = matchRoute(request.method, request.path);
+  if (route === undefined) {
+    // Client-side code (same category as BACKEND_UNREACHABLE): surfaces
+    // a missing contract entry explicitly instead of silently falling
+    // back to renderer HTTP, which is not the production path.
+    throw new ApiError({
+      code: "IPC_CHANNEL_MISSING",
+      message: `No IPC channel is registered for ${request.method} ${request.path}.`,
+      recoverable: false,
+    });
+  }
+
+  const result = await abortable(
+    route.invoke(api, route.params, request.body),
+    signal,
+  );
+  return unwrapIpcResult(result);
+}
+
+/**
+ * Perform a GET request over IPC. Convenience wrapper around
+ * {@link ipcRequest} kept for the read-only endpoints.
+ */
+export function ipcGet(
+  api: KhmerDubApi,
+  path: string,
+  signal?: AbortSignal,
+): Promise<BackendHttpResponse> {
+  return ipcRequest(api, { method: "GET", path }, signal);
 }
 
 /** Reject with REQUEST_ABORTED as soon as `signal` aborts. */
