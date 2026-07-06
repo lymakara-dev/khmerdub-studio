@@ -3,6 +3,7 @@ import { ApiError } from "@/services/api-error";
 import type {
   BackendHttpResponse,
   IpcResult,
+  JobStatusFilter,
   KhmerDubApi,
   ProjectCreatePayload,
   ProjectUpdatePayload,
@@ -44,15 +45,23 @@ export function getIpcApi(): KhmerDubApi | undefined {
 
 /**
  * Invocation of one proxy channel. `params` holds the values captured by
- * the `:param` segments of the route template; `body` is the wire-format
- * JSON body built by the service layer, so the payload casts below only
- * restate what the typed services already guarantee.
+ * the `:param` segments of the route template; `query` holds the parsed
+ * `?key=value` search params (empty when the request path has none);
+ * `body` is the wire-format JSON body built by the service layer, so the
+ * payload casts below only restate what the typed services already
+ * guarantee.
  */
 type IpcRouteInvoke = (
   api: KhmerDubApi,
   params: Readonly<Record<string, string>>,
   body: unknown,
+  query: URLSearchParams,
 ) => Promise<IpcResult<BackendHttpResponse>>;
+
+/** Body shape posted to the queue action endpoints (part 20, `/queue/*`). */
+interface QueueActionBody {
+  readonly job_id: string;
+}
 
 /**
  * `"METHOD /path/template"` → proxy channel invocation. One channel per
@@ -71,17 +80,45 @@ const IPC_ROUTES: Readonly<Record<string, IpcRouteInvoke>> = {
   "PATCH /projects/:id": (api, params, body) =>
     api.updateProjectRecord(params.id, body as ProjectUpdatePayload),
   "DELETE /projects/:id": (api, params) => api.deleteProjectRecord(params.id),
+  // Job / queue-status data proxies (part 20, /jobs, /queue/status; WP-4).
+  "GET /jobs": (api, _params, _body, query) => {
+    const statusFilter = query.get("status");
+    return api.listJobRecords(
+      statusFilter === null ? undefined : (statusFilter as JobStatusFilter),
+    );
+  },
+  "GET /jobs/:id": (api, params) => api.getJobRecord(params.id),
+  "GET /jobs/:id/logs": (api, params) => api.getJobLogs(params.id),
+  "GET /jobs/:id/stages": (api, params) => api.getJobStages(params.id),
+  "GET /queue/status": (api) => api.getQueueStatus(),
+  // Queue action proxies (part 20, /queue/*; WP-2's lead-accepted body
+  // shape `{"job_id": "<uuid>"}`, WP-4). Every underlying command acts on
+  // one job, so the wire body's `job_id` is unwrapped into the dedicated
+  // preload argument.
+  "POST /queue/start": (api, _params, body) =>
+    api.startJob((body as QueueActionBody).job_id),
+  "POST /queue/pause": (api, _params, body) =>
+    api.pauseJob((body as QueueActionBody).job_id),
+  "POST /queue/resume": (api, _params, body) =>
+    api.resumeJob((body as QueueActionBody).job_id),
+  "POST /queue/cancel": (api, _params, body) =>
+    api.cancelJob((body as QueueActionBody).job_id),
+  "POST /queue/retry": (api, _params, body) =>
+    api.retryJob((body as QueueActionBody).job_id),
 };
 
 /** A route resolved for a concrete request path. */
 interface IpcRouteMatch {
   readonly invoke: IpcRouteInvoke;
   readonly params: Readonly<Record<string, string>>;
+  readonly query: URLSearchParams;
 }
 
 /** Resolve `method path` against the route templates above. */
 function matchRoute(method: HttpMethod, path: string): IpcRouteMatch | undefined {
-  const requestSegments = path.split("/");
+  const [pathname, search] = splitQuery(path);
+  const requestSegments = pathname.split("/");
+  const query = new URLSearchParams(search);
   for (const [key, invoke] of Object.entries(IPC_ROUTES)) {
     const [routeMethod, template] = key.split(" ");
     if (routeMethod !== method || template === undefined) {
@@ -89,10 +126,18 @@ function matchRoute(method: HttpMethod, path: string): IpcRouteMatch | undefined
     }
     const params = matchTemplate(template.split("/"), requestSegments);
     if (params !== undefined) {
-      return { invoke, params };
+      return { invoke, params, query };
     }
   }
   return undefined;
+}
+
+/** Split a request path into its pathname and `?query` string (if any). */
+function splitQuery(path: string): readonly [string, string] {
+  const separatorIndex = path.indexOf("?");
+  return separatorIndex === -1
+    ? [path, ""]
+    : [path.slice(0, separatorIndex), path.slice(separatorIndex + 1)];
 }
 
 /** Match path segments against template segments, capturing `:param`s. */
@@ -159,7 +204,7 @@ export async function ipcRequest(
   }
 
   const result = await abortable(
-    route.invoke(api, route.params, request.body),
+    route.invoke(api, route.params, request.body, route.query),
     signal,
   );
   return unwrapIpcResult(result);

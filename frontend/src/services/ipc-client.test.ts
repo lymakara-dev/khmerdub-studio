@@ -208,6 +208,110 @@ describe("ipcRequest project data-proxy routing", () => {
   });
 });
 
+describe("ipcRequest job / queue-status data-proxy routing", () => {
+  it("routes GET /jobs to the backend:list-jobs proxy with no filter", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/jobs" });
+
+    expect(api.listJobRecords).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  it("routes GET /jobs?status=running to backend:list-jobs with the parsed filter", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/jobs?status=running" });
+
+    expect(api.listJobRecords).toHaveBeenCalledExactlyOnceWith("running");
+  });
+
+  it("routes GET /jobs/{id} to backend:get-job with the captured id", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/jobs/job-1" });
+
+    expect(api.getJobRecord).toHaveBeenCalledExactlyOnceWith("job-1");
+    expect(api.listJobRecords).not.toHaveBeenCalled();
+  });
+
+  it("routes GET /jobs/{id}/logs to backend:get-job-logs", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/jobs/job-1/logs" });
+
+    expect(api.getJobLogs).toHaveBeenCalledExactlyOnceWith("job-1");
+  });
+
+  it("routes GET /jobs/{id}/stages to backend:get-job-stages", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/jobs/job-1/stages" });
+
+    expect(api.getJobStages).toHaveBeenCalledExactlyOnceWith("job-1");
+  });
+
+  it("routes GET /queue/status to backend:get-queue-status", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/queue/status" });
+
+    expect(api.getQueueStatus).toHaveBeenCalledOnce();
+  });
+
+  it("routes POST /queue/start with the job id unwrapped from the body", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, {
+      method: "POST",
+      path: "/queue/start",
+      body: { job_id: "job-1" },
+    });
+
+    expect(api.startJob).toHaveBeenCalledExactlyOnceWith("job-1");
+  });
+
+  it("routes POST /queue/pause, /resume, /cancel, /retry to their commands", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, {
+      method: "POST",
+      path: "/queue/pause",
+      body: { job_id: "job-1" },
+    });
+    await ipcRequest(api, {
+      method: "POST",
+      path: "/queue/resume",
+      body: { job_id: "job-1" },
+    });
+    await ipcRequest(api, {
+      method: "POST",
+      path: "/queue/cancel",
+      body: { job_id: "job-1" },
+    });
+    await ipcRequest(api, {
+      method: "POST",
+      path: "/queue/retry",
+      body: { job_id: "job-1" },
+    });
+
+    expect(api.pauseJob).toHaveBeenCalledExactlyOnceWith("job-1");
+    expect(api.resumeJob).toHaveBeenCalledExactlyOnceWith("job-1");
+    expect(api.cancelJob).toHaveBeenCalledExactlyOnceWith("job-1");
+    expect(api.retryJob).toHaveBeenCalledExactlyOnceWith("job-1");
+  });
+
+  it("does not match a jobs id route against a trailing empty segment", async () => {
+    const api = createApi();
+
+    const error = await captureRejection(
+      ipcRequest(api, { method: "GET", path: "/jobs/" }),
+    );
+
+    expect(error.code).toBe("IPC_CHANNEL_MISSING");
+    expect(api.getJobRecord).not.toHaveBeenCalled();
+  });
+});
+
 describe("ipcGet error mapping", () => {
   it("maps a structured IpcError result onto ApiError", async () => {
     const api = createApi({
