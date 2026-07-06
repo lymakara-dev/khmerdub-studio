@@ -85,6 +85,11 @@ class SqliteJobRepository(SqliteRepository, JobRepository):
         model = self._session.get(models.Job, job_id)
         return None if model is None else _to_domain(model)
 
+    def list_all(self) -> list[Job]:
+        """Return every job ordered by creation time (part 20, ``GET /jobs``)."""
+        statement = select(models.Job).order_by(models.Job.created_at, models.Job.id)
+        return [_to_domain(model) for model in self._session.scalars(statement)]
+
     def list_for_video(self, video_id: UUID) -> list[Job]:
         """Return a video's jobs ordered by creation time."""
         statement = (

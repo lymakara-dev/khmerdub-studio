@@ -11,6 +11,7 @@ from backend.app.api.middleware import RequestContextMiddleware
 from backend.app.api.router import api_router
 from backend.app.application.queue.engine import (
     dispose_queue_engine,
+    get_scheduler,
     initialize_queue_engine,
 )
 from backend.app.application.queue.recovery import run_startup_recovery
@@ -37,6 +38,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             initialize_queue_engine(app_settings)
             recovery_report = run_startup_recovery()
             LOGGER.info("Queue recovery report: %s", recovery_report)
+            # The queue starts only via the engine's own API surface (WP-1
+            # brief): this is that call site, made after recovery restores
+            # the queue and before any request can reach the queue/jobs
+            # endpoints.
+            await get_scheduler().start()
         except Exception:
             LOGGER.exception("Backend startup failed")
             raise
@@ -44,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await get_scheduler().stop()
             dispose_queue_engine()
             dispose_database()
             LOGGER.info("Backend shutdown completed")

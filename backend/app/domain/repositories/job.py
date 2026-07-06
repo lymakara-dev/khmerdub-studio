@@ -22,6 +22,10 @@ class JobRepository(ABC):
         """Return the job with the given identifier, if present."""
 
     @abstractmethod
+    def list_all(self) -> list[Job]:
+        """Return every job ordered by creation time (part 20, ``GET /jobs``)."""
+
+    @abstractmethod
     def list_for_video(self, video_id: UUID) -> list[Job]:
         """Return a video's jobs ordered by creation time."""
 
