@@ -20,116 +20,122 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 6 — Queue Engine**
+**Phase 7 — Video Import**
 
 Status
 
-✅ Complete
+🟡 In Progress
 
 ---
 
 # Sprint Goal
 
-Build the queue engine per handbook part 10 on the Phase 4 persistence
-layer: the job lifecycle state machine with persisted transitions, a
-priority scheduler with concurrency limits and startup recovery, a
-pluggable stage-execution framework with checkpoints (real pipeline stages
-arrive in Phases 7+), the part 20 queue/jobs API with SSE progress
-streaming, the `queue:*` IPC commands and read-only event bridge, and the
-queue page UI with live progress.
+Build video import per handbook parts 09/22 (media processing, FFmpeg
+cookbook) on the Phase 4 video persistence layer (`videos`/`assets`
+already exist — no schema change this phase): FFprobe-based validation
+and metadata extraction, checksum-based duplicate detection (ADR-0009),
+the part 20 `/videos` endpoints, the `video:*` IPC surface (the native
+Import Videos dialog already exists from Phase 3 WP-1) plus folder import
+and drag-and-drop, and a video library view so imported videos appear in
+the project (IMPLEMENTATION_SPEC.md's Phase 3/"Video Import" Definition
+of Done: "Imported videos appear in the project library").
 
 Definition of Done
 
-* Job lifecycle (part 10: CREATED → VALIDATING → WAITING → RUNNING →
-  PAUSED/RESUMED → COMPLETED, plus FAILED/CANCELLED) is enforced by a
-  state machine; every transition is persisted via the Phase 4
-  repositories.
-* Scheduler selects by priority (Critical/High/Normal/Low), enforces the
-  part 10 default concurrency (one AI pipeline; one render pipeline when
-  resources permit), and resumes eligible interrupted jobs at startup
-  with a recovery report.
-* Stages execute through a registry with a checkpoint after each stage;
-  pause finishes the current atomic operation, cancel stops safely and
-  persists partial results; retry policy distinguishes retryable from
-  non-retryable failures with a configurable maximum.
-* `/api/v1/queue/*` (start/pause/resume/cancel/retry/status) and
-  `/api/v1/jobs*` (list/get/logs/stages) per part 20; progress streams
-  over SSE Electron←FastAPI and IPC events Electron→React (part 20:
-  never poll).
-* `queue:*` IPC commands and the part 20 read-only events
-  (queue.updated, job.*, stage.*, progress.updated) are typed,
-  sender-validated, and contract-tested.
-* Queue page shows live queue state and per-job progress in Electron.
-* Both quality gates green; live check in Electron passes.
+* Every import path is probed with FFprobe and validated (part 09:
+  codec, resolution, duration, audio tracks, frame rate, corruption)
+  before a `Video` row is persisted; unsupported/corrupt files are
+  rejected with `INVALID_MEDIA`, not silently skipped or half-imported.
+* Duplicate detection via a streamed SHA-256 checksum (ADR-0009):
+  collisions within the same project — including within the same import
+  batch — are reported as `DUPLICATE_VIDEO`, not imported twice; part
+  19's `uq_videos_project_id_checksum` constraint is the backstop, not
+  the primary detection path.
+* `POST /videos/import` accepts a batch of paths and returns per-path
+  results (imported vs. skipped with a reason); `GET /videos/{id}`,
+  `DELETE /videos/{id}`, and `GET /videos?project_id=` (ADR-0009) per
+  part 20, using the existing envelopes.
+* `video:*` IPC commands proxy the import/list/get/delete endpoints;
+  folder import (recursive directory walk for part 09's supported
+  video extensions) and drag-and-drop (resolving dropped files to real
+  paths in the main process) both feed the same import path as the
+  existing native dialog.
+* Imported videos appear in a video library view per parts 06/13/21:
+  Zod-validated service layer, TanStack Query (no polling), list with
+  metadata (resolution, duration, codec) and a placeholder thumbnail
+  (real thumbnail generation is Phase 8, FFmpeg Core Pipeline), per-file
+  import errors/duplicates surfaced to the user.
+* Both quality gates green; live check in Electron passes (import at
+  least one real video file end-to-end).
 
 ---
 
 # Work Packages
 
 Work is split into packages assigned to sub-agents. Packages must respect
-the folder structure in handbook parts 03/05/06, the queue design in part
-10, and the API/IPC contract in part 20.
+the folder structure in handbook parts 03/05 (`infrastructure/ffmpeg/`,
+`infrastructure/filesystem/`), the media pipeline in parts 09/22, the API
+contract in part 20, and ADR-0009's rulings.
 
-## WP-1 — Queue Domain & Scheduler (backend core) ✅
+## WP-1 — Media Import Backend (FFprobe, checksum, validation)
 
-* [x] Job lifecycle state machine in the domain layer (part 10 states;
-  invalid transitions rejected); priority levels Critical/High/Normal/Low
-  mapped onto the part 19 `jobs.priority` column (lead ruling on the
-  encoding before implementation)
-* [x] Every state transition persisted atomically (part 10: "Persist every
-  state transition") through the Phase 4 job repository/unit of work
-* [x] Scheduler: priority-first selection, part 10 default concurrency
-  (one AI pipeline + one render pipeline), no busy waiting
-* [x] Stage registry + worker execution framework (part 05 `workers/`):
-  stages are pluggable; checkpoint written after each stage via
-  `stage_checkpoints`; a test stage exercises the framework (real stages
-  arrive in Phases 7+)
-* [x] Retry policy: retryable vs non-retryable error classification,
-  configurable maximum (settings-backed), no retry for invalid media or
-  configuration errors
-* [x] Pause/resume/cancel semantics per part 10 (pause completes the
-  current atomic operation; cancel persists partial results and releases
-  locks)
-* [x] Startup recovery: detect unfinished jobs, validate checkpoints,
-  restore the queue, resume eligible jobs, produce a recovery report
-* [x] Resource manager interface with a minimal CPU/RAM/disk
-  implementation (GPU/VRAM monitoring deferred to the AI pipeline phases
-  — interface only)
-* [x] Scheduler, retry, recovery, pause/resume, cancellation, and
-  persistence tests (part 10, Testing)
+* [ ] `infrastructure/ffmpeg/` FFprobe wrapper: invoke as a subprocess
+  (never shell out with unsanitized paths — part 15, Command Injection),
+  parse container/duration/fps/width/height/bitrate/codec/audio
+  channels/sample rate/rotation (parts 09/22); a corrupt file or
+  non-zero/timeout exit is a validation failure, not a crash
+* [ ] `infrastructure/filesystem/` path validation (part 15: reject
+  path traversal, symlinks escaping the resolved path, non-regular
+  files) and the ADR-0009 streamed SHA-256 checksum helper
+* [ ] `ImportVideo` application command (part 05): for each path in a
+  batch — validate path, probe, checksum, duplicate-check against the
+  project's existing videos and the rest of the batch, persist via the
+  existing `VideoRepository` — returning the ADR-0009 per-path result
+  (imported / skipped with `INVALID_MEDIA` or `DUPLICATE_VIDEO`)
+* [ ] Application query: list a project's videos, get one, delete one
+  (repository methods already exist from Phase 4 — wire, don't reinvent)
+* [ ] Tests: FFprobe wrapper against real sample media (valid and
+  deliberately corrupt/truncated files), checksum duplicate detection
+  (same file twice, two different files), path-validation rejections,
+  and the full `ImportVideo` batch flow (mixed valid/invalid/duplicate
+  paths in one call)
 
-## WP-2 — Queue API & SSE (depends on WP-1) ✅
+## WP-2 — Video API (depends on WP-1)
 
-* [x] `/api/v1/queue/start|pause|resume|cancel|retry` + `GET
-  /api/v1/queue/status` per part 20 with envelopes and error codes
-  (`QUEUE_BUSY`, `JOB_NOT_FOUND`, …)
-* [x] `GET /api/v1/jobs`, `/jobs/{id}`, `/jobs/{id}/logs`,
-  `/jobs/{id}/stages` per part 20
-* [x] SSE progress stream (part 20, Streaming: unlimited timeout while
-  active) publishing the part 20 progress payload and queue/job/stage
-  events from the engine's event bus
-* [x] Integration tests: endpoints incl. error paths; SSE stream delivers
-  engine events
+* [ ] `POST /videos/import`, `GET /videos/{id}`, `DELETE /videos/{id}`,
+  `GET /videos?project_id=` (ADR-0009) per part 20, with envelopes and
+  error codes (`INVALID_MEDIA`, `DUPLICATE_VIDEO`, `PROJECT_NOT_FOUND` on
+  an unknown `project_id`)
+* [ ] Integration tests: batch import with a mix of valid/invalid/
+  duplicate paths and the correct per-path result; list/get/delete incl.
+  error paths
 
-## WP-3 — Queue IPC & Event Bridge (depends on WP-2) ✅
+## WP-3 — Video Import IPC (depends on WP-2)
 
-* [x] Main process subscribes to the backend SSE stream and re-publishes
-  the part 20 read-only events (queue.updated, job.created/started/
-  completed/failed, stage.started/completed, progress.updated) to the
-  renderer over the existing event channel pattern
-* [x] `queue:*` IPC commands (start/pause/resume/cancel) — typed,
-  sender-validated proxies to the queue endpoints; jobs/queue-status data
-  proxy channels following the established per-endpoint pattern
-* [x] Contract tests extended: commands, proxies, and event forwarding
+* [ ] `video:*` IPC commands (import/list/get/delete) — typed,
+  sender-validated proxies to the video endpoints, following the
+  `project:*`/`queue:*` conventions
+* [ ] Folder import: given a directory (from the existing
+  `dialog:import-videos` dialog or a new folder-picker path), recursively
+  collect part 09's supported video extensions and submit them as one
+  batch
+* [ ] Drag-and-drop: resolve dropped files to real filesystem paths in
+  the main process (renderer `File` objects do not carry a usable path
+  directly — do not invent a path from `File.name`) and feed the same
+  import path
+* [ ] Contract tests: commands, proxies, folder walk, drag-and-drop path
+  resolution
 
-## WP-4 — Queue Page UI (depends on WP-3) ✅
+## WP-4 — Video Library UI (depends on WP-3)
 
-* [x] Queue service + Zod schemas (queue status, jobs, progress payload)
-* [x] Event subscription hook feeding TanStack Query/Zustand per part 06
-  (server events invalidate/patch; never poll)
-* [x] Queue page per parts 13/21: queue controls (start/pause/resume),
-  job list with status/stage/progress, per-job cancel/retry
-* [x] Unit and component tests
+* [ ] Video service + Zod schemas (video record, import batch result)
+* [ ] Video library view per parts 06/13/21: import trigger (native
+  dialog, already available via `dialog:import-videos`; folder import;
+  drag-and-drop zone), list of a project's videos with metadata and a
+  placeholder thumbnail (part 21: "Placeholder thumbnails" — real
+  thumbnails are Phase 8), per-file import error/duplicate feedback,
+  delete with confirmation
+* [ ] Unit and component tests
 
 ---
 
@@ -151,16 +157,23 @@ None
 
 # Risks
 
-* `IMPLEMENTATION_SPEC.md` uses an older phase numbering. `ROADMAP.md`
-  v2.0 and this file govern phase order: the current phase is Phase 6 —
-  Queue Engine.
-* Phase 6 has no real pipeline stages or importable videos yet (Video
-  Import is Phase 7; FFmpeg/AI stages are Phases 8+). The engine ships
-  with a pluggable stage registry exercised by a test stage; the queue UI
-  will show an empty queue until Phase 7 feeds it. Job creation in this
-  phase exists for tests/dev only.
-* Design questions for Phase 6 resolved in `ADR-0008` (priority encoding,
-  status/stage vocabularies, single `GET /api/v1/events` SSE endpoint).
+* `IMPLEMENTATION_SPEC.md` uses an older phase numbering (its "Phase 3"
+  is this roadmap's Phase 7 — Video Import). `ROADMAP.md` v2.0 and this
+  file govern phase order.
+* Phase 7 imports videos and extracts metadata only; it does not run
+  them through the queue. Wiring an imported video to a job (Phase 6's
+  engine, which currently has no way to create jobs outside tests/dev)
+  is out of scope here and arrives once Phase 8+ gives jobs real stages
+  to execute.
+* Thumbnail/waveform generation (part 09/22) is explicitly deferred to
+  Phase 8 (FFmpeg Core Pipeline): the video library shows a placeholder
+  thumbnail this phase (part 21 anticipates this state).
+* FFprobe/FFmpeg must be present on PATH for import to work at all; no
+  bundling/detection-and-install story exists yet (not scoped to this
+  phase — flag if it becomes a blocker).
+* Design questions for Phase 7 resolved in `ADR-0009` (batch import
+  request/response shape, SHA-256 checksum algorithm, duplicate handling,
+  the `GET /videos?project_id=` list endpoint).
 
 ---
 
@@ -620,15 +633,44 @@ Phase 6 notes:
   `tsc -b` clean, Vite + Electron builds pass, oxlint clean (pre-existing
   `button.tsx` warning only).
 
+Phase 7 notes:
+
+* Scope derivation: ROADMAP v2.0 names the phase; scope comes from
+  IMPLEMENTATION_SPEC.md's "Phase 3" (its older numbering — see Risks):
+  "Import videos, Folder import, Drag and drop, Metadata extraction,
+  Duplicate detection," DoD "Imported videos appear in the project
+  library." Technical approach from part 09 (Media Processing) and part
+  22 (FFmpeg Cookbook); file-system safety from part 15. The `videos`/
+  `assets` schema, domain entities, and repository (including the
+  `uq_videos_project_id_checksum` constraint) already exist from Phase 4
+  — this phase is the first to actually write to them.
+* Lead rulings on the open design questions, recorded as ADR-0009 (Video
+  Import: Batch Request Shape, Checksum Algorithm, Duplicate Handling,
+  and the Video List Endpoint):
+  * `POST /videos/import` takes `{project_id, paths}` and returns
+    per-path `imported`/`skipped` results — partial success, not
+    all-or-nothing.
+  * Checksum: full-file streamed SHA-256, not a sampled/partial hash.
+  * Duplicates (including within the same import batch) are reported as
+    `DUPLICATE_VIDEO`, a new error code alongside part 20's example
+    registry (same accepted-extension convention as ADR-0008's
+    `QUEUE_BUSY`).
+  * Video listing: `GET /videos?project_id=<uuid>`, mirroring Phase 6's
+    `GET /jobs?status=` query-parameter precedent rather than a nested
+    route part 20 doesn't define.
+  * Thumbnail/waveform generation is out of scope this phase (deferred
+    to Phase 8, FFmpeg Core Pipeline); the video library shows a
+    placeholder thumbnail, which part 21 already anticipates.
+
 Do not store permanent documentation here.
 
 ---
 
 # Next Phase
 
-**Phase 7 — Video Import** (per `ROADMAP.md` v2.0)
+**Phase 8 — FFmpeg Core Pipeline** (per `ROADMAP.md` v2.0)
 
-Do not begin this phase until Phase 6 is complete.
+Do not begin this phase until Phase 7 is complete.
 
 ---
 

@@ -686,13 +686,141 @@ rows in any real database).
 
 ---
 
+# ADR-0009
+
+Title
+
+Video Import: Batch Request Shape, Checksum Algorithm, Duplicate Handling,
+and the Video List Endpoint
+
+Date
+
+2026-07-06
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 7 implements video import. Part 20 names only `POST /videos/import`,
+`GET /videos/{id}`, and `DELETE /videos/{id}` — it defines no request
+payload, no response shape, and no endpoint for listing a project's
+videos. Part 09/22 require checksum-based duplicate detection (part 19's
+`uq_videos_project_id_checksum` unique constraint already enforces it at
+the schema level) but name no checksum algorithm. Import Videos and folder
+import (part 13/21) can select many files at once, so the endpoint must
+handle a batch, not a single file.
+
+---
+
+## Decision
+
+**Request shape**: `POST /videos/import` accepts
+`{ "project_id": "<uuid>", "paths": ["<absolute path>", ...] }`. Paths are
+resolved client-side (native file dialog, folder walk, or drag-and-drop)
+and revalidated server-side per part 15 (File System Security: reject
+unsafe paths, no symlink traversal outside the resolved path, must exist
+and be a regular file).
+
+**Response shape**: import is partial-success, not all-or-nothing — one
+bad file must not block the rest of a folder import. The response reports
+per-path outcomes: `imported: Video[]` for files that were probed,
+deduplicated, and persisted, and `skipped: [{ path, code, message }]` for
+everything else, using `INVALID_MEDIA` (part 20's registry) for
+unsupported formats/corrupt files/ffprobe failures and a new
+`DUPLICATE_VIDEO` code for checksum collisions within the same project
+(including collisions against another path in the same batch, not only
+against already-persisted rows).
+
+**Checksum algorithm**: SHA-256 over the full file, read in fixed-size
+chunks (never loaded whole into memory — part 05's streaming
+requirement). Chosen over a partial/sampled hash (e.g. size + first/last N
+MB) for correctness: a partial hash risks false "duplicate" or false
+"unique" results on files that differ only in the middle, and part 19
+literally specifies a "checksum," not an approximate fingerprint. Revisit
+only if streaming SHA-256 is measured to be a real bottleneck on typical
+import sizes — no speculative optimization now.
+
+**Video list endpoint**: `GET /videos?project_id=<uuid>` (required query
+parameter), mirroring WP-2's `GET /jobs?status=` precedent rather than
+inventing a nested `/projects/{id}/videos` route part 20 does not define.
+
+---
+
+## Alternatives Considered
+
+All-or-nothing batch import (reject the whole request if any file fails)
+— rejected: folder import routinely mixes valid and invalid files (part
+21: "Duplicate" already anticipated as a per-file outcome in the Import
+Videos dialog), and failing the whole batch on one bad file is a worse
+user experience than importing what validates.
+
+Partial/sampled checksum (size + first/last N MB) — rejected: cheaper but
+unsound; see Decision above.
+
+Nested `/projects/{id}/videos` listing route — rejected: part 20 defines
+no such route, and the query-parameter style already has precedent from
+Phase 6 (`/jobs?status=`); introducing a second listing convention in the
+same API adds inconsistency without a corresponding benefit.
+
+---
+
+## Consequences
+
+Benefits
+
+One import call handles the common case (folder/multi-select) without a
+client-side loop of single-file requests, while still surfacing
+per-file errors precisely.
+
+Checksum correctness holds regardless of where in a file two videos
+differ.
+
+Risks
+
+Streaming a full-file SHA-256 for every imported video adds import
+latency proportional to file size; acceptable for now, revisit only if
+measured as a real bottleneck.
+
+`DUPLICATE_VIDEO` is a new error code alongside part 20's example list
+(`INVALID_MEDIA`, `JOB_NOT_FOUND`, ...) — the registry is documented as
+examples, not exhaustive, so this follows the same accepted-extension
+convention as ADR-0008's `QUEUE_BUSY`.
+
+---
+
+## Migration Strategy
+
+None — part 19's `videos` table, its `uq_videos_project_id_checksum`
+constraint, and the domain `VideoRepository`/`Video` entity already exist
+from Phase 4 and require no schema change.
+
+---
+
+## Related Documents
+
+09 Video Processing
+
+15 Security & Performance
+
+19 Database ERD & Schema Specification
+
+20 API & IPC Specification
+
+22 FFmpeg Cookbook
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0009
-
 ADR-0010
+
+ADR-0011
 
 ...
 
