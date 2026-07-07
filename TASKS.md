@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -124,15 +124,15 @@ rulings.
   following the established `video:*`/data-proxy conventions
 * [x] Contract tests: command, proxy, widened `KhmerDubApi` mock
 
-## WP-4 — Video Library Thumbnail & Processing Status UI (depends on WP-3)
+## WP-4 — Video Library Thumbnail & Processing Status UI (depends on WP-3) ✅
 
-* [ ] Assets service + Zod schema (asset record, base64 decode helper)
-* [ ] Video list item (Phase 7 WP-4) renders the real thumbnail once its
+* [x] Assets service + Zod schema (asset record, base64 decode helper)
+* [x] Video list item (Phase 7 WP-4) renders the real thumbnail once its
   asset exists, falling back to the existing placeholder until then
-* [ ] Surface the linked job's status (reusing the existing job data —
+* [x] Surface the linked job's status (reusing the existing job data —
   `useJobs`/a per-job fetch) on each video row, with a link to the Queue
   page to start it
-* [ ] Unit and component tests
+* [x] Unit and component tests
 
 ---
 
@@ -204,6 +204,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 5 — Project Management (WP-1 → WP-3: project API + ADR-0007, project IPC & shell integration, project library UI; 55 backend + 255 frontend tests; CDP-driven live check passed)
 * [x] Phase 6 — Queue Engine (WP-1 → WP-4: domain state machine & scheduler, queue API & SSE, IPC event bridge, queue page UI; ADR-0008; 132 backend + 428 frontend tests; CDP-driven live check passed)
 * [x] Phase 7 — Video Import (WP-1 → WP-4: FFprobe/checksum backend, video API, import IPC incl. folder/drag-drop, video library UI; ADR-0009; 172 backend + 557 frontend tests; CDP-driven live check passed)
+* [x] Phase 8 — FFmpeg Core Pipeline (WP-1 → WP-4: real validate/extract_audio stage workers, assets & job-linkage API, assets IPC, video library thumbnail/status UI; ADR-0010; 207 backend + 581 frontend tests; CDP-driven live check passed)
 
 ---
 
@@ -906,6 +907,51 @@ Phase 8 notes:
   no deviations, no new judgment calls.
 * WP-3 quality gate (lead-verified independently): `npm test` 565/565,
   `tsc -b` clean, oxlint clean (pre-existing `button.tsx` warning only).
+* WP-4 reviewed and accepted (`292526e`). Lead rulings:
+  * Job status badge colors duplicated locally in `video-list-item.tsx`
+    as `JOB_STATUS_STYLES` rather than importing `job-row.tsx`'s
+    `STATUS_STYLES` across the `videos/`/`queue/` component boundary —
+    accepted; the two feature folders stay decoupled at the cost of one
+    small (8-line) duplicated constant, consistent with this codebase's
+    existing posture of not cross-importing between feature component
+    folders.
+  * `useVideoAssets`/`useJob` added to the existing `use-videos.ts`/
+    `use-queue.ts` files rather than new files — accepted, each is a
+    one-off addition alongside closely related hooks.
+  * `useJob`'s query key shares `JOBS_QUERY_KEY_PREFIX` with the job-list
+    queries, so it rides the existing `invalidateQueueQueries`
+    invalidation rather than needing its own — accepted, avoids a second
+    disconnected cache bucket for what is still "job data."
+  * `asset_type` kept as a free string in the new `videoAssetSchema`
+    (mirroring `videoImportSkipSchema`'s `code` field), not a closed
+    enum — accepted, consistent with the project's established posture
+    of not failing validation on an unrecognized-but-plausible future
+    value (e.g. `subtitle`/`preview`, both already valid per the
+    `assets` table's check constraint).
+* WP-4 quality gate (lead-verified independently): `npm test` 581/581,
+  `tsc -b` clean, oxlint clean (pre-existing `button.tsx` warning only).
+* Phase 8 closure live check (CDP-driven, `live-check.mjs` pattern):
+  launched a real Vite dev server + Electron with remote debugging,
+  generated a real ffmpeg H.264/AAC video, then exercised the full
+  phase end to end over live IPC: created a project, imported the video
+  (received a `job_id` in `created` status per ADR-0010 — not
+  auto-started), called `startJob` (the same call the Queue page's
+  Start button makes), polled the job to a `completed` terminal status
+  (final stage `export`, no error — the seven no-op stages after
+  `extract_audio` complete instantly), and confirmed all three asset
+  types (`thumbnail`, `audio`, `waveform`) present with substantial
+  real content (21–44 KB base64 each, not empty placeholders). Then
+  confirmed the actual rendered UI: clicked the real Projects page
+  "Open" button, navigated to the Videos page, and found a real
+  `<img>` with a valid `data:image/jpeg;base64,/9j/4AA...` thumbnail (a
+  genuine JPEG magic-number prefix), a "Completed" status badge, and a
+  working "View in Queue" link — all sourced from live backend data,
+  not mocked.
+* Phase 8 closure: all four work packages reviewed, gate-checked, and
+  committed. Combined final gate: backend `ruff`/`mypy` (canonical
+  scope, 106 files) clean, `pytest` 207 passed; frontend `npm test`
+  581/581, `tsc -b` clean, oxlint clean (pre-existing `button.tsx`
+  warning only).
 
 Do not store permanent documentation here.
 

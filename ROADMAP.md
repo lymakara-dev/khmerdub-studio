@@ -32,7 +32,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 5     | Project Management             | ✅ Complete    |
 | 6     | Queue Engine                   | ✅ Complete    |
 | 7     | Video Import                   | ✅ Complete    |
-| 8     | FFmpeg Core Pipeline           | ⬜ Not Started |
+| 8     | FFmpeg Core Pipeline           | ✅ Complete    |
 | 9     | Speech Recognition             | ⬜ Not Started |
 | 10    | Speaker Analysis               | ⬜ Not Started |
 | 11    | Translation Engine             | ⬜ Not Started |
@@ -56,11 +56,11 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 8 — FFmpeg Core Pipeline**
+**Phase 9 — Speech Recognition**
 
 Status
 
-🟡 In Progress
+⬜ Not Started
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 
@@ -202,6 +202,23 @@ Deliverables
 * Live check in Electron (CDP-driven): a real ffmpeg-generated H.264/AAC video imported end-to-end over live IPC (create project → import → list → delete), and separately through the real UI flow (Projects page Open button → Videos page gating → a real video's probed metadata rendering correctly in the list)
 * Phase 7 imports videos and extracts metadata only; it does not wire an imported video to a queue job (no real pipeline stages exist until Phase 8+) and does not generate thumbnails/waveforms (deferred to Phase 8, FFmpeg Core Pipeline)
 
+## Phase 8 — FFmpeg Core Pipeline
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* ADR-0010: waveform generation runs inside the existing `extract_audio` stage rather than a new `STAGE_ORDER` entry; thumbnail generation runs synchronously at import time, not as a queue stage; video import automatically creates a job (finally wiring an imported video to a job, the gap Phase 7 deferred) but does not auto-start it — the user starts it from the Queue page; JSON-peaks waveform format computed via stdlib (no new dependency); generated assets stored under `Settings.data_directory/media/<video_id>/`; assets delivered to the renderer via a uniform base64 `GET /videos/{id}/assets` endpoint
+* Real `ValidateWorker`/`ExtractAudioWorker` replace the Phase 6 `NoOpStageWorker` placeholders for `Stage.VALIDATE`/`Stage.EXTRACT_AUDIO` only (the other seven stages remain no-ops until Phases 9+); real FFmpeg audio extraction, waveform peak computation, and thumbnail extraction under `infrastructure/ffmpeg/`; a silent video (no audio track) skips extraction/waveform without failing; `ImportVideo` generates a real thumbnail per imported video and creates its linked job; `delete_video` cleans up generated asset files
+* `GET /videos/{id}/assets` and a nullable `VideoData.job_id` per part 20/ADR-0010
+* `video:get-assets` IPC proxy following the established data-proxy convention
+* Video library UI: real per-video thumbnails replace the Phase 7 placeholder, plus a job-status badge and a link to the Queue page to start processing
+* Quality gates: backend `ruff`/`mypy` (canonical scope, 106 files) clean, `pytest` 207 passed; frontend `npm test` 581/581, `tsc -b` clean, oxlint clean (pre-existing `button.tsx` warning only)
+* Live check in Electron (CDP-driven): a real ffmpeg-generated video imported end-to-end over live IPC — job created (not auto-started), started via the same call the Queue page's Start button makes, polled to a `completed` terminal status, and all three asset types (`thumbnail`/`audio`/`waveform`) confirmed present with substantial real content; separately confirmed through the real UI (Projects page Open button → Videos page → a real JPEG thumbnail `<img>`, "Completed" status badge, and a working "View in Queue" link)
+* A job created this phase only runs two real stages (`validate`/`extract_audio`); every stage after that is still the Phase 6 no-op placeholder until Phases 9+ replace them one at a time — "completed" this phase means "audio extracted," not "fully processed"
+
 ---
 
 # Phase Completion Rules
@@ -232,7 +249,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 8 — FFmpeg Core Pipeline**
+**Phase 9 — Speech Recognition**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 
