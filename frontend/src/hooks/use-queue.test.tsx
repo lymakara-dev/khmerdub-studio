@@ -14,8 +14,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   JOBS_QUERY_KEY_PREFIX,
   QUEUE_STATUS_QUERY_KEY,
+  jobQueryKey,
   jobsQueryKey,
   useCancelJob,
+  useJob,
   useJobs,
   usePauseJob,
   useQueueEvents,
@@ -27,6 +29,7 @@ import {
 import { ApiError } from "@/services/api-error";
 import {
   cancelJob,
+  getJobRecord,
   getQueueStatus,
   listJobRecords,
   pauseJob,
@@ -40,6 +43,7 @@ import type { KhmerDubApi, Unsubscribe } from "../../electron/ipc/contract";
 
 vi.mock("@/services/queue-service", () => ({
   cancelJob: vi.fn(),
+  getJobRecord: vi.fn(),
   getQueueStatus: vi.fn(),
   listJobRecords: vi.fn(),
   pauseJob: vi.fn(),
@@ -49,6 +53,7 @@ vi.mock("@/services/queue-service", () => ({
 }));
 
 const listJobRecordsMock = vi.mocked(listJobRecords);
+const getJobRecordMock = vi.mocked(getJobRecord);
 const getQueueStatusMock = vi.mocked(getQueueStatus);
 const startJobMock = vi.mocked(startJob);
 const pauseJobMock = vi.mocked(pauseJob);
@@ -146,6 +151,57 @@ describe("useJobs", () => {
       expect(result.current.isError).toBe(true);
     });
     expect((result.current.error as ApiError).code).toBe("BACKEND_UNREACHABLE");
+  });
+});
+
+describe("useJob", () => {
+  it("fetches a single job by id through the service layer", async () => {
+    getJobRecordMock.mockResolvedValue(job);
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useJob("job-1"), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.data).toEqual(job);
+    expect(getJobRecordMock).toHaveBeenCalledExactlyOnceWith(
+      "job-1",
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("does not fetch when jobId is null", () => {
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useJob(null), { wrapper });
+
+    expect(result.current.fetchStatus).toBe("idle");
+    expect(getJobRecordMock).not.toHaveBeenCalled();
+  });
+
+  it("surfaces structured ApiError failures", async () => {
+    getJobRecordMock.mockRejectedValue(
+      new ApiError({
+        code: "JOB_NOT_FOUND",
+        message: "The requested job does not exist.",
+        recoverable: true,
+      }),
+    );
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useJob("job-1"), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+    expect((result.current.error as ApiError).code).toBe("JOB_NOT_FOUND");
+  });
+});
+
+describe("jobQueryKey", () => {
+  it("scopes the query key under the jobs prefix", () => {
+    expect(jobQueryKey("job-1")).toEqual([...JOBS_QUERY_KEY_PREFIX, "job-1"]);
   });
 });
 

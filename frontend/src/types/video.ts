@@ -8,7 +8,12 @@ import { z } from "zod";
  * convention in `types/project.ts`/`types/queue.ts`.
  */
 
-/** A stored video as reported by `GET /videos` and `/videos/{id}` (part 19). */
+/**
+ * A stored video as reported by `GET /videos` and `/videos/{id}` (part 19).
+ * `job_id` (ADR-0010) is the video's linked job, created automatically at
+ * import but not auto-started — nullable only for videos imported before
+ * Phase 8 or a logged `create_job` failure at import time.
+ */
 export const videoSchema = z
   .object({
     id: z.string(),
@@ -21,6 +26,7 @@ export const videoSchema = z
     video_codec: z.string(),
     audio_codec: z.string().nullable(),
     checksum: z.string(),
+    job_id: z.string().nullable(),
   })
   .transform((raw) => ({
     id: raw.id,
@@ -33,6 +39,7 @@ export const videoSchema = z
     videoCodec: raw.video_codec,
     audioCodec: raw.audio_codec,
     checksum: raw.checksum,
+    jobId: raw.job_id,
   }));
 
 export type Video = z.output<typeof videoSchema>;
@@ -78,3 +85,31 @@ export const videoImportResponseSchema = z.object({
 });
 
 export type VideoImportResponse = z.output<typeof videoImportResponseSchema>;
+
+/**
+ * One asset record of `GET /videos/{id}/assets` (ADR-0010's "Asset
+ * delivery to the renderer"). `content_base64` is the raw file bytes,
+ * base64-encoded uniformly for every `asset_type` — the frontend decodes
+ * it per type (a `data:image/jpeg` URL for `thumbnail`, `JSON.parse` of
+ * the decoded text for `waveform`). `asset_type` is kept as a free string
+ * (mirroring `videoImportSkipSchema`'s `code` field) rather than a closed
+ * enum, so a future asset type the backend's `assets` table already
+ * allows (`subtitle`, `preview`) is still surfaced instead of failing
+ * validation.
+ */
+export const videoAssetSchema = z
+  .object({
+    id: z.string(),
+    asset_type: z.string(),
+    content_base64: z.string(),
+  })
+  .transform((raw) => ({
+    id: raw.id,
+    assetType: raw.asset_type,
+    contentBase64: raw.content_base64,
+  }));
+
+export type VideoAsset = z.output<typeof videoAssetSchema>;
+
+/** Asset list payload of `GET /videos/{id}/assets`; empty when none exist yet. */
+export const videoAssetListSchema = z.array(videoAssetSchema);

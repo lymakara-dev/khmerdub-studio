@@ -9,6 +9,7 @@ import { useEffect } from "react";
 import { getIpcApi } from "@/services/ipc-client";
 import {
   cancelJob,
+  getJobRecord,
   getQueueStatus,
   listJobRecords,
   pauseJob,
@@ -46,6 +47,28 @@ export function useJobs(statusFilter?: JobStatus) {
   return useQuery({
     queryKey: jobsQueryKey(statusFilter),
     queryFn: ({ signal }) => listJobRecords(statusFilter, signal),
+  });
+}
+
+/** Query key for a single job by id. */
+export function jobQueryKey(jobId: string) {
+  return [...JOBS_QUERY_KEY_PREFIX, jobId] as const;
+}
+
+/**
+ * Query a single job by id (e.g. a video's linked job, ADR-0010's
+ * `job_id`). Disabled when `jobId` is null — a video may have no linked
+ * job (a logged `create_job` failure at import, or a pre-Phase-8 video).
+ * The query key shares the `JOBS_QUERY_KEY_PREFIX` root with the job-list
+ * queries above, so it is refreshed by the same broad
+ * `invalidateQueueQueries` every queue action already triggers, instead
+ * of living in its own disconnected cache bucket.
+ */
+export function useJob(jobId: string | null) {
+  return useQuery({
+    queryKey: jobQueryKey(jobId ?? "none"),
+    queryFn: ({ signal }) => getJobRecord(jobId as string, signal),
+    enabled: jobId !== null,
   });
 }
 

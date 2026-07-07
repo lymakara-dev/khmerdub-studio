@@ -4,10 +4,12 @@ import { apiDelete, apiGet, apiPost, unwrapBackendEnvelope } from "@/services/ap
 import { ApiError } from "@/services/api-error";
 import { getIpcApi, unwrapIpcResult } from "@/services/ipc-client";
 import {
+  videoAssetListSchema,
   videoImportResponseSchema,
   videoListSchema,
   videoSchema,
   type Video,
+  type VideoAsset,
   type VideoImportResponse,
 } from "@/types/video";
 
@@ -102,4 +104,17 @@ export function deleteVideoRecord(
   signal?: AbortSignal,
 ): Promise<null> {
   return apiDelete(`/videos/${videoId}`, nullDataSchema, { signal });
+}
+
+/**
+ * Fetch a video's generated assets (ADR-0010: `thumbnail`/`waveform`/
+ * `audio`, each carrying its raw file bytes as base64). Empty array when
+ * the video has no assets yet (e.g. its `extract_audio` job stage hasn't
+ * run, or it has no audio track).
+ */
+export function getVideoAssets(
+  videoId: string,
+  signal?: AbortSignal,
+): Promise<VideoAsset[]> {
+  return apiGet(`/videos/${videoId}/assets`, videoAssetListSchema, { signal });
 }

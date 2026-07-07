@@ -16,20 +16,24 @@ import {
   useDeleteVideo,
   useImportVideoFolder,
   useImportVideos,
+  useVideoAssets,
   useVideos,
+  videoAssetsQueryKey,
   videosQueryKey,
 } from "@/hooks/use-videos";
 import { ApiError } from "@/services/api-error";
 import {
   deleteVideoRecord,
+  getVideoAssets,
   importVideoFolder,
   importVideos,
   listVideoRecords,
 } from "@/services/video-service";
-import type { Video, VideoImportResponse } from "@/types/video";
+import type { Video, VideoAsset, VideoImportResponse } from "@/types/video";
 
 vi.mock("@/services/video-service", () => ({
   deleteVideoRecord: vi.fn(),
+  getVideoAssets: vi.fn(),
   importVideoFolder: vi.fn(),
   importVideos: vi.fn(),
   listVideoRecords: vi.fn(),
@@ -39,6 +43,7 @@ const listVideoRecordsMock = vi.mocked(listVideoRecords);
 const importVideosMock = vi.mocked(importVideos);
 const importVideoFolderMock = vi.mocked(importVideoFolder);
 const deleteVideoRecordMock = vi.mocked(deleteVideoRecord);
+const getVideoAssetsMock = vi.mocked(getVideoAssets);
 
 const video: Video = {
   id: "video-1",
@@ -51,6 +56,13 @@ const video: Video = {
   videoCodec: "h264",
   audioCodec: "aac",
   checksum: "checksum-1",
+  jobId: "job-1",
+};
+
+const videoAsset: VideoAsset = {
+  id: "asset-1",
+  assetType: "thumbnail",
+  contentBase64: "dGh1bWI=",
 };
 
 const importResult: VideoImportResponse = {
@@ -123,6 +135,52 @@ describe("useVideos", () => {
       expect(result.current.isError).toBe(true);
     });
     expect((result.current.error as ApiError).code).toBe("BACKEND_UNREACHABLE");
+  });
+});
+
+describe("useVideoAssets", () => {
+  it("fetches a video's assets through the service layer", async () => {
+    getVideoAssetsMock.mockResolvedValue([videoAsset]);
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useVideoAssets("video-1"), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.data).toEqual([videoAsset]);
+    expect(getVideoAssetsMock).toHaveBeenCalledExactlyOnceWith(
+      "video-1",
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("surfaces structured ApiError failures", async () => {
+    getVideoAssetsMock.mockRejectedValue(
+      new ApiError({
+        code: "BACKEND_UNREACHABLE",
+        message: "The backend could not be reached.",
+        recoverable: true,
+      }),
+    );
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useVideoAssets("video-1"), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+    expect((result.current.error as ApiError).code).toBe("BACKEND_UNREACHABLE");
+  });
+});
+
+describe("videoAssetsQueryKey", () => {
+  it("scopes the query key to the video id", () => {
+    expect(videoAssetsQueryKey("video-1")).toEqual([
+      ...VIDEOS_QUERY_KEY_PREFIX,
+      "video-1",
+      "assets",
+    ]);
   });
 });
 

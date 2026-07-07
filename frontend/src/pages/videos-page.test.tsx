@@ -27,6 +27,7 @@ import {
 } from "@/services/dialog-service";
 import {
   deleteVideoRecord,
+  getVideoAssets,
   importVideoFolder,
   importVideos,
   listVideoRecords,
@@ -36,6 +37,7 @@ import type { Video } from "@/types/video";
 
 vi.mock("@/services/video-service", () => ({
   deleteVideoRecord: vi.fn(),
+  getVideoAssets: vi.fn(),
   importVideoFolder: vi.fn(),
   importVideos: vi.fn(),
   listVideoRecords: vi.fn(),
@@ -51,6 +53,7 @@ const listVideoRecordsMock = vi.mocked(listVideoRecords);
 const importVideosMock = vi.mocked(importVideos);
 const importVideoFolderMock = vi.mocked(importVideoFolder);
 const deleteVideoRecordMock = vi.mocked(deleteVideoRecord);
+const getVideoAssetsMock = vi.mocked(getVideoAssets);
 const isDirectoryPickerAvailableMock = vi.mocked(isDirectoryPickerAvailable);
 const pickImportVideosMock = vi.mocked(pickImportVideos);
 const pickImportFolderMock = vi.mocked(pickImportFolder);
@@ -67,6 +70,7 @@ function makeVideo(overrides: Partial<Video> = {}): Video {
     videoCodec: "h264",
     audioCodec: "aac",
     checksum: "checksum-1",
+    jobId: null,
     ...overrides,
   };
 }
@@ -86,6 +90,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   useAppStore.setState({ activeProjectId: "proj-1" });
   isDirectoryPickerAvailableMock.mockReturnValue(false);
+  getVideoAssetsMock.mockResolvedValue([]);
 });
 
 afterEach(() => {

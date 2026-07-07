@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/services/api-error";
 import {
   deleteVideoRecord,
+  getVideoAssets,
   getVideoRecord,
   importVideoFolder,
   importVideos,
@@ -36,6 +37,7 @@ const wireVideo = {
   video_codec: "h264",
   audio_codec: "aac",
   checksum: "deadbeef",
+  job_id: "33333333-3333-4333-8333-333333333333",
 };
 
 const camelVideo = {
@@ -49,6 +51,7 @@ const camelVideo = {
   videoCodec: "h264",
   audioCodec: "aac",
   checksum: "deadbeef",
+  jobId: wireVideo.job_id,
 };
 
 const wireImportResponse = {
@@ -154,6 +157,33 @@ describe("IPC transport (preload API present)", () => {
     expect(api.getVideo).toHaveBeenCalledExactlyOnceWith(wireVideo.id);
   });
 
+  it("fetches a video's assets through video:get-assets and maps to camelCase", async () => {
+    const wireAssets = [
+      { id: "asset-1", asset_type: "thumbnail", content_base64: "dGh1bWI=" },
+      { id: "asset-2", asset_type: "waveform", content_base64: "eyJwZWFrcyI6W119" },
+    ];
+    const api = stubIpcApi({
+      getVideoAssets: vi.fn().mockResolvedValue(ipcOk(envelope(wireAssets))),
+    });
+
+    const assets = await getVideoAssets(wireVideo.id);
+
+    expect(assets).toEqual([
+      { id: "asset-1", assetType: "thumbnail", contentBase64: "dGh1bWI=" },
+      { id: "asset-2", assetType: "waveform", contentBase64: "eyJwZWFrcyI6W119" },
+    ]);
+    expect(api.getVideoAssets).toHaveBeenCalledExactlyOnceWith(wireVideo.id);
+  });
+
+  it("returns an empty list when a video has no assets yet", async () => {
+    const api = stubIpcApi({
+      getVideoAssets: vi.fn().mockResolvedValue(ipcOk(envelope([]))),
+    });
+
+    await expect(getVideoAssets(wireVideo.id)).resolves.toEqual([]);
+    expect(api.getVideoAssets).toHaveBeenCalledExactlyOnceWith(wireVideo.id);
+  });
+
   it("deletes a video through video:delete and returns null", async () => {
     const api = stubIpcApi({
       deleteVideo: vi.fn().mockResolvedValue(ipcOk(envelope(null))),
@@ -242,6 +272,26 @@ describe("HTTP fallback transport (no preload API)", () => {
       project_id: wireVideo.project_id,
       paths: ["/videos/clip.mp4"],
     });
+  });
+
+  it("fetches a video's assets from GET /api/v1/videos/{id}/assets", async () => {
+    const wireAssets = [
+      { id: "asset-1", asset_type: "thumbnail", content_base64: "dGh1bWI=" },
+    ];
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(envelope(wireAssets))),
+    );
+
+    const assets = await getVideoAssets(wireVideo.id);
+
+    expect(assets).toEqual([
+      { id: "asset-1", assetType: "thumbnail", contentBase64: "dGh1bWI=" },
+    ]);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      `http://127.0.0.1:8000/api/v1/videos/${wireVideo.id}/assets`,
+    );
+    expect(init.method).toBe("GET");
   });
 
   it("deletes a video via DELETE /api/v1/videos/{id}", async () => {

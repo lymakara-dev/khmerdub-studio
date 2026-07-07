@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   deleteVideoRecord,
+  getVideoAssets,
   importVideoFolder,
   importVideos,
   listVideoRecords,
@@ -78,5 +79,24 @@ export function useDeleteVideo() {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: VIDEOS_QUERY_KEY_PREFIX });
     },
+  });
+}
+
+/** Query key for one video's generated assets. */
+export function videoAssetsQueryKey(videoId: string) {
+  return [...VIDEOS_QUERY_KEY_PREFIX, videoId, "assets"] as const;
+}
+
+/**
+ * Query a single video's generated assets (ADR-0010). Every video row
+ * fetches its own assets independently — the ADR explicitly accepts this
+ * per-video request-count cost over inlining thumbnail bytes into the
+ * video list response.
+ */
+export function useVideoAssets(videoId: string) {
+  return useQuery({
+    queryKey: videoAssetsQueryKey(videoId),
+    queryFn: ({ signal }) => getVideoAssets(videoId, signal),
+    enabled: Boolean(videoId),
   });
 }
