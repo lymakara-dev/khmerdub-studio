@@ -118,11 +118,11 @@ rulings.
 * [x] Integration tests: assets endpoint per asset type (including the
   no-audio-track video with zero assets), `job_id` present/absent
 
-## WP-3 — Assets IPC (depends on WP-2)
+## WP-3 — Assets IPC (depends on WP-2) ✅
 
-* [ ] `video:get-assets` IPC command — typed, sender-validated proxy
+* [x] `video:get-assets` IPC command — typed, sender-validated proxy
   following the established `video:*`/data-proxy conventions
-* [ ] Contract tests: command, proxy, widened `KhmerDubApi` mock
+* [x] Contract tests: command, proxy, widened `KhmerDubApi` mock
 
 ## WP-4 — Video Library Thumbnail & Processing Status UI (depends on WP-3)
 
@@ -899,6 +899,13 @@ Phase 8 notes:
     pass across that section is out of scope for WP-2's checklist.
 * WP-2 quality gate (lead-verified independently): `ruff` clean, `mypy`
   (canonical scope) clean, `pytest` 207 passed — rerun, no flakiness.
+* WP-3 reviewed and accepted (`46a17cc`). A small, mechanical work
+  package: `video:get-assets` copies the `video:get`/`video:delete`
+  pattern exactly across the contract, main-process handler (reusing
+  `registerVideoIdHandler`), preload, and `ipc-client.ts`'s route table —
+  no deviations, no new judgment calls.
+* WP-3 quality gate (lead-verified independently): `npm test` 565/565,
+  `tsc -b` clean, oxlint clean (pre-existing `button.tsx` warning only).
 
 Do not store permanent documentation here.
 
