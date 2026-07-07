@@ -1,15 +1,26 @@
-"""Video endpoint integration tests (part 20, Videos; ADR-0009)."""
+"""Video endpoint integration tests (part 20, Videos; ADR-0009/ADR-0010)."""
 
 import asyncio
+import base64
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from httpx import ASGITransport, AsyncClient
 
 from backend.app.config import Settings
+from backend.app.domain.entities.job import Job
+from backend.app.domain.entities.project import Project
+from backend.app.domain.entities.video import Asset, Video
+from backend.app.domain.value_objects.stage import Stage
+from backend.app.infrastructure.database.repositories import (
+    SqliteJobRepository,
+    SqliteProjectRepository,
+    SqliteVideoRepository,
+)
+from backend.app.infrastructure.database.session import session_scope
 from backend.app.main import create_app
 
 
@@ -31,6 +42,55 @@ async def _create_project(client: AsyncClient, name: str = "Demo") -> str:
         "/api/v1/projects", json={"name": name, "root_path": "/projects/demo"}
     )
     return str(response.json()["data"]["id"])
+
+
+def _seed_video(tmp_path: Path) -> UUID:
+    """Persist a project and one video directly, returning the video's id.
+
+    Bypasses ``/videos/import`` (which auto-creates a job per ADR-0010),
+    so scenarios that need a video with *no* linked job seed it this way
+    instead.
+    """
+    source_path = tmp_path / "episode.mp4"
+    source_path.write_bytes(b"not-real-media")
+    with session_scope() as session:
+        project = SqliteProjectRepository(session).save(
+            Project(name="Demo", root_path="/projects/demo")
+        )
+        video = SqliteVideoRepository(session).save(
+            Video(
+                project_id=project.id,
+                filename="episode.mp4",
+                source_path=str(source_path),
+                width=1920,
+                height=1080,
+                fps=29.97,
+                duration_ms=90_000,
+                video_codec="h264",
+                checksum="abc123",
+            )
+        )
+        return video.id
+
+
+def _seed_job(video_id: UUID) -> Job:
+    """Persist a job directly, linking it to ``video_id``."""
+    with session_scope() as session:
+        return SqliteJobRepository(session).save(
+            Job(video_id=video_id, status="created", stage=Stage.VALIDATE.value)
+        )
+
+
+def _seed_asset(
+    video_id: UUID, asset_type: str, file_path: Path, content: bytes
+) -> UUID:
+    """Write ``content`` to ``file_path`` and seed a matching asset row."""
+    file_path.write_bytes(content)
+    with session_scope() as session:
+        asset = SqliteVideoRepository(session).save_asset(
+            Asset(video_id=video_id, asset_type=asset_type, file_path=str(file_path))
+        )
+        return asset.id
 
 
 def test_import_videos_reports_per_path_outcomes(
@@ -314,3 +374,158 @@ def test_list_videos_requires_project_id_query_param(settings: Settings) -> None
     status_code = asyncio.run(scenario())
 
     assert status_code == 422
+
+
+# -- GET /videos/{id}/assets (ADR-0010) ---------------------------------
+
+
+def test_get_video_assets_returns_all_asset_types(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """Every seeded asset type round-trips as base64 of its raw bytes."""
+    thumbnail_bytes = b"\xff\xd8\xff\xe0fake-jpeg-bytes"
+    waveform_bytes = b'{"sampleRate": 16000, "durationMs": 500, "peaks": [[0, 1]]}'
+    audio_bytes = b"RIFF....WAVEfake-audio-bytes"
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            _seed_asset(
+                video_id, "thumbnail", tmp_path / "thumbnail.jpg", thumbnail_bytes
+            )
+            _seed_asset(
+                video_id, "waveform", tmp_path / "waveform.json", waveform_bytes
+            )
+            _seed_asset(video_id, "audio", tmp_path / "audio.wav", audio_bytes)
+            response = await client.get(f"/api/v1/videos/{video_id}/assets")
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload["success"] is True
+    by_type = {asset["asset_type"]: asset for asset in payload["data"]}
+    assert set(by_type) == {"thumbnail", "waveform", "audio"}
+    assert base64.b64decode(by_type["thumbnail"]["content_base64"]) == thumbnail_bytes
+    assert base64.b64decode(by_type["waveform"]["content_base64"]) == waveform_bytes
+    assert base64.b64decode(by_type["audio"]["content_base64"]) == audio_bytes
+    for asset in payload["data"]:
+        assert UUID(asset["id"])
+
+
+def test_get_video_assets_returns_empty_list_when_none_generated(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """A video with zero assets returns an empty list, not an error."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            response = await client.get(f"/api/v1/videos/{video_id}/assets")
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload == {"success": True, "data": [], "meta": {}}
+
+
+def test_get_video_assets_unknown_video_returns_not_found(settings: Settings) -> None:
+    """An unknown video id returns 404 ``VIDEO_NOT_FOUND``."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            response = await client.get(f"/api/v1/videos/{uuid4()}/assets")
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 404
+    assert payload["error"]["code"] == "VIDEO_NOT_FOUND"
+
+
+# -- VideoData.job_id (ADR-0010) -----------------------------------------
+
+
+def test_import_response_includes_linked_job_id(
+    settings: Settings, tmp_path: Path, make_sample_video: Callable[..., Path]
+) -> None:
+    """A freshly imported video's ``job_id`` matches its auto-created job."""
+    source = make_sample_video(tmp_path / "clip.mp4")
+
+    async def scenario() -> dict[str, Any]:
+        async with _client(settings) as client:
+            project_id = await _create_project(client)
+            imported = await client.post(
+                "/api/v1/videos/import",
+                json={"project_id": project_id, "paths": [str(source)]},
+            )
+            video = imported.json()["data"]["imported"][0]
+            job_response = await client.get(f"/api/v1/jobs/{video['job_id']}")
+        return video, job_response.json()
+
+    video, job_payload = asyncio.run(scenario())
+
+    assert video["job_id"] is not None
+    assert job_payload["success"] is True
+    assert job_payload["data"]["video_id"] == video["id"]
+
+
+def test_get_and_list_video_include_linked_job_id(
+    settings: Settings, tmp_path: Path, make_sample_video: Callable[..., Path]
+) -> None:
+    """``GET /videos/{id}`` and ``GET /videos`` both surface ``job_id``."""
+    source = make_sample_video(tmp_path / "clip.mp4")
+
+    async def scenario() -> tuple[dict[str, Any], dict[str, Any]]:
+        async with _client(settings) as client:
+            project_id = await _create_project(client)
+            imported = await client.post(
+                "/api/v1/videos/import",
+                json={"project_id": project_id, "paths": [str(source)]},
+            )
+            video_id = imported.json()["data"]["imported"][0]["id"]
+            get_response = await client.get(f"/api/v1/videos/{video_id}")
+            list_response = await client.get(
+                "/api/v1/videos", params={"project_id": project_id}
+            )
+        return get_response.json(), list_response.json()
+
+    get_payload, list_payload = asyncio.run(scenario())
+
+    assert get_payload["data"]["job_id"] is not None
+    assert list_payload["data"][0]["job_id"] == get_payload["data"]["job_id"]
+
+
+def test_video_data_job_id_null_when_no_linked_job(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """A video seeded without a job reports ``job_id: null``."""
+
+    async def scenario() -> dict[str, Any]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            response = await client.get(f"/api/v1/videos/{video_id}")
+        return response.json()
+
+    payload = asyncio.run(scenario())
+
+    assert payload["data"]["job_id"] is None
+
+
+def test_video_data_job_id_uses_most_recent_job_when_multiple_exist(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """If a video somehow has more than one job, the most recent id wins."""
+
+    async def scenario() -> tuple[dict[str, Any], UUID]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            _seed_job(video_id)
+            latest_job = _seed_job(video_id)
+            response = await client.get(f"/api/v1/videos/{video_id}")
+        return response.json(), latest_job.id
+
+    payload, latest_job_id = asyncio.run(scenario())
+
+    assert payload["data"]["job_id"] == str(latest_job_id)

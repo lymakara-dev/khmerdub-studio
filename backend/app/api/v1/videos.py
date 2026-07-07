@@ -33,6 +33,21 @@ class VideoData(BaseModel):
     video_codec: str
     audio_codec: str | None
     checksum: str
+    job_id: UUID | None
+
+
+class AssetData(BaseModel):
+    """One of a video's generated assets, with content delivered uniformly.
+
+    ``content_base64`` is the raw file bytes at the asset's storage path,
+    base64-encoded, for every asset type including the waveform's JSON
+    file (ADR-0010: one field, no per-type branching — the frontend
+    decodes appropriately per ``asset_type``).
+    """
+
+    id: UUID
+    asset_type: str
+    content_base64: str
 
 
 class VideoImportSkipData(BaseModel):
@@ -60,7 +75,13 @@ class VideoImportResponseData(BaseModel):
 
 
 def _to_data(video: Video) -> VideoData:
-    """Map a video entity to its API representation."""
+    """Map a video entity to its API representation.
+
+    Looks up the video's linked job (ADR-0010: ``VideoData.job_id``) on
+    every call — each caller already does one query for the video itself,
+    and video lists in this app are per-project, not global, so the extra
+    per-video lookup stays cheap at today's scale.
+    """
     return VideoData(
         id=video.id,
         project_id=video.project_id,
@@ -72,6 +93,16 @@ def _to_data(video: Video) -> VideoData:
         video_codec=video.video_codec,
         audio_codec=video.audio_codec,
         checksum=video.checksum,
+        job_id=video_queries.get_linked_job_id(video.id),
+    )
+
+
+def _asset_to_data(asset: video_queries.AssetContent) -> AssetData:
+    """Map an asset's resolved content to its API representation."""
+    return AssetData(
+        id=asset.id,
+        asset_type=asset.asset_type,
+        content_base64=asset.content_base64,
     )
 
 
@@ -178,3 +209,22 @@ def delete_video(video_id: UUID) -> SuccessResponse[None]:
     except VideoNotFoundError as exc:
         raise _video_not_found() from exc
     return SuccessResponse(data=None)
+
+
+@router.get(
+    "/{video_id}/assets",
+    response_model=SuccessResponse[list[AssetData]],
+    responses={status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}},
+    summary="Get a video's generated assets",
+)
+def get_video_assets(video_id: UUID) -> SuccessResponse[list[AssetData]]:
+    """Return a video's generated assets with base64-encoded content.
+
+    Returns an empty list (not an error) when the video exists but has no
+    assets yet (ADR-0010).
+    """
+    try:
+        assets = video_queries.list_asset_content(video_id)
+    except VideoNotFoundError as exc:
+        raise _video_not_found() from exc
+    return SuccessResponse(data=[_asset_to_data(asset) for asset in assets])
