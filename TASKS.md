@@ -102,11 +102,11 @@ contract in part 20, and ADR-0009's rulings.
 
 ## WP-2 — Video API (depends on WP-1)
 
-* [ ] `POST /videos/import`, `GET /videos/{id}`, `DELETE /videos/{id}`,
+* [x] `POST /videos/import`, `GET /videos/{id}`, `DELETE /videos/{id}`,
   `GET /videos?project_id=` (ADR-0009) per part 20, with envelopes and
   error codes (`INVALID_MEDIA`, `DUPLICATE_VIDEO`, `PROJECT_NOT_FOUND` on
   an unknown `project_id`)
-* [ ] Integration tests: batch import with a mix of valid/invalid/
+* [x] Integration tests: batch import with a mix of valid/invalid/
   duplicate paths and the correct per-path result; list/get/delete incl.
   error paths
 
@@ -697,6 +697,28 @@ Phase 7 notes:
     test-file errors is noted under Low Priority.
 * WP-1 quality gate (lead-verified): `ruff` clean, `mypy --strict`
   clean (100 files), `pytest` 160 passed (rerun 3×, no flakiness).
+* WP-2 reviewed and accepted (`5aff7d8`). Lead rulings:
+  * `POST /videos/import` returns 200, not 201 — it is a partial-success
+    batch that may create zero, some, or all requested videos; 201 would
+    misstate the semantics. Single-resource creates (`POST /projects`)
+    keep 201.
+  * `VIDEO_NOT_FOUND` (404, recoverable) accepted as a part 20 registry
+    extension for `GET/DELETE /videos/{id}`, following the
+    `PROJECT_NOT_FOUND`/`JOB_NOT_FOUND` convention (registry is
+    examples-only). Sprint-note record; no ADR addendum needed.
+  * `VideoData` omits `source_path` (only `skipped[].path` echoes the
+    client's own submitted strings) — accepted as conservative part 15
+    posture; add the field later if a phase actually needs it.
+  * Project-existence check implemented two-phase (check in its own
+    `session_scope`, raise outside) — accepted; exactly mirrors the
+    existing project use-case precedent and introduces no new race
+    class for a single-process desktop app.
+  * WP-2's test-writing surfaced that `make_sample_video`'s lavfi
+    synthetic output is deterministic: identical parameters produce
+    byte-identical files (useful for duplicate tests, a trap for
+    "distinct file" tests — vary `duration=`). Noted for future phases.
+* WP-2 quality gate (lead-verified): `ruff` clean, `mypy --strict`
+  clean (101 files), `pytest` 172 passed (rerun 4×, no flakiness).
 
 Do not store permanent documentation here.
 
