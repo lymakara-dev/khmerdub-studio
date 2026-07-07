@@ -13,9 +13,12 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
-from backend.app.application.errors import VideoNotFoundError
+from backend.app.application.errors import ProjectNotFoundError, VideoNotFoundError
 from backend.app.domain.entities.video import Video
-from backend.app.infrastructure.database.repositories import SqliteVideoRepository
+from backend.app.infrastructure.database.repositories import (
+    SqliteProjectRepository,
+    SqliteVideoRepository,
+)
 from backend.app.infrastructure.database.session import session_scope
 from backend.app.infrastructure.ffmpeg.probe import MediaProbeError, probe_media
 from backend.app.infrastructure.filesystem.checksum import compute_sha256
@@ -54,8 +57,14 @@ def import_videos(project_id: UUID, paths: Sequence[str]) -> ImportResult:
     Duplicate detection runs against the project's existing videos and
     the rest of the batch; the database's
     ``uq_videos_project_id_checksum`` constraint is only a backstop
-    (ADR-0009).
+    (ADR-0009). Raises :class:`ProjectNotFoundError` if ``project_id``
+    does not reference an existing project, before any path is touched.
     """
+    with session_scope() as session:
+        project_exists = SqliteProjectRepository(session).get(project_id) is not None
+    if not project_exists:
+        raise ProjectNotFoundError(project_id)
+
     with session_scope() as session:
         repository = SqliteVideoRepository(session)
         seen_checksums = {
