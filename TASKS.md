@@ -112,18 +112,18 @@ contract in part 20, and ADR-0009's rulings.
 
 ## WP-3 — Video Import IPC (depends on WP-2)
 
-* [ ] `video:*` IPC commands (import/list/get/delete) — typed,
+* [x] `video:*` IPC commands (import/list/get/delete) — typed,
   sender-validated proxies to the video endpoints, following the
   `project:*`/`queue:*` conventions
-* [ ] Folder import: given a directory (from the existing
+* [x] Folder import: given a directory (from the existing
   `dialog:import-videos` dialog or a new folder-picker path), recursively
   collect part 09's supported video extensions and submit them as one
   batch
-* [ ] Drag-and-drop: resolve dropped files to real filesystem paths in
+* [x] Drag-and-drop: resolve dropped files to real filesystem paths in
   the main process (renderer `File` objects do not carry a usable path
   directly — do not invent a path from `File.name`) and feed the same
   import path
-* [ ] Contract tests: commands, proxies, folder walk, drag-and-drop path
+* [x] Contract tests: commands, proxies, folder walk, drag-and-drop path
   resolution
 
 ## WP-4 — Video Library UI (depends on WP-3)
@@ -719,6 +719,38 @@ Phase 7 notes:
     "distinct file" tests — vary `duration=`). Noted for future phases.
 * WP-2 quality gate (lead-verified): `ruff` clean, `mypy --strict`
   clean (101 files), `pytest` 172 passed (rerun 4×, no flakiness).
+* WP-3 reviewed and accepted (`b071d93`). Lead rulings:
+  * `video:*` channels and `dialog:select-import-folder` accepted as
+    extensions per the established part 12/20 convention (parts 12/20
+    predate the `/videos` surface; the WP-3 checklist itself anticipates
+    a folder-picker path). Named after `dialog:select-export-folder`.
+  * New client-side error codes `FOLDER_UNREADABLE` and
+    `NO_VIDEOS_FOUND` accepted (same category as the other main-process
+    codes). An empty folder walk returns a structured error without
+    calling the backend — correct, since the API requires ≥1 path and
+    the main process must not fabricate part 20 envelopes.
+  * Drag-and-drop split accepted: `webUtils.getPathForFile` exists only
+    in the preload, so the preload resolves File→string and the main
+    process fully revalidates the strings in `checkVideoImportArgs`
+    before they reach the backend. `File.path`/`File.name` never used
+    as paths. Unresolvable Files map to `null` for WP-4 to surface.
+  * Folder walk skips symlinks entirely (dirent checks don't follow
+    them) — consistent with WP-1's conservative symlink ruling; a
+    symlinked video can still be imported via the file dialog, subject
+    to the backend's own symlink rules.
+  * Unreadable subdirectories are skipped and counted, not fatal; only
+    an unreadable root fails the walk (partial-success posture). The
+    count is currently log/return-only — surfacing it in the UI is
+    WP-4's call.
+  * One sanctioned renderer touch: `src/services/ipc-client.test.ts`
+    full-shape mock extended for the widened `KhmerDubApi` (Phase 5
+    precedent; plumbing only).
+* WP-3 quality gate (lead-verified): `npm test` 519/519 (23 files),
+  `tsc -b` clean, Vite + Electron builds pass, oxlint clean
+  (pre-existing `button.tsx` warning only). Suite rerun 3× by the
+  implementer with identical results.
+* The WP-3 sub-agent run was interrupted by a session limit during
+  research and resumed to completion (same recovery as Phases 4–5).
 
 Do not store permanent documentation here.
 
