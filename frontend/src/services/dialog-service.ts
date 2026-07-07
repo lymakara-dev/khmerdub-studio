@@ -45,3 +45,55 @@ export async function pickDirectory(): Promise<string | null> {
   console.debug("dialog select-export-folder returned a directory");
   return result.path;
 }
+
+/**
+ * Show the native multi-select Import Videos dialog and return the
+ * chosen absolute paths, or `null` when the user cancels.
+ *
+ * @throws ApiError when the preload API is unavailable or the main
+ *   process reports a dialog failure.
+ */
+export async function pickImportVideos(): Promise<string[] | null> {
+  const api = getIpcApi();
+  if (api === undefined) {
+    throw new ApiError({
+      code: "IPC_CHANNEL_MISSING",
+      message: "The native import dialog is only available in Electron.",
+      recoverable: false,
+    });
+  }
+
+  const result = unwrapIpcResult(await api.showImportVideosDialog());
+  if (result.cancelled) {
+    console.debug("dialog import-videos cancelled");
+    return null;
+  }
+  console.debug(`dialog import-videos returned ${result.paths.length} path(s)`);
+  return [...result.paths];
+}
+
+/**
+ * Show the native folder picker for folder import and return the chosen
+ * absolute directory, or `null` when the user cancels.
+ *
+ * @throws ApiError when the preload API is unavailable or the main
+ *   process reports a dialog failure.
+ */
+export async function pickImportFolder(): Promise<string | null> {
+  const api = getIpcApi();
+  if (api === undefined) {
+    throw new ApiError({
+      code: "IPC_CHANNEL_MISSING",
+      message: "The native folder picker is only available in Electron.",
+      recoverable: false,
+    });
+  }
+
+  const result = unwrapIpcResult(await api.showImportFolderDialog());
+  if (result.cancelled) {
+    console.debug("dialog select-import-folder cancelled");
+    return null;
+  }
+  console.debug("dialog select-import-folder returned a directory");
+  return result.path;
+}

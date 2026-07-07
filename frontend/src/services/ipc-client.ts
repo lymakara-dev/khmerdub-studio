@@ -7,6 +7,7 @@ import type {
   KhmerDubApi,
   ProjectCreatePayload,
   ProjectUpdatePayload,
+  VideoImportPayload,
 } from "../../electron/ipc/contract";
 
 /**
@@ -105,6 +106,16 @@ const IPC_ROUTES: Readonly<Record<string, IpcRouteInvoke>> = {
     api.cancelJob((body as QueueActionBody).job_id),
   "POST /queue/retry": (api, _params, body) =>
     api.retryJob((body as QueueActionBody).job_id),
+  // Video import/library data proxies (part 20, /videos; ADR-0009; WP-4).
+  // `video:import-folder` has no REST path of its own (the directory walk
+  // is main-process-only) so it is not routed here; video-service.ts
+  // calls it directly as a shell command, mirroring project-shell-service.
+  "GET /videos": (api, _params, _body, query) =>
+    api.listVideos(query.get("project_id") ?? ""),
+  "POST /videos/import": (api, _params, body) =>
+    api.importVideos(body as VideoImportPayload),
+  "GET /videos/:id": (api, params) => api.getVideo(params.id),
+  "DELETE /videos/:id": (api, params) => api.deleteVideo(params.id),
 };
 
 /** A route resolved for a concrete request path. */

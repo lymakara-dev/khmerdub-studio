@@ -1,5 +1,6 @@
 import {
   Clapperboard,
+  Film,
   FolderOpen,
   LayoutDashboard,
   ListVideo,
@@ -18,6 +19,7 @@ export const NAVIGATION_ITEMS: readonly NavigationItem[] = [
   { label: "Dashboard", path: "/", icon: LayoutDashboard },
   { label: "Queue", path: "/queue", icon: ListVideo },
   { label: "Projects", path: "/projects", icon: FolderOpen },
+  { label: "Videos", path: "/videos", icon: Film },
   { label: "Timeline", path: "/timeline", icon: Clapperboard },
   { label: "Export", path: "/export", icon: Upload },
   { label: "Settings", path: "/settings", icon: Settings },

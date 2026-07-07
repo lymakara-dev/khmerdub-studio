@@ -40,6 +40,12 @@ export const router = createHashRouter([
         }),
       },
       {
+        path: "videos",
+        lazy: async () => ({
+          Component: (await import("@/pages/videos-page")).VideosPage,
+        }),
+      },
+      {
         path: "timeline",
         lazy: async () => ({
           Component: (await import("@/pages/timeline-page")).TimelinePage,

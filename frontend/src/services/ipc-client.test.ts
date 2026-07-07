@@ -319,6 +319,61 @@ describe("ipcRequest job / queue-status data-proxy routing", () => {
   });
 });
 
+describe("ipcRequest video data-proxy routing", () => {
+  it("routes GET /videos?project_id= to video:list with the parsed id", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/videos?project_id=proj-1" });
+
+    expect(api.listVideos).toHaveBeenCalledExactlyOnceWith("proj-1");
+  });
+
+  it("routes GET /videos with no project_id to video:list with an empty string", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/videos" });
+
+    expect(api.listVideos).toHaveBeenCalledExactlyOnceWith("");
+  });
+
+  it("routes POST /videos/import with the wire body to video:import", async () => {
+    const api = createApi();
+    const body = { project_id: "proj-1", paths: ["/videos/clip.mp4"] };
+
+    await ipcRequest(api, { method: "POST", path: "/videos/import", body });
+
+    expect(api.importVideos).toHaveBeenCalledExactlyOnceWith(body);
+  });
+
+  it("routes GET /videos/{id} to video:get with the captured id", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/videos/video-1" });
+
+    expect(api.getVideo).toHaveBeenCalledExactlyOnceWith("video-1");
+    expect(api.listVideos).not.toHaveBeenCalled();
+  });
+
+  it("routes DELETE /videos/{id} to video:delete", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "DELETE", path: "/videos/video-2" });
+
+    expect(api.deleteVideo).toHaveBeenCalledExactlyOnceWith("video-2");
+  });
+
+  it("does not match a videos id route against a trailing empty segment", async () => {
+    const api = createApi();
+
+    const error = await captureRejection(
+      ipcRequest(api, { method: "GET", path: "/videos/" }),
+    );
+
+    expect(error.code).toBe("IPC_CHANNEL_MISSING");
+    expect(api.getVideo).not.toHaveBeenCalled();
+  });
+});
+
 describe("ipcGet error mapping", () => {
   it("maps a structured IpcError result onto ApiError", async () => {
     const api = createApi({

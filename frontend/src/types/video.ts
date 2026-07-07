@@ -1,0 +1,80 @@
+import { z } from "zod";
+
+/**
+ * Payload/response schemas for the video import/library endpoints
+ * (`/api/v1/videos`, handbook part 20; ADR-0009 batch import). Wire
+ * fields use the backend's snake_case names; the schemas map them to
+ * camelCase for the frontend, following the `projectSchema`/`jobSchema`
+ * convention in `types/project.ts`/`types/queue.ts`.
+ */
+
+/** A stored video as reported by `GET /videos` and `/videos/{id}` (part 19). */
+export const videoSchema = z
+  .object({
+    id: z.string(),
+    project_id: z.string(),
+    filename: z.string(),
+    width: z.number().int(),
+    height: z.number().int(),
+    fps: z.number(),
+    duration_ms: z.number().int(),
+    video_codec: z.string(),
+    audio_codec: z.string().nullable(),
+    checksum: z.string(),
+  })
+  .transform((raw) => ({
+    id: raw.id,
+    projectId: raw.project_id,
+    filename: raw.filename,
+    width: raw.width,
+    height: raw.height,
+    fps: raw.fps,
+    durationMs: raw.duration_ms,
+    videoCodec: raw.video_codec,
+    audioCodec: raw.audio_codec,
+    checksum: raw.checksum,
+  }));
+
+export type Video = z.output<typeof videoSchema>;
+
+/** Video list payload of `GET /api/v1/videos?project_id=`. */
+export const videoListSchema = z.array(videoSchema);
+
+/**
+ * ADR-0009 import skip reason codes. Kept as named constants for labels
+ * only — the schema below accepts any string (mirrors `ApiError.code`
+ * and the queue `errorCode` fields) so an unrecognized future code is
+ * still surfaced instead of failing validation.
+ */
+export const VIDEO_IMPORT_SKIP_CODES = ["INVALID_MEDIA", "DUPLICATE_VIDEO"] as const;
+
+export type VideoImportSkipCode = (typeof VIDEO_IMPORT_SKIP_CODES)[number];
+
+const SKIP_CODE_LABELS: Readonly<Record<string, string>> = {
+  INVALID_MEDIA: "Invalid or corrupt media",
+  DUPLICATE_VIDEO: "Already imported",
+};
+
+/** Human-readable label for an ADR-0009 import skip code. */
+export function skipCodeLabel(code: string): string {
+  return SKIP_CODE_LABELS[code] ?? code;
+}
+
+/** One rejected path from an import batch (ADR-0009). */
+export const videoImportSkipSchema = z.object({
+  path: z.string(),
+  code: z.string(),
+  message: z.string(),
+});
+
+export type VideoImportSkip = z.output<typeof videoImportSkipSchema>;
+
+export const videoImportSkipListSchema = z.array(videoImportSkipSchema);
+
+/** Result of `POST /videos/import` (ADR-0009 partial success). */
+export const videoImportResponseSchema = z.object({
+  imported: z.array(videoSchema),
+  skipped: videoImportSkipListSchema,
+});
+
+export type VideoImportResponse = z.output<typeof videoImportResponseSchema>;
