@@ -95,6 +95,23 @@ describe("IPC command channels", () => {
     expect(IPC_CHANNELS.backendGetJobStages).toBe("backend:get-job-stages");
     expect(IPC_CHANNELS.backendGetQueueStatus).toBe("backend:get-queue-status");
   });
+
+  it("include the video import command channels (Phase 7 WP-3)", () => {
+    // Parts 12/20 name the /videos endpoints but no video:* channel list;
+    // the video:* namespace follows the same accepted-extension
+    // convention as queue:retry (TASKS.md Phase 7 WP-3 checklist).
+    expect(IPC_CHANNELS.videoImport).toBe("video:import");
+    expect(IPC_CHANNELS.videoImportFolder).toBe("video:import-folder");
+    expect(IPC_CHANNELS.videoList).toBe("video:list");
+    expect(IPC_CHANNELS.videoGet).toBe("video:get");
+    expect(IPC_CHANNELS.videoDelete).toBe("video:delete");
+  });
+
+  it("includes the import folder picker dialog channel (Phase 7 WP-3)", () => {
+    expect(IPC_CHANNELS.dialogSelectImportFolder).toBe(
+      "dialog:select-import-folder",
+    );
+  });
 });
 
 describe("IPC event channels", () => {

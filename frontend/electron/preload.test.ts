@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   on: vi.fn(),
   removeListener: vi.fn(),
+  getPathForFile: vi.fn(),
 }));
 
 vi.mock("electron", () => ({
@@ -33,6 +34,7 @@ vi.mock("electron", () => ({
     on: mocks.on,
     removeListener: mocks.removeListener,
   },
+  webUtils: { getPathForFile: mocks.getPathForFile },
 }));
 
 let api: KhmerDubApi;
@@ -78,10 +80,17 @@ describe("exposed surface", () => {
         "getJobLogs",
         "getJobStages",
         "getQueueStatus",
+        "importVideos",
+        "importVideoFolder",
+        "listVideos",
+        "getVideo",
+        "deleteVideo",
+        "resolveDroppedFiles",
         "showOpenProjectDialog",
         "showSaveProjectDialog",
         "showImportVideosDialog",
         "showExportFolderDialog",
+        "showImportFolderDialog",
         "onBackendConnected",
         "onBackendDisconnected",
         "onQueueUpdated",
@@ -103,6 +112,7 @@ describe("exposed surface", () => {
 describe("request methods invoke their contract channels", () => {
   const PROJECT_ID = "0b6f39c4-8a9e-4a8c-9c1e-2f7d4b1a5e3d";
   const JOB_ID = "7f1c2d3e-4b5a-4c6d-8e9f-0a1b2c3d4e5f";
+  const VIDEO_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
   const createPayload = {
     name: "Demo Project",
     root_path: "/media/demo",
@@ -172,6 +182,23 @@ describe("request methods invoke their contract channels", () => {
       () => api.getJobStages(JOB_ID),
     ],
     [IPC_CHANNELS.backendGetQueueStatus, [], () => api.getQueueStatus()],
+    [
+      IPC_CHANNELS.videoImport,
+      [{ project_id: PROJECT_ID, paths: ["/videos/a.mp4"] }],
+      () => api.importVideos({ project_id: PROJECT_ID, paths: ["/videos/a.mp4"] }),
+    ],
+    [
+      IPC_CHANNELS.videoImportFolder,
+      [{ project_id: PROJECT_ID, directory: "/videos/season-1" }],
+      () =>
+        api.importVideoFolder({
+          project_id: PROJECT_ID,
+          directory: "/videos/season-1",
+        }),
+    ],
+    [IPC_CHANNELS.videoList, [PROJECT_ID], () => api.listVideos(PROJECT_ID)],
+    [IPC_CHANNELS.videoGet, [VIDEO_ID], () => api.getVideo(VIDEO_ID)],
+    [IPC_CHANNELS.videoDelete, [VIDEO_ID], () => api.deleteVideo(VIDEO_ID)],
     [IPC_CHANNELS.dialogOpenProject, [], () => api.showOpenProjectDialog()],
     [IPC_CHANNELS.dialogSaveProject, [], () => api.showSaveProjectDialog()],
     [IPC_CHANNELS.dialogImportVideos, [], () => api.showImportVideosDialog()],
@@ -179,6 +206,11 @@ describe("request methods invoke their contract channels", () => {
       IPC_CHANNELS.dialogSelectExportFolder,
       [],
       () => api.showExportFolderDialog(),
+    ],
+    [
+      IPC_CHANNELS.dialogSelectImportFolder,
+      [],
+      () => api.showImportFolderDialog(),
     ],
   ];
 
@@ -234,6 +266,56 @@ describe("event subscriptions", () => {
       );
     },
   );
+});
+
+describe("resolveDroppedFiles (Phase 7 WP-3 drag-and-drop)", () => {
+  // Fixture stand-ins for renderer File objects; webUtils is mocked, so
+  // plain objects are sufficient and no DOM environment is required.
+  const fileA = { name: "a.mp4" } as unknown as File;
+  const fileB = { name: "b.mkv" } as unknown as File;
+
+  it("resolves each dropped file through webUtils.getPathForFile, preserving order", () => {
+    mocks.getPathForFile.mockClear();
+    mocks.getPathForFile
+      .mockReturnValueOnce("/videos/a.mp4")
+      .mockReturnValueOnce("/videos/b.mkv");
+
+    const paths = api.resolveDroppedFiles([fileA, fileB]);
+
+    expect(paths).toEqual(["/videos/a.mp4", "/videos/b.mkv"]);
+    expect(mocks.getPathForFile).toHaveBeenCalledTimes(2);
+    expect(mocks.getPathForFile).toHaveBeenNthCalledWith(1, fileA);
+    expect(mocks.getPathForFile).toHaveBeenNthCalledWith(2, fileB);
+  });
+
+  it("maps a File not backed by a disk file (empty path) to null", () => {
+    mocks.getPathForFile.mockClear();
+    mocks.getPathForFile
+      .mockReturnValueOnce("")
+      .mockReturnValueOnce("/videos/b.mkv");
+
+    const paths = api.resolveDroppedFiles([fileA, fileB]);
+
+    expect(paths).toEqual([null, "/videos/b.mkv"]);
+  });
+
+  it("maps a webUtils exception (non-File input) to null instead of throwing", () => {
+    mocks.getPathForFile.mockClear();
+    mocks.getPathForFile.mockImplementationOnce(() => {
+      throw new TypeError("not a File");
+    });
+    mocks.getPathForFile.mockReturnValueOnce("/videos/b.mkv");
+
+    const paths = api.resolveDroppedFiles([fileA, fileB]);
+
+    expect(paths).toEqual([null, "/videos/b.mkv"]);
+  });
+
+  it("returns an empty array for an empty drop", () => {
+    mocks.getPathForFile.mockClear();
+    expect(api.resolveDroppedFiles([])).toEqual([]);
+    expect(mocks.getPathForFile).not.toHaveBeenCalled();
+  });
 });
 
 describe("queue event subscriptions (ADR-0008)", () => {

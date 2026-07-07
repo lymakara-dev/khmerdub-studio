@@ -101,6 +101,30 @@ export type JobStatusFilter =
   | "cancelled";
 
 /**
+ * Payload for `video:import` (part 20, POST /videos/import; ADR-0009:
+ * batch import with per-path outcomes). Field names match the backend
+ * wire format because the payload is forwarded to the REST endpoint
+ * as-is after main-process validation. Paths must be absolute; they come
+ * from the Import Videos dialog, the folder walk, or drag-and-drop
+ * resolution (`resolveDroppedFiles`) — never from `File.name`.
+ */
+export interface VideoImportPayload {
+  readonly project_id: string;
+  readonly paths: readonly string[];
+}
+
+/**
+ * Payload for `video:import-folder` (Phase 7 WP-3): the main process
+ * recursively collects part 09's supported video extensions under
+ * `directory` and submits them as one `POST /videos/import` batch — the
+ * same import path as `video:import`.
+ */
+export interface VideoFolderImportPayload {
+  readonly project_id: string;
+  readonly directory: string;
+}
+
+/**
  * Result of a native dialog returning at most one path (part 12, File
  * Dialogs). The renderer receives either a cancellation marker or a
  * sanitized absolute path — never file contents.
@@ -203,6 +227,27 @@ export const IPC_CHANNELS = {
   backendGetJobStages: "backend:get-job-stages",
   /** Proxies `GET /api/v1/queue/status`; returns the raw envelope. */
   backendGetQueueStatus: "backend:get-queue-status",
+  // Video import commands (part 20, /videos; ADR-0009; Phase 7 WP-3).
+  // Accepted extension: parts 12/20 define the /videos endpoints but list
+  // no video:* channels (part 12's preload example names importVideos()),
+  // so the namespace follows the same accepted-extension convention as
+  // queue:retry. Each command is a typed, sender-validated proxy; the
+  // raw part 20 envelope is forwarded and Zod stays in the renderer
+  // service layer (WP-4), exactly like the project/queue proxies.
+  /** Proxies `POST /api/v1/videos/import` with a validated batch. */
+  videoImport: "video:import",
+  /**
+   * Walks a directory for part 09's supported video extensions in the
+   * main process, then submits one `POST /api/v1/videos/import` batch —
+   * the same submission path as `video:import`.
+   */
+  videoImportFolder: "video:import-folder",
+  /** Proxies `GET /api/v1/videos?project_id=`; returns the raw envelope. */
+  videoList: "video:list",
+  /** Proxies `GET /api/v1/videos/{id}`; returns the raw envelope. */
+  videoGet: "video:get",
+  /** Proxies `DELETE /api/v1/videos/{id}`; returns the raw envelope. */
+  videoDelete: "video:delete",
   // Native file dialog channels (part 12, File Dialogs). Dialogs run in
   // the main process only; each channel takes no payload and returns a
   // DialogFileResult / DialogFilesResult inside the IpcResult envelope.
@@ -214,6 +259,13 @@ export const IPC_CHANNELS = {
   dialogImportVideos: "dialog:import-videos",
   /** Export Folder dialog; returns one sanitized directory path. */
   dialogSelectExportFolder: "dialog:select-export-folder",
+  /**
+   * Folder picker for folder import (Phase 7 WP-3): returns one
+   * sanitized directory path to feed `video:import-folder`. Accepted
+   * extension — part 12 lists four dialogs and no folder picker for
+   * import; named after `dialog:select-export-folder`.
+   */
+  dialogSelectImportFolder: "dialog:select-import-folder",
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
@@ -278,11 +330,18 @@ export type BackendGetJobChannel = typeof IPC_CHANNELS.backendGetJob;
 export type BackendGetJobLogsChannel = typeof IPC_CHANNELS.backendGetJobLogs;
 export type BackendGetJobStagesChannel = typeof IPC_CHANNELS.backendGetJobStages;
 export type BackendGetQueueStatusChannel = typeof IPC_CHANNELS.backendGetQueueStatus;
+export type VideoImportChannel = typeof IPC_CHANNELS.videoImport;
+export type VideoImportFolderChannel = typeof IPC_CHANNELS.videoImportFolder;
+export type VideoListChannel = typeof IPC_CHANNELS.videoList;
+export type VideoGetChannel = typeof IPC_CHANNELS.videoGet;
+export type VideoDeleteChannel = typeof IPC_CHANNELS.videoDelete;
 export type DialogOpenProjectChannel = typeof IPC_CHANNELS.dialogOpenProject;
 export type DialogSaveProjectChannel = typeof IPC_CHANNELS.dialogSaveProject;
 export type DialogImportVideosChannel = typeof IPC_CHANNELS.dialogImportVideos;
 export type DialogSelectExportFolderChannel =
   typeof IPC_CHANNELS.dialogSelectExportFolder;
+export type DialogSelectImportFolderChannel =
+  typeof IPC_CHANNELS.dialogSelectImportFolder;
 export type BackendConnectedEvent = typeof IPC_EVENTS.backendConnected;
 export type BackendDisconnectedEvent = typeof IPC_EVENTS.backendDisconnected;
 export type QueueUpdatedEvent = typeof IPC_EVENTS.queueUpdated;
@@ -367,6 +426,38 @@ export interface KhmerDubApi {
   getJobStages(jobId: string): Promise<IpcResult<BackendHttpResponse>>;
   /** Proxy `GET /api/v1/queue/status`. */
   getQueueStatus(): Promise<IpcResult<BackendHttpResponse>>;
+  // Video import commands (part 20, /videos; ADR-0009; Phase 7 WP-3).
+  // Raw part 20 envelopes; Zod validation stays in the renderer service
+  // layer (WP-4).
+  /** `video:import`: submit one validated batch to POST /videos/import. */
+  importVideos(payload: VideoImportPayload): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * `video:import-folder`: recursively collect part 09's supported video
+   * extensions under a directory (main process) and submit them as one
+   * POST /videos/import batch — the same import path as `importVideos`.
+   * Fails with `NO_VIDEOS_FOUND` when the folder contains no supported
+   * video files and `FOLDER_UNREADABLE` when it cannot be read.
+   */
+  importVideoFolder(
+    payload: VideoFolderImportPayload,
+  ): Promise<IpcResult<BackendHttpResponse>>;
+  /** `video:list`: proxy `GET /api/v1/videos?project_id=`. */
+  listVideos(projectId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /** `video:get`: proxy `GET /api/v1/videos/{id}`. */
+  getVideo(videoId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /** `video:delete`: proxy `DELETE /api/v1/videos/{id}`. */
+  deleteVideo(videoId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * Resolve dropped renderer `File` objects to real filesystem paths via
+   * Electron's `webUtils.getPathForFile` (Phase 7 WP-3 drag-and-drop —
+   * the only supported mechanism; `File.path` no longer exists and
+   * `File.name` is not a path). Runs synchronously in the preload; no
+   * IPC round-trip. Entries resolve to `null` when the `File` is not
+   * backed by a file on disk. The returned strings are untrusted until
+   * they pass main-process validation on `video:import` — the same
+   * batch-submission path as the native dialog and folder import.
+   */
+  resolveDroppedFiles(files: readonly File[]): readonly (string | null)[];
   /**
    * Show the Open Project native dialog (part 12, File Dialogs).
    * Named `show…Dialog` because it only picks a path. Per ADR-0007
@@ -381,6 +472,8 @@ export interface KhmerDubApi {
   showImportVideosDialog(): Promise<IpcResult<DialogFilesResult>>;
   /** Show the Export Folder native dialog; picks a directory. */
   showExportFolderDialog(): Promise<IpcResult<DialogFileResult>>;
+  /** Show the folder picker for folder import; picks a directory. */
+  showImportFolderDialog(): Promise<IpcResult<DialogFileResult>>;
   /** Fired when the backend passes its health check. */
   onBackendConnected(listener: (status: BackendStatus) => void): Unsubscribe;
   /** Fired when the backend stops or fails. */

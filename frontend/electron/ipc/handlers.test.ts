@@ -48,6 +48,8 @@ const mocks = vi.hoisted(() => ({
   showSaveProjectDialog: vi.fn(),
   showImportVideosDialog: vi.fn(),
   showExportFolderDialog: vi.fn(),
+  showImportFolderDialog: vi.fn(),
+  collectVideoFiles: vi.fn(),
 }));
 
 vi.mock("electron", () => ({
@@ -75,6 +77,11 @@ vi.mock("../dialogs", () => ({
   showSaveProjectDialog: mocks.showSaveProjectDialog,
   showImportVideosDialog: mocks.showImportVideosDialog,
   showExportFolderDialog: mocks.showExportFolderDialog,
+  showImportFolderDialog: mocks.showImportFolderDialog,
+}));
+
+vi.mock("../video-import", () => ({
+  collectVideoFiles: mocks.collectVideoFiles,
 }));
 
 vi.mock("../logger", () => ({
@@ -232,10 +239,16 @@ const IMPLEMENTED_CHANNELS = [
   IPC_CHANNELS.backendGetJobLogs,
   IPC_CHANNELS.backendGetJobStages,
   IPC_CHANNELS.backendGetQueueStatus,
+  IPC_CHANNELS.videoImport,
+  IPC_CHANNELS.videoImportFolder,
+  IPC_CHANNELS.videoList,
+  IPC_CHANNELS.videoGet,
+  IPC_CHANNELS.videoDelete,
   IPC_CHANNELS.dialogOpenProject,
   IPC_CHANNELS.dialogSaveProject,
   IPC_CHANNELS.dialogImportVideos,
   IPC_CHANNELS.dialogSelectExportFolder,
+  IPC_CHANNELS.dialogSelectImportFolder,
 ] as const;
 
 const DIALOG_CHANNEL_MOCKS = [
@@ -243,6 +256,7 @@ const DIALOG_CHANNEL_MOCKS = [
   [IPC_CHANNELS.dialogSaveProject, mocks.showSaveProjectDialog],
   [IPC_CHANNELS.dialogImportVideos, mocks.showImportVideosDialog],
   [IPC_CHANNELS.dialogSelectExportFolder, mocks.showExportFolderDialog],
+  [IPC_CHANNELS.dialogSelectImportFolder, mocks.showImportFolderDialog],
 ] as const;
 
 beforeEach(() => {
@@ -261,6 +275,10 @@ beforeEach(() => {
   for (const [, dialogMock] of DIALOG_CHANNEL_MOCKS) {
     dialogMock.mockResolvedValue({ ok: true, data: { cancelled: true } });
   }
+  mocks.collectVideoFiles.mockResolvedValue({
+    ok: true,
+    value: { files: ["/videos/episode-1.mp4"], unreadableDirectoryCount: 0 },
+  });
 });
 
 afterEach(() => {
@@ -1109,6 +1127,257 @@ describe("job / queue-status data proxy channels", () => {
     mocks.clientGet.mockResolvedValue(notFound);
 
     const result = await invoke(IPC_CHANNELS.backendGetJob, trustedEvent(), JOB_ID);
+    expect(result).toEqual(notFound);
+  });
+});
+
+describe("video import channels (Phase 7 WP-3)", () => {
+  const VIDEO_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+
+  const importEnvelope = {
+    success: true,
+    data: { imported: [], skipped: [] },
+    meta: {},
+  };
+  const proxiedImport = {
+    ok: true,
+    data: { status: 200, requestId: "req-7", payload: importEnvelope },
+  };
+
+  const importPayload = {
+    project_id: PROJECT_ID,
+    paths: ["/videos/episode-1.mp4", "/videos/episode-2.mkv"],
+  };
+
+  it("video:import posts the validated batch to /videos/import with the API timeout", async () => {
+    register();
+    mocks.clientPost.mockResolvedValue(proxiedImport);
+
+    const result = await invoke(IPC_CHANNELS.videoImport, trustedEvent(), importPayload);
+
+    expect(mocks.clientPost).toHaveBeenCalledExactlyOnceWith(
+      "/videos/import",
+      importPayload,
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxiedImport);
+  });
+
+  const MALFORMED_IMPORT_PAYLOADS = [
+    ["non-object payload", "not-an-object"],
+    ["malformed project_id", { project_id: "nope", paths: ["/videos/a.mp4"] }],
+    ["empty paths", { project_id: PROJECT_ID, paths: [] }],
+    ["relative path entry", { project_id: PROJECT_ID, paths: ["videos/a.mp4"] }],
+    [
+      "null-byte path entry",
+      { project_id: PROJECT_ID, paths: ["/videos/a.mp4\0"] },
+    ],
+    [
+      "unknown field",
+      { project_id: PROJECT_ID, paths: ["/videos/a.mp4"], extra: 1 },
+    ],
+  ] as const;
+
+  it.each(MALFORMED_IMPORT_PAYLOADS)(
+    "video:import rejects %s with IPC_INVALID_PAYLOAD",
+    async (_label, payload) => {
+      register();
+      const result = await invoke(IPC_CHANNELS.videoImport, trustedEvent(), payload);
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "IPC_INVALID_PAYLOAD" },
+      });
+      expect(mocks.clientPost).not.toHaveBeenCalled();
+    },
+  );
+
+  it("video:import forwards backend error envelopes untouched", async () => {
+    register();
+    const notFound = {
+      ok: true,
+      data: {
+        status: 404,
+        payload: {
+          success: false,
+          error: {
+            code: "PROJECT_NOT_FOUND",
+            message: "The requested project does not exist.",
+            recoverable: true,
+          },
+        },
+      },
+    };
+    mocks.clientPost.mockResolvedValue(notFound);
+
+    const result = await invoke(IPC_CHANNELS.videoImport, trustedEvent(), importPayload);
+    expect(result).toEqual(notFound);
+  });
+
+  it("video:import-folder walks the directory and submits one batch to /videos/import", async () => {
+    register();
+    mocks.clientPost.mockResolvedValue(proxiedImport);
+    mocks.collectVideoFiles.mockResolvedValue({
+      ok: true,
+      value: {
+        files: ["/videos/season-1/a.mp4", "/videos/season-1/b.mkv"],
+        unreadableDirectoryCount: 0,
+      },
+    });
+
+    const result = await invoke(IPC_CHANNELS.videoImportFolder, trustedEvent(), {
+      project_id: PROJECT_ID,
+      directory: "/videos/season-1",
+    });
+
+    expect(mocks.collectVideoFiles).toHaveBeenCalledExactlyOnceWith(
+      "/videos/season-1",
+    );
+    expect(mocks.clientPost).toHaveBeenCalledExactlyOnceWith(
+      "/videos/import",
+      {
+        project_id: PROJECT_ID,
+        paths: ["/videos/season-1/a.mp4", "/videos/season-1/b.mkv"],
+      },
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxiedImport);
+  });
+
+  it("video:import-folder forwards a failed walk without calling the backend", async () => {
+    register();
+    const walkError = {
+      ok: false,
+      error: {
+        code: "FOLDER_UNREADABLE",
+        message: "The selected folder could not be read.",
+        details: { reason: "ENOENT" },
+        recoverable: true,
+      },
+    };
+    mocks.collectVideoFiles.mockResolvedValue(walkError);
+
+    const result = await invoke(IPC_CHANNELS.videoImportFolder, trustedEvent(), {
+      project_id: PROJECT_ID,
+      directory: "/videos/missing",
+    });
+
+    expect(result).toEqual(walkError);
+    expect(mocks.clientPost).not.toHaveBeenCalled();
+  });
+
+  it("video:import-folder maps an empty walk to NO_VIDEOS_FOUND without a backend call", async () => {
+    register();
+    mocks.collectVideoFiles.mockResolvedValue({
+      ok: true,
+      value: { files: [], unreadableDirectoryCount: 0 },
+    });
+
+    const result = await invoke(IPC_CHANNELS.videoImportFolder, trustedEvent(), {
+      project_id: PROJECT_ID,
+      directory: "/videos/empty",
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "NO_VIDEOS_FOUND",
+        message: "The selected folder contains no supported video files.",
+        recoverable: true,
+      },
+    });
+    expect(mocks.clientPost).not.toHaveBeenCalled();
+  });
+
+  it("video:import-folder rejects a malformed payload before walking", async () => {
+    register();
+    const result = await invoke(IPC_CHANNELS.videoImportFolder, trustedEvent(), {
+      project_id: PROJECT_ID,
+      directory: "relative/folder",
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "IPC_INVALID_PAYLOAD" },
+    });
+    expect(mocks.collectVideoFiles).not.toHaveBeenCalled();
+    expect(mocks.clientPost).not.toHaveBeenCalled();
+  });
+
+  it("video:list proxies GET /videos?project_id= with the API timeout", async () => {
+    register();
+    const proxied = {
+      ok: true,
+      data: { status: 200, payload: { success: true, data: [] } },
+    };
+    mocks.clientGet.mockResolvedValue(proxied);
+
+    const result = await invoke(IPC_CHANNELS.videoList, trustedEvent(), PROJECT_ID);
+
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      `/videos?project_id=${PROJECT_ID}`,
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxied);
+  });
+
+  it("video:get proxies GET /videos/{id} with the API timeout", async () => {
+    register();
+    await invoke(IPC_CHANNELS.videoGet, trustedEvent(), VIDEO_ID);
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      `/videos/${VIDEO_ID}`,
+      API_TIMEOUT_MS,
+    );
+  });
+
+  it("video:delete proxies DELETE /videos/{id} with the API timeout", async () => {
+    register();
+    await invoke(IPC_CHANNELS.videoDelete, trustedEvent(), VIDEO_ID);
+    expect(mocks.clientDelete).toHaveBeenCalledExactlyOnceWith(
+      `/videos/${VIDEO_ID}`,
+      API_TIMEOUT_MS,
+    );
+  });
+
+  const MALFORMED_VIDEO_ID_CASES = [
+    [IPC_CHANNELS.videoList, ["not-a-uuid"]],
+    [IPC_CHANNELS.videoList, []],
+    [IPC_CHANNELS.videoGet, ["not-a-uuid"]],
+    [IPC_CHANNELS.videoGet, []],
+    [IPC_CHANNELS.videoDelete, [42]],
+  ] as const;
+
+  it.each(MALFORMED_VIDEO_ID_CASES)(
+    "%s rejects a malformed id with IPC_INVALID_PAYLOAD",
+    async (channel, args) => {
+      register();
+      const result = await invoke(channel, trustedEvent(), ...args);
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "IPC_INVALID_PAYLOAD" },
+      });
+      expect(mocks.clientGet).not.toHaveBeenCalled();
+      expect(mocks.clientDelete).not.toHaveBeenCalled();
+    },
+  );
+
+  it("video:get forwards a VIDEO_NOT_FOUND envelope untouched", async () => {
+    register();
+    const notFound = {
+      ok: true,
+      data: {
+        status: 404,
+        payload: {
+          success: false,
+          error: {
+            code: "VIDEO_NOT_FOUND",
+            message: "The requested video does not exist.",
+            recoverable: true,
+          },
+        },
+      },
+    };
+    mocks.clientGet.mockResolvedValue(notFound);
+
+    const result = await invoke(IPC_CHANNELS.videoGet, trustedEvent(), VIDEO_ID);
     expect(result).toEqual(notFound);
   });
 });

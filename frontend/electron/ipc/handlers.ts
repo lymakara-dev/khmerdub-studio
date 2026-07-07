@@ -15,11 +15,13 @@ import type { BackendManager } from "../backend-manager";
 import type { ShellConfig } from "../config";
 import {
   showExportFolderDialog,
+  showImportFolderDialog,
   showImportVideosDialog,
   showOpenProjectDialog,
   showSaveProjectDialog,
 } from "../dialogs";
 import { createLogger } from "../logger";
+import { collectVideoFiles } from "../video-import";
 import { isAllowedNavigation } from "../window-manager";
 import {
   IPC_CHANNELS,
@@ -37,6 +39,12 @@ import {
   extractProjectFromEnvelope,
 } from "./project-payloads";
 import { checkJobIdArgs, checkListJobsArgs } from "./queue-payloads";
+import {
+  checkListVideosArgs,
+  checkVideoFolderImportArgs,
+  checkVideoIdArgs,
+  checkVideoImportArgs,
+} from "./video-payloads";
 
 const logger = createLogger("ipc");
 
@@ -378,6 +386,97 @@ export function registerIpcHandlers(
     },
   );
 
+  // Phase 7 WP-3 video import commands (part 20, /videos; ADR-0009):
+  // typed, sender-validated proxies following the project/queue
+  // conventions. Every batch — native dialog selection, folder walk, or
+  // drag-and-drop resolution — funnels through postVideoImportBatch, so
+  // there is exactly one submission path to POST /videos/import.
+  ipcMain.handle(
+    IPC_CHANNELS.videoImport,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkVideoImportArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(
+          malformedPayloadResult(IPC_CHANNELS.videoImport, check.reason),
+        );
+      }
+      return postVideoImportBatch(
+        client,
+        check.value.project_id,
+        check.value.paths,
+        apiTimeoutMs,
+      );
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.videoImportFolder,
+    async (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return untrustedSenderResult();
+      }
+      const check = checkVideoFolderImportArgs(args);
+      if (!check.ok) {
+        return malformedPayloadResult(IPC_CHANNELS.videoImportFolder, check.reason);
+      }
+      const walk = await collectVideoFiles(check.value.directory);
+      if (!walk.ok) {
+        // Structured walk error (FOLDER_UNREADABLE); no path is logged.
+        logger.warn(`video:import-folder walk failed: ${walk.error.code}`);
+        return walk;
+      }
+      if (walk.value.files.length === 0) {
+        // The backend batch requires at least one path; surface an
+        // explicit outcome instead of a backend validation error.
+        logger.info("video:import-folder found no supported video files");
+        return {
+          ok: false,
+          error: {
+            code: "NO_VIDEOS_FOUND",
+            message: "The selected folder contains no supported video files.",
+            recoverable: true,
+          },
+        };
+      }
+      logger.info(
+        `video:import-folder submitting ${String(walk.value.files.length)} file(s)`,
+      );
+      return postVideoImportBatch(
+        client,
+        check.value.project_id,
+        walk.value.files,
+        apiTimeoutMs,
+      );
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.videoList,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkListVideosArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(
+          malformedPayloadResult(IPC_CHANNELS.videoList, check.reason),
+        );
+      }
+      return client.get(`/videos?project_id=${check.value}`, apiTimeoutMs);
+    },
+  );
+
+  registerVideoIdHandler(config, IPC_CHANNELS.videoGet, (videoId) =>
+    client.get(`/videos/${videoId}`, apiTimeoutMs),
+  );
+
+  registerVideoIdHandler(config, IPC_CHANNELS.videoDelete, (videoId) =>
+    client.delete(`/videos/${videoId}`, apiTimeoutMs),
+  );
+
   // WP-1 native file dialogs (part 12, File Dialogs). Each handler
   // validates the sender, rejects unexpected payloads (the channels are
   // zero-argument), and parents the dialog to the focused window when
@@ -389,6 +488,11 @@ export function registerIpcHandlers(
     config,
     IPC_CHANNELS.dialogSelectExportFolder,
     showExportFolderDialog,
+  );
+  registerDialogHandler(
+    config,
+    IPC_CHANNELS.dialogSelectImportFolder,
+    showImportFolderDialog,
   );
 
   logger.info("IPC handlers registered");
@@ -474,6 +578,53 @@ function registerJobIdGetHandler(
 }
 
 /**
+ * Submit one validated video import batch (ADR-0009): the single
+ * `POST /videos/import` submission path shared by `video:import` (native
+ * dialog and drag-and-drop batches) and `video:import-folder` (folder
+ * walk batches). Logs the batch size only — never the paths (part 15).
+ */
+function postVideoImportBatch(
+  client: BackendHttpClient,
+  projectId: string,
+  paths: readonly string[],
+  apiTimeoutMs: number,
+): Promise<IpcResult<BackendHttpResponse>> {
+  logger.info(
+    `video import batch: ${String(paths.length)} path(s) for project ${projectId}`,
+  );
+  return client.post(
+    "/videos/import",
+    { project_id: projectId, paths },
+    apiTimeoutMs,
+  );
+}
+
+/**
+ * Register one channel whose single argument is a video id (part 20,
+ * `/videos/{id}` family): the shared sender and payload guards, then the
+ * caller-supplied request.
+ */
+function registerVideoIdHandler(
+  config: ShellConfig,
+  channel: string,
+  handle: (videoId: string) => Promise<IpcResult<BackendHttpResponse>>,
+): void {
+  ipcMain.handle(
+    channel,
+    (event: IpcMainInvokeEvent, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkVideoIdArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(malformedPayloadResult(channel, check.reason));
+      }
+      return handle(check.value);
+    },
+  );
+}
+
+/**
  * Register one create-project channel. `backend:create-project` (data
  * proxy) and `project:create` (part 20 shell command) share the exact
  * POST /projects semantics under ADR-0007: creating never opens, so
@@ -543,8 +694,14 @@ export function unregisterIpcHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.backendGetJobLogs);
   ipcMain.removeHandler(IPC_CHANNELS.backendGetJobStages);
   ipcMain.removeHandler(IPC_CHANNELS.backendGetQueueStatus);
+  ipcMain.removeHandler(IPC_CHANNELS.videoImport);
+  ipcMain.removeHandler(IPC_CHANNELS.videoImportFolder);
+  ipcMain.removeHandler(IPC_CHANNELS.videoList);
+  ipcMain.removeHandler(IPC_CHANNELS.videoGet);
+  ipcMain.removeHandler(IPC_CHANNELS.videoDelete);
   ipcMain.removeHandler(IPC_CHANNELS.dialogOpenProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogSaveProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogImportVideos);
   ipcMain.removeHandler(IPC_CHANNELS.dialogSelectExportFolder);
+  ipcMain.removeHandler(IPC_CHANNELS.dialogSelectImportFolder);
 }

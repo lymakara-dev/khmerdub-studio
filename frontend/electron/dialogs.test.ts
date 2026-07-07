@@ -21,6 +21,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   sanitizeDialogPath,
   showExportFolderDialog,
+  showImportFolderDialog,
   showImportVideosDialog,
   showOpenProjectDialog,
   showSaveProjectDialog,
@@ -276,6 +277,43 @@ describe("showImportVideosDialog", () => {
   it("returns a cancellation marker when the user cancels", async () => {
     const result = await showImportVideosDialog(null);
     expect(result).toEqual({ ok: true, data: { cancelled: true } });
+  });
+});
+
+describe("showImportFolderDialog", () => {
+  it("picks a directory and returns the sanitized path", async () => {
+    mocks.showOpenDialog.mockResolvedValue({
+      canceled: false,
+      filePaths: ["/videos/extras/../season-1"],
+    });
+
+    const result = await showImportFolderDialog(null);
+
+    expect(result).toEqual({
+      ok: true,
+      data: { cancelled: false, path: "/videos/season-1" },
+    });
+    const call = mocks.showOpenDialog.mock.calls[0] as [OpenDialogOptions];
+    expect(call[0]).toMatchObject({
+      title: "Select Folder to Import",
+      properties: ["openDirectory"],
+    });
+  });
+
+  it("returns a cancellation marker when the user cancels", async () => {
+    const result = await showImportFolderDialog(null);
+    expect(result).toEqual({ ok: true, data: { cancelled: true } });
+  });
+
+  it("rejects a non-absolute dialog result with DIALOG_PATH_REJECTED", async () => {
+    mocks.showOpenDialog.mockResolvedValue({
+      canceled: false,
+      filePaths: ["relative/folder"],
+    });
+
+    const result = await showImportFolderDialog(null);
+
+    expect(result).toEqual({ ok: false, error: pathRejection("not-absolute") });
   });
 });
 

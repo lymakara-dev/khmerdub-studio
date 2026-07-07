@@ -267,3 +267,22 @@ export function showExportFolderDialog(
     ),
   ).then(toSingle);
 }
+
+/**
+ * Import folder picker (Phase 7 WP-3): pick an existing directory whose
+ * videos `video:import-folder` will collect and import. No
+ * `createDirectory` — importing only makes sense from a folder that
+ * already has content.
+ */
+export function showImportFolderDialog(
+  parent: BrowserWindow | null,
+): Promise<IpcResult<DialogFileResult>> {
+  return runDialog(IPC_CHANNELS.dialogSelectImportFolder, async () =>
+    fromOpenResult(
+      await showOpen(parent, {
+        title: "Select Folder to Import",
+        properties: ["openDirectory"],
+      }),
+    ),
+  ).then(toSingle);
+}

@@ -11,7 +11,12 @@
  * a compile-time error.
  */
 
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import {
+  contextBridge,
+  ipcRenderer,
+  webUtils,
+  type IpcRendererEvent,
+} from "electron";
 
 import type {
   BackendConnectedEvent,
@@ -37,6 +42,7 @@ import type {
   DialogOpenProjectChannel,
   DialogSaveProjectChannel,
   DialogSelectExportFolderChannel,
+  DialogSelectImportFolderChannel,
   IpcResult,
   JobCompletedEvent,
   JobCreatedEvent,
@@ -61,6 +67,13 @@ import type {
   StageCompletedEvent,
   StageStartedEvent,
   Unsubscribe,
+  VideoDeleteChannel,
+  VideoFolderImportPayload,
+  VideoGetChannel,
+  VideoImportChannel,
+  VideoImportFolderChannel,
+  VideoImportPayload,
+  VideoListChannel,
 } from "./ipc/contract";
 
 const BACKEND_GET_STATUS: BackendGetStatusChannel = "backend:get-status";
@@ -86,11 +99,18 @@ const BACKEND_GET_JOB_LOGS: BackendGetJobLogsChannel = "backend:get-job-logs";
 const BACKEND_GET_JOB_STAGES: BackendGetJobStagesChannel = "backend:get-job-stages";
 const BACKEND_GET_QUEUE_STATUS: BackendGetQueueStatusChannel =
   "backend:get-queue-status";
+const VIDEO_IMPORT: VideoImportChannel = "video:import";
+const VIDEO_IMPORT_FOLDER: VideoImportFolderChannel = "video:import-folder";
+const VIDEO_LIST: VideoListChannel = "video:list";
+const VIDEO_GET: VideoGetChannel = "video:get";
+const VIDEO_DELETE: VideoDeleteChannel = "video:delete";
 const DIALOG_OPEN_PROJECT: DialogOpenProjectChannel = "dialog:open-project";
 const DIALOG_SAVE_PROJECT: DialogSaveProjectChannel = "dialog:save-project";
 const DIALOG_IMPORT_VIDEOS: DialogImportVideosChannel = "dialog:import-videos";
 const DIALOG_SELECT_EXPORT_FOLDER: DialogSelectExportFolderChannel =
   "dialog:select-export-folder";
+const DIALOG_SELECT_IMPORT_FOLDER: DialogSelectImportFolderChannel =
+  "dialog:select-import-folder";
 const BACKEND_CONNECTED: BackendConnectedEvent = "backend.connected";
 const BACKEND_DISCONNECTED: BackendDisconnectedEvent = "backend.disconnected";
 const QUEUE_UPDATED: QueueUpdatedEvent = "queue.updated";
@@ -270,6 +290,54 @@ const api: KhmerDubApi = {
       IpcResult<BackendHttpResponse>
     >;
   },
+  // Video import commands (part 20, /videos; ADR-0009; Phase 7 WP-3).
+  importVideos(payload: VideoImportPayload): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(VIDEO_IMPORT, payload) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  importVideoFolder(
+    payload: VideoFolderImportPayload,
+  ): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(VIDEO_IMPORT_FOLDER, payload) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  listVideos(projectId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(VIDEO_LIST, projectId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  getVideo(videoId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(VIDEO_GET, videoId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  deleteVideo(videoId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(VIDEO_DELETE, videoId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  /**
+   * Drag-and-drop path resolution (Phase 7 WP-3): the renderer's
+   * dropped `File` objects carry no usable path, so each is resolved
+   * through Electron's `webUtils.getPathForFile` here in the preload —
+   * the supported mechanism (`File.path` was removed). A `File` not
+   * backed by a disk file resolves to `null` (getPathForFile returns ""
+   * for in-memory Files and throws for non-File values). The resulting
+   * strings stay untrusted until `video:import` revalidates them in the
+   * main process.
+   */
+  resolveDroppedFiles(files: readonly File[]): readonly (string | null)[] {
+    return files.map((file) => {
+      try {
+        const resolved = webUtils.getPathForFile(file);
+        return resolved.length === 0 ? null : resolved;
+      } catch {
+        return null;
+      }
+    });
+  },
   // Native file dialogs (part 12, File Dialogs). Zero-argument by
   // design; the main process returns sanitized paths or a cancel marker.
   showOpenProjectDialog(): Promise<IpcResult<DialogFileResult>> {
@@ -284,6 +352,11 @@ const api: KhmerDubApi = {
   showExportFolderDialog(): Promise<IpcResult<DialogFileResult>> {
     return ipcRenderer.invoke(
       DIALOG_SELECT_EXPORT_FOLDER,
+    ) as Promise<IpcResult<DialogFileResult>>;
+  },
+  showImportFolderDialog(): Promise<IpcResult<DialogFileResult>> {
+    return ipcRenderer.invoke(
+      DIALOG_SELECT_IMPORT_FOLDER,
     ) as Promise<IpcResult<DialogFileResult>>;
   },
   onBackendConnected(listener): Unsubscribe {
