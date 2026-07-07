@@ -79,22 +79,22 @@ contract in part 20, and ADR-0009's rulings.
 
 ## WP-1 — Media Import Backend (FFprobe, checksum, validation)
 
-* [ ] `infrastructure/ffmpeg/` FFprobe wrapper: invoke as a subprocess
+* [x] `infrastructure/ffmpeg/` FFprobe wrapper: invoke as a subprocess
   (never shell out with unsanitized paths — part 15, Command Injection),
   parse container/duration/fps/width/height/bitrate/codec/audio
   channels/sample rate/rotation (parts 09/22); a corrupt file or
   non-zero/timeout exit is a validation failure, not a crash
-* [ ] `infrastructure/filesystem/` path validation (part 15: reject
+* [x] `infrastructure/filesystem/` path validation (part 15: reject
   path traversal, symlinks escaping the resolved path, non-regular
   files) and the ADR-0009 streamed SHA-256 checksum helper
-* [ ] `ImportVideo` application command (part 05): for each path in a
+* [x] `ImportVideo` application command (part 05): for each path in a
   batch — validate path, probe, checksum, duplicate-check against the
   project's existing videos and the rest of the batch, persist via the
   existing `VideoRepository` — returning the ADR-0009 per-path result
   (imported / skipped with `INVALID_MEDIA` or `DUPLICATE_VIDEO`)
-* [ ] Application query: list a project's videos, get one, delete one
+* [x] Application query: list a project's videos, get one, delete one
   (repository methods already exist from Phase 4 — wire, don't reinvent)
-* [ ] Tests: FFprobe wrapper against real sample media (valid and
+* [x] Tests: FFprobe wrapper against real sample media (valid and
   deliberately corrupt/truncated files), checksum duplicate detection
   (same file twice, two different files), path-validation rejections,
   and the full `ImportVideo` batch flow (mixed valid/invalid/duplicate
@@ -141,6 +141,10 @@ contract in part 20, and ADR-0009's rulings.
 
 # Low Priority
 
+* [ ] Fix the 10 pre-existing mypy --strict errors in
+  `tests/unit/test_value_objects.py`, `tests/unit/test_resource_manager.py`,
+  and `tests/integration/test_queue_api.py` (outside the canonical gate,
+  which checks `backend.app` only; found by WP-1's broader ad-hoc run)
 * [ ] Improve developer documentation (carried from Phase 1)
 * [ ] Optimize startup time (carried from Phase 1)
 * [ ] Harden dev-mode startup: `loadURL` rejection when the Vite dev server
@@ -661,6 +665,38 @@ Phase 7 notes:
   * Thumbnail/waveform generation is out of scope this phase (deferred
     to Phase 8, FFmpeg Core Pipeline); the video library shows a
     placeholder thumbnail, which part 21 already anticipates.
+* WP-1 reviewed and accepted (`b16c9a3`). Lead rulings:
+  * Symlink policy: part 15's "symlinks escaping the resolved path" is
+    underspecified when import paths are arbitrary absolute paths with
+    no project root (ADR-0009). Ruling: a symlink whose fully-resolved
+    target leaves its own containing directory is rejected — defends the
+    folder-import walk against planted symlinks; a symlink to a sibling
+    file is allowed. Revisit only if legitimate cross-directory symlink
+    imports become a real user need.
+  * `delete_video` placed in `commands/` (mutation) while list/get live
+    in `queries/` — the Phase 5/6 command/query split governs over the
+    WP-1 checklist's bundling of all three under "Application query".
+  * `ProbedMedia` parses the full part 09/22 field set (container,
+    bitrate, audio channels/sample rate, rotation) but only the Phase 4
+    schema subset is persisted — accepted, consistent with "no schema
+    change this phase".
+  * The `uq_videos_project_id_checksum` race (concurrent insert between
+    the app-level dedupe and flush) is not specially handled — accepted;
+    ADR-0009 calls the constraint a backstop, and the app is
+    single-process desktop.
+  * Gap assigned to WP-2: the WP-1 command/query layer does not check
+    project existence, so an unknown `project_id` currently surfaces as
+    a raw FK IntegrityError. WP-2 owns the `PROJECT_NOT_FOUND` mapping
+    and must add the application-layer existence check (raise
+    `ProjectNotFoundError` from import/list) plus integration tests.
+  * The 10 mypy errors the implementer reported are outside the
+    project's gate: the canonical invocation (`packages =
+    ["backend.app"]`) excludes `tests/`; the ad-hoc `mypy --strict app
+    tests` run picks up pre-existing test-file errors from Phase 6 and
+    earlier. Canonical gate verified clean (100 files). Cleaning up the
+    test-file errors is noted under Low Priority.
+* WP-1 quality gate (lead-verified): `ruff` clean, `mypy --strict`
+  clean (100 files), `pytest` 160 passed (rerun 3×, no flakiness).
 
 Do not store permanent documentation here.
 
