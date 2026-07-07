@@ -79,13 +79,13 @@ the folder structure in handbook parts 03/05 (`infrastructure/ffmpeg/`,
 `workers/`), the stage/vocabulary rulings in ADR-0008, and ADR-0010's
 rulings.
 
-## WP-1 — Media Processing Backend & Stage Wiring
+## WP-1 — Media Processing Backend & Stage Wiring ✅
 
-* [ ] `infrastructure/ffmpeg/`: audio extraction (subprocess, never
+* [x] `infrastructure/ffmpeg/`: audio extraction (subprocess, never
   shell out with unsanitized paths — part 15), waveform peak computation
   from the extracted WAV via stdlib `wave`/`array` (no new dependency —
   ADR-0010), thumbnail extraction (single frame, max width 320px JPEG)
-* [ ] Real `ValidateWorker`/`ExtractAudioWorker` (`workers/`,
+* [x] Real `ValidateWorker`/`ExtractAudioWorker` (`workers/`,
   `StageWorker` subclasses) registered in `default_stage_registry()` in
   place of the `NoOpStageWorker` for `Stage.VALIDATE`/`Stage.EXTRACT_AUDIO`
   only; ffmpeg subprocess work bridged via `asyncio.to_thread` (mirrors
@@ -94,14 +94,14 @@ rulings.
   `INVALID_MEDIA`/`TIMEOUT` error codes per ADR-0010 (only
   `SOURCE_FILE_MISSING` is new; the other two already exist and are
   already classified by `retry_policy.py`)
-* [ ] `ImportVideo` (Phase 7, `application/commands/video.py`) extended:
+* [x] `ImportVideo` (Phase 7, `application/commands/video.py`) extended:
   generate the thumbnail asset synchronously per imported video and call
   `create_job(video.id)` for it (ADR-0010: created, not started); a
   `create_job` failure is logged and does not fail the import batch
-* [ ] `delete_video` (Phase 7) extended to best-effort unlink a deleted
+* [x] `delete_video` (Phase 7) extended to best-effort unlink a deleted
   video's `<data_directory>/media/<video_id>/` directory after the DB
   transaction commits; failure is logged, not raised
-* [ ] Tests: audio extraction against real sample media (with and
+* [x] Tests: audio extraction against real sample media (with and
   without an audio track — reuse `make_sample_video`'s `with_audio`
   flag), waveform peak correctness, thumbnail generation (short/near-zero
   duration videos), `ValidateWorker` against a missing source file,
@@ -807,6 +807,79 @@ Phase 7 notes:
   files) clean, `pytest` 172 passed (unchanged since WP-2 — WP-3/WP-4
   touched only the frontend); frontend `npm test` 557/557, `tsc -b`
   clean, oxlint clean (pre-existing `button.tsx` warning only).
+
+Phase 8 notes:
+
+* Scope derivation: ROADMAP v2.0 names the phase; scope comes from
+  IMPLEMENTATION_SPEC.md's "Phase 5" (its older numbering — see Risks):
+  "FFprobe, Audio extraction, Waveform generation, Thumbnail generation,"
+  DoD "Audio extracted successfully." Technical approach from parts
+  09/22; stage vocabulary/wiring from ADR-0008/part 10. The `assets`
+  table and `VideoRepository.save_asset`/`list_assets` already exist from
+  Phase 4 — this phase is the first to actually write to them, and the
+  first to promote `create_job` out of dev/test-only status.
+* Lead rulings on the open design questions, recorded as ADR-0010
+  (FFmpeg Core Pipeline: Stage Wiring, Asset Storage, and Asset
+  Delivery):
+  * Waveform generation is not a new `STAGE_ORDER` entry — it runs as
+    the second half of the existing `extract_audio` stage. Thumbnail
+    generation is not a queue stage at all — it runs synchronously
+    inside `ImportVideo`.
+  * Video import automatically creates a job (`create_job`) but does
+    not start it — the user submits it via the Queue page's existing
+    Start control.
+  * Waveform format: JSON peaks (1000 buckets) computed from the
+    extracted WAV via stdlib `wave`/`array`, not a new dependency and
+    not a second FFmpeg decode.
+  * Thumbnail: one representative 320px-wide JPEG at 1s in (or the
+    midpoint under 2s); timeline preview-strip thumbnails deferred to
+    Phase 14.
+  * Generated assets live under `<data_directory>/media/<video_id>/`;
+    `delete_video` best-effort removes this directory.
+  * Assets reach the renderer via `GET /videos/{id}/assets` returning a
+    uniform base64 `content_base64` per asset (including the waveform's
+    JSON) — not inlined into `VideoData`/the video list.
+  * `VideoData` gains a nullable `job_id` instead of a new
+    `GET /jobs?video_id=` filter.
+* WP-1 reviewed and accepted (`abab00b`). Lead rulings:
+  * `get_settings()` called directly inside `application/commands/video.py`
+    and `workers/extract_audio_worker.py` (as instructed) rather than
+    threading a `Settings` object through — a real divergence from the
+    constructor-injection style used elsewhere (e.g. `ResourceManager`),
+    but consistent with how `main.py` already falls back to the same
+    global accessor. Accepted; revisit only if a real DI need emerges.
+  * The above required a new autouse `backend/tests/conftest.py` fixture
+    (`_isolated_process_settings`) monkeypatching both call sites' local
+    `get_settings` reference to a per-test `tmp_path`-scoped `Settings`
+    instance — without it every test would share and pollute the one
+    process-wide cached `Settings()` (writing real generated files into
+    the actual repo tree). The implementer caught and fixed exactly this
+    pollution from an early test run. Accepted as necessary plumbing.
+  * Three pre-existing Phase 6/7 tests (`test_scheduler.py`,
+    `test_queue_api.py`, `test_events_sse.py`) seeded a fake, non-existent
+    `source_path`; wiring in the real `ValidateWorker` broke them.
+    Fixed by writing a real placeholder file under each test's `tmp_path`
+    (`audio_codec` left `None` so `ExtractAudioWorker` also skips ffmpeg
+    work for these unrelated tests) — minimal, correct adaptation, not a
+    scope violation of WP-1.
+  * A job/video record not found inside `ValidateWorker`/
+    `ExtractAudioWorker` (an internal invariant violation ADR-0010 didn't
+    explicitly address) folds into `SOURCE_FILE_MISSING`/`INVALID_MEDIA`
+    respectively rather than raising — a worker must never raise out of
+    the scheduler loop. Accepted.
+  * Thumbnail-generation failure inside `ImportVideo` is handled the same
+    permissive way as job-creation failure (logged, does not fail the
+    batch) — extends ADR-0010's "log and continue" posture from job
+    creation to thumbnail generation; a corrupt-enough file to fail
+    thumbnail extraction after already passing FFprobe validation is an
+    edge case worth not blocking import over. Accepted.
+* WP-1 quality gate (lead-verified independently, not just implementer-
+  reported): `ruff` clean, `mypy` (canonical `packages = ["backend.app"]`
+  scope, 106 files) clean, `pytest` 200 passed — rerun twice, no
+  flakiness. The 11 pre-existing mypy errors outside the canonical scope
+  (`test_value_objects.py`, `test_resource_manager.py`,
+  `test_videos_api.py`, `test_queue_api.py`) are unchanged from Phase 7's
+  documented Low Priority backlog item — none newly introduced.
 
 Do not store permanent documentation here.
 
