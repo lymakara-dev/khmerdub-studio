@@ -78,21 +78,21 @@ Work is split into packages assigned to sub-agents. Packages must respect
 the folder structure in handbook parts 03/05 (`providers/`, `workers/`),
 the stage/vocabulary rulings in ADR-0008, and ADR-0011's rulings.
 
-## WP-1 — Provider Foundation & Faster-Whisper Provider
+## WP-1 — Provider Foundation & Faster-Whisper Provider ✅
 
-* [ ] `backend/app/providers/`: `SpeechProvider` ABC (part 08 contract),
+* [x] `backend/app/providers/`: `SpeechProvider` ABC (part 08 contract),
   typed transcription result models (segments with start/end/text/
   confidence, detected language), provider-level exceptions, and a plain
   in-code registry resolving the configured speech provider (ADR-0011:
   no manifests/discovery/hot-swap — Phases 18/21)
-* [ ] `faster-whisper` pinned in `pyproject.toml`;
+* [x] `faster-whisper` pinned in `pyproject.toml`;
   `FasterWhisperProvider` with lazy model load (built-in HF hub download
   on first run), `vad_filter=True`, native language detection, CUDA→CPU
   fallback on init failure (logged warning, not a stage failure), and an
   injectable model factory so no test ever loads a real model
-* [ ] `Settings`: `whisper_model` (default `large-v3`), `whisper_device`
+* [x] `Settings`: `whisper_model` (default `large-v3`), `whisper_device`
   (default `auto`), `whisper_compute_type` (default `auto`)
-* [ ] Tests: provider contract against a fake model (segments, language,
+* [x] Tests: provider contract against a fake model (segments, language,
   confidence mapping), lazy-load/initialize-idempotence, CUDA-fallback
   path, registry resolution, health check
 
@@ -958,6 +958,66 @@ Phase 8 notes:
   scope, 106 files) clean, `pytest` 207 passed; frontend `npm test`
   581/581, `tsc -b` clean, oxlint clean (pre-existing `button.tsx`
   warning only).
+
+Phase 9 notes:
+
+* Scope derivation: ROADMAP v2.0 names the phase; scope comes from
+  IMPLEMENTATION_SPEC.md's "Phase 6" (its older numbering — see Risks):
+  providers local Faster-Whisper / cloud Whisper API + Google Speech,
+  DoD "Timestamped transcript generated." Technical approach from parts
+  07/08/18/23. The `transcripts`/`transcript_segments`/`speakers`
+  tables, entities, and repository already exist from Phase 4 — this
+  phase is the first to write to them (speakers stay untouched until
+  Phase 10, Speaker Analysis).
+* Lead rulings on the open design questions, recorded as ADR-0011
+  (Speech Recognition: Provider Layer Scope, Shipped Providers, Stage
+  Semantics, and the Transcript Read API):
+  * Minimal provider core only (`SpeechProvider` ABC + plain in-code
+    registry in `backend/app/providers/`); manifests/discovery/SDK
+    versioning/hot-swap deferred to Phases 18/21.
+  * Faster-Whisper local-only this phase — cloud providers need Phase
+    18's secure key storage; the interface makes them drop-ins.
+  * `whisper_model`/`whisper_device`/`whisper_compute_type` Settings,
+    defaults `large-v3`/`auto`/`auto` (part 23).
+  * VAD + language detection folded into the `speech_recognition` stage
+    (no new `STAGE_ORDER` entries); part 07's audio-normalization step
+    deferred entirely until transcription quality demands it.
+  * Stage reads the Phase 8 `audio` asset; silent video completes with
+    no transcript; re-run deletes prior transcripts first; errors map to
+    the existing `PROVIDER_UNAVAILABLE` (retryable) / `INVALID_MEDIA`
+    (non-retryable) codes.
+  * Transcript read API: `GET /transcripts?video_id=`, `/{id}`,
+    `/{id}/segments`; new `TRANSCRIPT_NOT_FOUND`; no write endpoints;
+    `raw_json` never exposed.
+  * Tests never load a real model (injectable model factory); real
+    transcription happens only in the live check (`whisper_model=tiny`).
+* WP-1 reviewed and accepted (`46ad481`). Lead rulings:
+  * faster-whisper 1.2.1 ships no `py.typed`; typed via three small
+    local `Protocol`s (model/segment/info surfaces actually used), a
+    lazy import inside the default model factory, and a
+    `[[tool.mypy.overrides]]` for `faster_whisper.*` following the
+    existing `alembic.*` precedent. No `# type: ignore` anywhere.
+    Accepted.
+  * Confidence mapping: `min(1.0, exp(avg_logprob))` — the geometric-
+    mean token probability as a natural 0..1 confidence. Accepted;
+    documented in the provider.
+  * Model loads in `initialize()` (lock-guarded, idempotent, in
+    `asyncio.to_thread`), with `transcribe()` calling `initialize()`
+    first — both entry points work; WP-2 may warm explicitly or not.
+  * CUDA→CPU fallback applies only to `auto`/`cuda`; an explicit
+    `device="cpu"` failure does not retry. `health_check` never
+    triggers a load (part 18) and takes its version from package
+    metadata, not a faster_whisper import.
+  * Segment text is `.strip()`ped in the typed result; the unstripped
+    original survives in `raw_json` (provider-native seconds/logprobs)
+    so later phases can reprocess without re-running the model.
+  * Cosmetic, accepted as-is: when an `auto` device load succeeds
+    first try, logs report `device=auto` rather than the concrete
+    device ctranslate2 chose — fine for now; revisit if device
+    diagnostics ever matter.
+* WP-1 quality gate (lead-verified independently): `ruff` clean, `mypy`
+  (canonical scope, 112 files) clean, `pytest` 223 passed (implementer
+  ran 3×, lead 1×, no flakiness).
 
 Do not store permanent documentation here.
 
