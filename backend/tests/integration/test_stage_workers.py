@@ -1,28 +1,32 @@
-"""Real ``ValidateWorker``/``ExtractAudioWorker`` tests (Phase 8, ADR-0010).
+"""Real stage-worker tests (Phase 8, ADR-0010; Phase 9, ADR-0011).
 
 Uses a real, migrated, temp-file SQLite database exactly like
 ``test_scheduler.py`` and real tiny media rendered by ffmpeg at test time
 (part 14, Test Data). Workers are invoked directly (not through the
-``Scheduler``) so each test controls the job/video state precisely.
+``Scheduler``) so each test controls the job/video state precisely. The
+``SpeechRecognitionWorker`` is exercised against a fake ``SpeechProvider``
+with canned results — never a real model (part 08: "Testability through
+mocks").
 """
 
 import asyncio
 import json
 from collections.abc import Callable, Generator
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
 from backend.app.config import Settings
 from backend.app.domain.entities.job import Job
 from backend.app.domain.entities.project import Project
-from backend.app.domain.entities.video import Video
+from backend.app.domain.entities.video import Asset, Video
 from backend.app.domain.value_objects.job_status import JobStatus
 from backend.app.domain.value_objects.stage import Stage
 from backend.app.infrastructure.database.repositories import (
     SqliteJobRepository,
     SqliteProjectRepository,
+    SqliteTranscriptRepository,
     SqliteVideoRepository,
 )
 from backend.app.infrastructure.database.session import (
@@ -31,9 +35,21 @@ from backend.app.infrastructure.database.session import (
     session_scope,
 )
 from backend.app.infrastructure.ffmpeg.audio_extraction import AudioExtractionError
+from backend.app.providers.base import ProviderHealth, ProviderStatus
+from backend.app.providers.exceptions import (
+    ModelUnavailableError,
+    ProviderError,
+    TranscriptionError,
+)
+from backend.app.providers.speech import (
+    SpeechProvider,
+    TranscriptionResult,
+    TranscriptionSegment,
+)
 from backend.app.workers.context import StageContext
 from backend.app.workers.extract_audio_worker import ExtractAudioWorker
-from backend.app.workers.stage import StageOutcome
+from backend.app.workers.speech_recognition_worker import SpeechRecognitionWorker
+from backend.app.workers.stage import StageOutcome, StageResult
 from backend.app.workers.validate_worker import ValidateWorker
 
 
@@ -244,3 +260,275 @@ def test_extract_audio_worker_timeout_reports_timeout_code(
 
     assert result.outcome is StageOutcome.FAILED
     assert result.error_code == "TIMEOUT"
+
+
+# -- SpeechRecognitionWorker --------------------------------------------------
+
+
+class FakeSpeechProvider(SpeechProvider):
+    """Returns canned results (one per call) or raises a canned error."""
+
+    id = "fake-speech"
+    name = "Fake Speech"
+
+    def __init__(
+        self,
+        results: list[TranscriptionResult] | None = None,
+        error: ProviderError | None = None,
+    ) -> None:
+        self._results = list(results or [])
+        self._error = error
+
+    async def initialize(self) -> None:
+        """No-op: the fake has nothing to prepare."""
+
+    async def health_check(self) -> ProviderHealth:
+        """Report a healthy fake engine."""
+        return ProviderHealth(
+            status=ProviderStatus.OK,
+            version="0.0",
+            model="fake",
+            model_loaded=True,
+        )
+
+    async def shutdown(self) -> None:
+        """No-op: the fake holds no resources."""
+
+    async def transcribe(self, audio_path: Path) -> TranscriptionResult:
+        """Return the next canned result, or raise the canned error."""
+        if self._error is not None:
+            raise self._error
+        return self._results.pop(0)
+
+
+def _canned_result(
+    *,
+    language: str = "en",
+    segments: tuple[TranscriptionSegment, ...] | None = None,
+) -> TranscriptionResult:
+    """A small two-segment canned result (mean confidence 0.7)."""
+    if segments is None:
+        segments = (
+            TranscriptionSegment(
+                start_ms=0, end_ms=1_000, text="hello", confidence=0.8
+            ),
+            TranscriptionSegment(
+                start_ms=1_000, end_ms=2_500, text="world", confidence=0.6
+            ),
+        )
+    return TranscriptionResult(
+        language=language,
+        language_confidence=0.9,
+        segments=segments,
+        raw_json=json.dumps({"language": language}),
+    )
+
+
+def _seed_audio_asset(video_id: UUID, file_path: Path) -> None:
+    """Persist an ``audio`` asset row pointing at ``file_path``."""
+    with session_scope() as session:
+        SqliteVideoRepository(session).save_asset(
+            Asset(
+                video_id=video_id,
+                asset_type="audio",
+                file_path=str(file_path),
+            )
+        )
+
+
+def _seed_transcribable_video(tmp_path: Path) -> tuple[UUID, UUID]:
+    """Seed a video + job + existing ``audio`` asset file, return their ids."""
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec="aac")
+    job_id = _seed_job(video_id, stage=Stage.SPEECH_RECOGNITION)
+    audio = tmp_path / "audio.wav"
+    audio.write_bytes(b"fake-wav-bytes")
+    _seed_audio_asset(video_id, audio)
+    return video_id, job_id
+
+
+def _run_speech_worker(
+    provider: SpeechProvider, job_id: UUID
+) -> tuple[StageResult, list[float]]:
+    """Run the worker recording every progress call."""
+    progress_calls: list[float] = []
+    context = StageContext(
+        job_id=job_id,
+        stage=Stage.SPEECH_RECOGNITION,
+        attempt=1,
+        report_progress=progress_calls.append,
+        is_cancelled=lambda: False,
+    )
+    result = asyncio.run(SpeechRecognitionWorker(provider).run(context))
+    return result, progress_calls
+
+
+def test_speech_worker_persists_transcript_and_ordered_segments(
+    tmp_path: Path,
+) -> None:
+    """A successful run persists one transcript with its ordered segments."""
+    video_id, job_id = _seed_transcribable_video(tmp_path)
+    provider = FakeSpeechProvider(results=[_canned_result()])
+
+    result, progress_calls = _run_speech_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        repository = SqliteTranscriptRepository(session)
+        transcripts = repository.list_for_video(video_id)
+        assert len(transcripts) == 1
+        transcript = transcripts[0]
+        segments = repository.list_segments(transcript.id)
+    assert transcript.provider == "fake-speech"
+    assert transcript.language == "en"
+    assert transcript.confidence == pytest.approx(0.7)
+    assert transcript.raw_json == json.dumps({"language": "en"})
+    assert [segment.sequence for segment in segments] == [0, 1]
+    assert [segment.text for segment in segments] == ["hello", "world"]
+    assert [(segment.start_ms, segment.end_ms) for segment in segments] == [
+        (0, 1_000),
+        (1_000, 2_500),
+    ]
+    assert all(segment.speaker_id is None for segment in segments)
+    assert progress_calls[0] == 0.0
+    assert progress_calls[-1] == 1.0
+    assert result.metadata_json is not None
+    metadata = json.loads(result.metadata_json)
+    assert metadata["segments"] == 2
+    assert metadata["language"] == "en"
+    assert metadata["transcript_id"] == str(transcript.id)
+
+
+def test_speech_worker_skips_when_no_audio_asset(tmp_path: Path) -> None:
+    """A silent video (no ``audio`` asset) completes with no transcript."""
+    source = tmp_path / "silent.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec=None)
+    job_id = _seed_job(video_id, stage=Stage.SPEECH_RECOGNITION)
+    provider = FakeSpeechProvider(results=[_canned_result()])
+
+    result, progress_calls = _run_speech_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert progress_calls[-1] == 1.0
+    with session_scope() as session:
+        transcripts = SqliteTranscriptRepository(session).list_for_video(video_id)
+    assert transcripts == []
+
+
+def test_speech_worker_fails_when_audio_asset_file_missing(
+    tmp_path: Path,
+) -> None:
+    """An ``audio`` asset row whose file vanished fails non-retryably."""
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec="aac")
+    job_id = _seed_job(video_id, stage=Stage.SPEECH_RECOGNITION)
+    _seed_audio_asset(video_id, tmp_path / "gone.wav")
+    provider = FakeSpeechProvider(results=[_canned_result()])
+
+    result, _progress_calls = _run_speech_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "INVALID_MEDIA"
+    with session_scope() as session:
+        transcripts = SqliteTranscriptRepository(session).list_for_video(video_id)
+    assert transcripts == []
+
+
+def test_speech_worker_rerun_replaces_prior_transcript(tmp_path: Path) -> None:
+    """A re-run deletes the prior transcript; only the new one survives."""
+    video_id, job_id = _seed_transcribable_video(tmp_path)
+    second_segments = (
+        TranscriptionSegment(
+            start_ms=100, end_ms=900, text="bonjour", confidence=0.5
+        ),
+    )
+    provider = FakeSpeechProvider(
+        results=[
+            _canned_result(language="en"),
+            _canned_result(language="fr", segments=second_segments),
+        ]
+    )
+
+    first_result, _calls = _run_speech_worker(provider, job_id)
+    second_result, _calls = _run_speech_worker(provider, job_id)
+
+    assert first_result.outcome is StageOutcome.COMPLETED
+    assert second_result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        repository = SqliteTranscriptRepository(session)
+        transcripts = repository.list_for_video(video_id)
+        assert len(transcripts) == 1
+        transcript = transcripts[0]
+        segments = repository.list_segments(transcript.id)
+    assert transcript.language == "fr"
+    assert transcript.confidence == pytest.approx(0.5)
+    assert [segment.text for segment in segments] == ["bonjour"]
+
+
+def test_speech_worker_persists_empty_transcript_when_no_speech(
+    tmp_path: Path,
+) -> None:
+    """No speech found is a result: a transcript row with zero segments."""
+    video_id, job_id = _seed_transcribable_video(tmp_path)
+    provider = FakeSpeechProvider(
+        results=[_canned_result(segments=())]
+    )
+
+    result, _progress_calls = _run_speech_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        repository = SqliteTranscriptRepository(session)
+        transcripts = repository.list_for_video(video_id)
+        assert len(transcripts) == 1
+        transcript = transcripts[0]
+        segments = repository.list_segments(transcript.id)
+    assert transcript.confidence is None
+    assert segments == []
+
+
+def test_speech_worker_maps_model_unavailable_to_provider_unavailable(
+    tmp_path: Path,
+) -> None:
+    """A model load/download failure maps to retryable PROVIDER_UNAVAILABLE."""
+    video_id, job_id = _seed_transcribable_video(tmp_path)
+    provider = FakeSpeechProvider(
+        error=ModelUnavailableError("model download failed")
+    )
+
+    result, _progress_calls = _run_speech_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "PROVIDER_UNAVAILABLE"
+    with session_scope() as session:
+        transcripts = SqliteTranscriptRepository(session).list_for_video(video_id)
+    assert transcripts == []
+
+
+def test_speech_worker_maps_transcription_error_to_invalid_media(
+    tmp_path: Path,
+) -> None:
+    """A transcription failure on the audio maps to INVALID_MEDIA."""
+    video_id, job_id = _seed_transcribable_video(tmp_path)
+    provider = FakeSpeechProvider(error=TranscriptionError("decode failed"))
+
+    result, _progress_calls = _run_speech_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "INVALID_MEDIA"
+    with session_scope() as session:
+        transcripts = SqliteTranscriptRepository(session).list_for_video(video_id)
+    assert transcripts == []
+
+
+def test_speech_worker_fails_when_job_record_missing() -> None:
+    """A missing job record fails non-retryably (invariant violation)."""
+    provider = FakeSpeechProvider(results=[_canned_result()])
+
+    result, _progress_calls = _run_speech_worker(provider, uuid4())
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "INVALID_MEDIA"

@@ -13,6 +13,7 @@ from backend.app.workers.registry import (
     StageRegistry,
     default_stage_registry,
 )
+from backend.app.workers.speech_recognition_worker import SpeechRecognitionWorker
 from backend.app.workers.stage import StageOutcome, StageResult, StageWorker
 from backend.app.workers.test_stage import NoOpStageWorker
 from backend.app.workers.validate_worker import ValidateWorker
@@ -20,6 +21,7 @@ from backend.app.workers.validate_worker import ValidateWorker
 __all__ = [
     "ExtractAudioWorker",
     "NoOpStageWorker",
+    "SpeechRecognitionWorker",
     "StageContext",
     "StageNotRegisteredError",
     "StageOutcome",
