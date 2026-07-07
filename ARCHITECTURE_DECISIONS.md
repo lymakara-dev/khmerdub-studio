@@ -1055,11 +1055,226 @@ introduced, created on first write.
 
 ---
 
+# ADR-0011
+
+Title
+
+Speech Recognition: Provider Layer Scope, Shipped Providers, Stage
+Semantics, and the Transcript Read API
+
+Date
+
+2026-07-08
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 9 gives the pipeline its first AI stage: a real
+`speech_recognition` worker replacing the Phase 6 no-op. Parts 07/08/18
+leave several things unresolved:
+
+* Parts 08/18 specify a full provider SDK — manifests, plugin discovery,
+  SDK semantic versioning, hot-swapping, capability filtering — but the
+  roadmap assigns provider *management* to Phase 18 (Settings & Provider
+  Management) and the plugin model to Phase 21 (Plugin System). How much
+  of the SDK does the first provider-consuming phase actually build?
+* Part 23 recommends both local (Faster-Whisper) and cloud (Whisper API,
+  Google Speech) providers, and IMPLEMENTATION_SPEC lists all of them
+  under this phase's "Build" — but cloud providers need secure API-key
+  storage (part 08: "Secure API key storage"), which does not exist yet
+  and belongs to Phase 18.
+* Part 07's pipeline diagram shows Audio Normalization, Voice Activity
+  Detection, and Language Detection as separate steps between
+  `extract_audio` and `speech_recognition`, but ADR-0008's canonical
+  `STAGE_ORDER` has no such stages.
+* Part 20 defines no transcript endpoints at all, and part 19's
+  `transcripts`/`transcript_segments`/`speakers` tables (built in Phase
+  4) have never been written to.
+* No document names the concrete Whisper model size, device selection,
+  or how a multi-gigabyte first-run model download is handled.
+
+---
+
+## Decision
+
+**Provider layer scope**: this phase builds the minimal core of parts
+08/18 in `backend/app/providers/` (the part 03 location): a
+`SpeechProvider` ABC with part 08's contract (`initialize()`,
+`health_check()`, `transcribe()`, `shutdown()`), typed result models
+(detected language, per-segment start/end/text/confidence), and a plain
+in-code provider registry resolving a category to its configured
+instance. Manifests, plugin discovery, SDK versioning, hot-swap, and
+capability filtering are deferred to Phases 18/21 — the same
+narrower-than-aspirational-spec posture as Phase 6's Queue View columns
+and Phase 8's preview strips. Application code requests the interface
+from the registry, never a concrete class (part 08), so widening the
+registry later does not touch call sites.
+
+**Shipped providers**: Faster-Whisper (local) only. Cloud providers
+(Whisper API, Google Speech, Deepgram) require secure API-key storage
+that Phase 18 owns; shipping them now would mean inventing key storage
+ahead of its phase. The `SpeechProvider` interface is deliberately shaped
+so a cloud implementation is a drop-in later. `faster-whisper` becomes a
+pinned production dependency (the first AI dependency in
+`pyproject.toml`).
+
+**Model/device configuration**: three new `Settings` fields —
+`whisper_model` (default `large-v3`, part 23's recommendation for the
+target hardware), `whisper_device` (default `auto`), and
+`whisper_compute_type` (default `auto`). The model is loaded lazily on
+first use and downloaded by faster-whisper's built-in Hugging Face hub
+fetch on first run; a download or load failure is a stage failure with
+the existing retryable `PROVIDER_UNAVAILABLE` code, not a crash. If CUDA
+initialization fails on `auto` (missing cuDNN, unsupported GPU), the
+provider falls back to CPU with a logged warning rather than failing the
+stage — a slow transcription beats a dead pipeline.
+
+**Normalization/VAD/language detection are folded in, not stages**:
+ADR-0008's `STAGE_ORDER` is not reopened. Faster-Whisper's built-in VAD
+filter (`vad_filter=True`) and native language detection run inside the
+`speech_recognition` stage — the same fold-in posture as ADR-0010's
+waveform ruling. Part 07's separate Audio Normalization step is deferred
+entirely: Whisper is robust to unnormalized input, and adding a
+normalization pass now would be speculative; revisit only if
+transcription quality is measurably poor on real content.
+
+**Stage semantics**: the real `SpeechRecognitionWorker` reads the
+video's `audio` asset (the Phase 8 `extract_audio` output — already
+mono 16 kHz WAV, exactly Whisper's preferred input) rather than
+re-decoding the source video. A video with no audio asset (silent video
+— `extract_audio` completed with nothing) completes the stage normally
+with no transcript, consistent with `extract_audio`'s own skip. On
+success it persists one `Transcript` row (provider id, detected
+language, mean segment confidence, and the provider's raw segment output
+as `raw_json`) plus its ordered `TranscriptSegment` rows (sequence,
+`start_ms`/`end_ms`, text, confidence) through the existing Phase 4
+`TranscriptRepository` — the first writes to those tables. Segment
+progress is reported through the existing `report_progress` seam using
+segment end-time over audio duration. Error mapping: model
+load/download failure → `PROVIDER_UNAVAILABLE` (retryable, already
+classified); unreadable/corrupt audio → `INVALID_MEDIA`
+(non-retryable, already classified). A re-run of the stage (retry after
+a mid-stage failure) deletes the video's previous transcripts before
+persisting anew — segments are batch-inserted, and a partial transcript
+from a failed attempt must not survive alongside the retry's output.
+
+**Transcript read API** (part 20 accepted extension, no write
+endpoints — transcripts are produced by the pipeline only):
+`GET /transcripts?video_id=<uuid>` (required query parameter, mirroring
+ADR-0009's `GET /videos?project_id=`), `GET /transcripts/{id}`, and
+`GET /transcripts/{id}/segments` (mirroring the jobs sub-resource
+pattern). New 404 code `TRANSCRIPT_NOT_FOUND` following the established
+`*_NOT_FOUND` convention; unknown `video_id` on the list route is
+`VIDEO_NOT_FOUND`. `raw_json` stays server-side — the API returns typed
+fields only.
+
+**Frontend scope**: `transcript:*`/`backend:*` data proxies per the
+established per-endpoint convention, and a minimal read-only transcript
+view reachable from the video row (segments with timestamps, text, and
+confidence). Part 21's full Transcript Editor (speaker column, Khmer
+column, editing, search/replace) belongs to the translation/refinement
+phases that create that data.
+
+**Testing**: the provider takes an injectable model factory, so the
+entire suite runs with a fake model — no network, no model download, no
+GPU dependency in tests (part 08: "Testability through mocks"). The
+stage worker is tested against a fake `SpeechProvider` registered in the
+registry. Real end-to-end transcription happens in the phase's live
+check with a small real model (`whisper_model=tiny` via environment
+override).
+
+---
+
+## Alternatives Considered
+
+Building the full part 18 SDK now (manifests, discovery, versioning) —
+rejected: one built-in provider does not need plugin discovery, and
+Phase 18/21 own that surface; building it speculatively risks reworking
+it when real requirements arrive.
+
+Shipping the Whisper API cloud provider alongside — rejected: no secure
+key storage exists (Phase 18); an environment-variable-only key would
+become de-facto key storage and preempt the real design.
+
+A separate `language_detection` stage — rejected: reopens ADR-0008's
+vocabulary; Whisper detects language natively during transcription
+(part 23 itself prefers "Whisper language detection").
+
+Persisting transcripts inside the provider — rejected: providers are
+stateless engines (part 08); persistence belongs to the stage worker in
+the application layer, keeping the provider testable and reusable.
+
+Nested `/videos/{id}/transcripts` listing route — rejected: ADR-0009
+already established the query-parameter listing convention
+(`?video_id=`), and two listing conventions in one API is worse than
+either alone.
+
+---
+
+## Consequences
+
+Benefits
+
+The first AI stage lands on the smallest provider surface that still
+honors part 08's interface contract, so cloud providers and the Phase 18
+management UI extend rather than rework it.
+
+Transcripts become real data for every later phase (diarization,
+translation, TTS, the Transcript Editor) without schema changes.
+
+Risks
+
+`large-v3` as the default model means a ~3 GB first-run download and
+~4–5 GB VRAM at float16; acceptable on the part 23 target hardware, and
+configurable down (`medium`, `small`, `tiny`) for constrained machines.
+Revisit the default if first-run experience proves painful.
+
+The 8 GB target GPU cannot hold large-v3 alongside a future TTS/render
+workload; part 23 already mandates "a single heavy inference pipeline
+runs at a time," and the Phase 6 scheduler's one-AI-pipeline concurrency
+limit enforces exactly that.
+
+Folding VAD/language detection into the stage means their outputs are
+only as observable as the transcript fields that carry them; if a later
+phase needs standalone VAD regions, it will need its own extraction.
+
+---
+
+## Migration Strategy
+
+None — part 19's `transcripts`/`transcript_segments`/`speakers` tables,
+entities, and repository exist unchanged from Phase 4. `faster-whisper`
+is added as a pinned dependency; three new `Settings` fields have
+defaults, so no environment change is required.
+
+---
+
+## Related Documents
+
+07 AI Pipeline
+
+08 Provider System
+
+18 Provider SDK Specification
+
+19 Database ERD & Schema Specification
+
+20 API & IPC Specification
+
+23 AI Model Benchmark Guide
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0011
+ADR-0012
 
 ...
 
