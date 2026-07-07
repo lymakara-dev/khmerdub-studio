@@ -1,0 +1,42 @@
+"""Provider registry tests (part 08; ADR-0011)."""
+
+import pytest
+
+from backend.app.providers import (
+    FasterWhisperProvider,
+    ProviderCategory,
+    ProviderNotRegisteredError,
+    ProviderRegistry,
+    default_provider_registry,
+)
+
+
+def test_default_registry_resolves_the_speech_category() -> None:
+    """The configured speech provider is Faster-Whisper (ADR-0011)."""
+    registry = default_provider_registry()
+
+    provider = registry.get(ProviderCategory.SPEECH)
+
+    assert isinstance(provider, FasterWhisperProvider)
+    assert registry.get_speech() is provider
+
+
+def test_missing_category_raises_a_clear_error() -> None:
+    """Resolving an unregistered category mirrors ``StageNotRegisteredError``."""
+    registry = ProviderRegistry()
+
+    with pytest.raises(ProviderNotRegisteredError) as excinfo:
+        registry.get(ProviderCategory.SPEECH)
+
+    assert excinfo.value.category is ProviderCategory.SPEECH
+    assert "speech" in str(excinfo.value)
+
+
+def test_register_replaces_the_previous_provider() -> None:
+    """Registration is last-write-wins, mirroring ``StageRegistry``."""
+    registry = default_provider_registry()
+    replacement = FasterWhisperProvider("tiny", "cpu", "int8")
+
+    registry.register(ProviderCategory.SPEECH, replacement)
+
+    assert registry.get(ProviderCategory.SPEECH) is replacement

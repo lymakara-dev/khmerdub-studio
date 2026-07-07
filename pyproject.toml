@@ -10,6 +10,7 @@ requires-python = ">=3.13"
 dependencies = [
     "alembic==1.16.2",
     "fastapi==0.115.14",
+    "faster-whisper==1.2.1",
     "pydantic-settings==2.10.1",
     "sqlalchemy==2.0.41",
     "uvicorn[standard]==0.34.3",
@@ -46,4 +47,10 @@ plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
 module = "alembic.*"
+ignore_missing_imports = true
+
+# faster-whisper 1.2.1 ships no py.typed marker; the provider confines it
+# behind a typed Protocol and a lazy import in the default model factory.
+[[tool.mypy.overrides]]
+module = "faster_whisper.*"
 ignore_missing_imports = true

@@ -15,6 +15,15 @@ def test_settings_derive_sqlite_url_from_data_directory(tmp_path: Path) -> None:
     assert settings.database_url == f"sqlite:///{tmp_path / 'khmerdub.sqlite3'}"
 
 
+def test_settings_default_whisper_configuration() -> None:
+    """Speech-recognition defaults follow ADR-0011 / part 23."""
+    settings = Settings()
+
+    assert settings.whisper_model == "large-v3"
+    assert settings.whisper_device == "auto"
+    assert settings.whisper_compute_type == "auto"
+
+
 def test_settings_reject_invalid_port() -> None:
     """Invalid network ports fail configuration validation."""
     with pytest.raises(ValidationError):

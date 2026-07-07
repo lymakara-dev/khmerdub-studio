@@ -36,6 +36,12 @@ class Settings(BaseSettings):
     queue_max_cpu_load_ratio: float = Field(default=0.9, gt=0.0)
     queue_min_free_ram_bytes: int = Field(default=1024**3, ge=0)
 
+    # Speech recognition provider (ADR-0011; part 23 recommends large-v3
+    # on the target hardware, configurable down for constrained machines).
+    whisper_model: str = "large-v3"
+    whisper_device: str = "auto"
+    whisper_compute_type: str = "auto"
+
     @model_validator(mode="after")
     def resolve_database_url(self) -> Self:
         """Derive the default SQLite URL from the configured data directory."""
