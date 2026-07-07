@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -126,16 +126,16 @@ contract in part 20, and ADR-0009's rulings.
 * [x] Contract tests: commands, proxies, folder walk, drag-and-drop path
   resolution
 
-## WP-4 — Video Library UI (depends on WP-3)
+## WP-4 — Video Library UI (depends on WP-3) ✅
 
-* [ ] Video service + Zod schemas (video record, import batch result)
-* [ ] Video library view per parts 06/13/21: import trigger (native
+* [x] Video service + Zod schemas (video record, import batch result)
+* [x] Video library view per parts 06/13/21: import trigger (native
   dialog, already available via `dialog:import-videos`; folder import;
   drag-and-drop zone), list of a project's videos with metadata and a
   placeholder thumbnail (part 21: "Placeholder thumbnails" — real
   thumbnails are Phase 8), per-file import error/duplicate feedback,
   delete with confirmation
-* [ ] Unit and component tests
+* [x] Unit and component tests
 
 ---
 
@@ -203,6 +203,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 4 — Database & Persistence (WP-1 → WP-3: schema & migrations, repository layer, migration safety & integrity; 42 backend tests; each package lead-reviewed and committed)
 * [x] Phase 5 — Project Management (WP-1 → WP-3: project API + ADR-0007, project IPC & shell integration, project library UI; 55 backend + 255 frontend tests; CDP-driven live check passed)
 * [x] Phase 6 — Queue Engine (WP-1 → WP-4: domain state machine & scheduler, queue API & SSE, IPC event bridge, queue page UI; ADR-0008; 132 backend + 428 frontend tests; CDP-driven live check passed)
+* [x] Phase 7 — Video Import (WP-1 → WP-4: FFprobe/checksum backend, video API, import IPC incl. folder/drag-drop, video library UI; ADR-0009; 172 backend + 557 frontend tests; CDP-driven live check passed)
 
 ---
 
@@ -751,6 +752,61 @@ Phase 7 notes:
   implementer with identical results.
 * The WP-3 sub-agent run was interrupted by a session limit during
   research and resumed to completion (same recovery as Phases 4–5).
+* WP-4 reviewed and accepted (`eb6b283`). Lead rulings:
+  * Videos page gated on the renderer's `activeProjectId` (Zustand
+    `app-store`), rendering a plain "Open a project to see its videos"
+    empty state when null — accepted as this phase's judgment call since
+    no per-project workspace shell exists yet (Projects page is only the
+    library list). Revisit if a later phase adds a real per-project
+    workspace/route.
+  * `video:import-folder` has no REST path of its own (the directory walk
+    is main-process-only, per WP-3), so `video-service.ts`'s
+    `importVideoFolder` calls the preload API directly and validates the
+    response itself — the same shell-command pattern as
+    `project-shell-service.ts` — instead of going through
+    `ipc-client.ts`'s path-routed table like the other four video
+    functions. Accepted; it has no plain-browser fallback (no browser
+    equivalent for a filesystem walk).
+  * Import skip codes (`INVALID_MEDIA`/`DUPLICATE_VIDEO`) validated as
+    loose strings, not a strict Zod enum, mirroring `ApiError.code` — an
+    unrecognized future code still surfaces in the UI instead of failing
+    schema validation.
+  * Mutation cache invalidation for import/import-folder/delete is a
+    broad `VIDEOS_QUERY_KEY_PREFIX` invalidation rather than a
+    per-project-scoped one, matching `use-queue.ts`'s existing
+    `invalidateQueueQueries` convention.
+  * Nav icon: `Film` (lucide-react), distinct from Queue's `ListVideo`
+    and Timeline's `Clapperboard`.
+* WP-4 quality gate (lead-verified independently, not just implementer-
+  reported): `npm test` 557/557 (26 files), `tsc -b` clean, oxlint clean
+  (pre-existing `button.tsx` warning only).
+* Phase 7 closure live check (CDP-driven, `live-check.mjs` pattern,
+  extended for WP-4): launched a real Vite dev server + Electron with
+  remote debugging, generated a real short H.264/AAC MPEG-4 file with
+  ffmpeg (same technique as `make_sample_video`), then exercised the
+  full stack twice:
+  1. Pure IPC path: `createProject` → `importVideos` → `listVideos` →
+     `deleteVideo`, all over real `window.khmerdub` calls hitting the
+     live backend — imported video's probed metadata (h264/aac,
+     64×48, 1000ms, 10fps) round-tripped correctly through list and
+     delete succeeded.
+  2. Real UI path: clicked the actual Projects page "Open" button
+     (exercising `useOpenProject`, not a direct API call) to set
+     `activeProjectId`, confirmed the Videos page correctly gates on it
+     (empty-state before opening, "No videos yet" after), then confirmed
+     a previously-imported real video's filename/resolution/duration/fps/
+     codec render correctly in `VideoListItem` once the TanStack Query
+     cache reflects it.
+  Renderer `fetch()` calls straight to the backend failed with
+  `TypeError: Failed to fetch` when attempted directly in the test
+  script — expected and consistent with the part 06 ruling that renderer
+  HTTP is not the production path; only `window.khmerdub` IPC calls
+  succeed from the renderer context.
+* Phase 7 closure: all four work packages reviewed, gate-checked, and
+  committed. Combined final gate: backend `ruff`/`mypy --strict` (101
+  files) clean, `pytest` 172 passed (unchanged since WP-2 — WP-3/WP-4
+  touched only the frontend); frontend `npm test` 557/557, `tsc -b`
+  clean, oxlint clean (pre-existing `button.tsx` warning only).
 
 Do not store permanent documentation here.
 

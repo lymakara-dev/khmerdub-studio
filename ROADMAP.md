@@ -31,7 +31,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 4     | Database & Persistence         | ✅ Complete    |
 | 5     | Project Management             | ✅ Complete    |
 | 6     | Queue Engine                   | ✅ Complete    |
-| 7     | Video Import                   | ⬜ Not Started |
+| 7     | Video Import                   | ✅ Complete    |
 | 8     | FFmpeg Core Pipeline           | ⬜ Not Started |
 | 9     | Speech Recognition             | ⬜ Not Started |
 | 10    | Speaker Analysis               | ⬜ Not Started |
@@ -56,7 +56,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 7 — Video Import**
+**Phase 8 — FFmpeg Core Pipeline**
 
 Status
 
@@ -185,6 +185,23 @@ Deliverables
 * Live check in Electron (CDP-driven): navigated to the Queue page, confirmed `window.khmerdub` present, the page rendering real (empty) queue state with all-zero status counts, and `getQueueStatus()`/`listJobRecords()` returning live backend data over real IPC
 * Phase 6 ships with no real pipeline stages or importable videos (Video Import is Phase 7); job creation exists for tests/dev only, so the queue is expected to be empty until Phase 7 feeds it
 
+## Phase 7 — Video Import
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* ADR-0009: `POST /videos/import` batch request/response shape (per-path `imported`/`skipped` results, partial success), full-file streamed SHA-256 checksum (not sampled), `DUPLICATE_VIDEO` joining `INVALID_MEDIA` as the phase's error codes, and `GET /videos?project_id=` mirroring Phase 6's `?status=` precedent
+* FFprobe wrapper and path/checksum validation (part 09/15/22); `ImportVideo` application command batch-validating, probing, checksumming, and deduplicating against both the project's existing videos and the rest of the batch; list/get/delete queries wired onto the Phase 4 video persistence layer
+* `/api/v1/videos` (`import`, list by project, get, delete) per part 20 with `INVALID_MEDIA`/`DUPLICATE_VIDEO`/`PROJECT_NOT_FOUND`/`VIDEO_NOT_FOUND`
+* `video:*` IPC commands (import/import-folder/list/get/delete), a part 09 recursive folder-import walk, and drag-and-drop resolving dropped `File` objects to real paths via `webUtils.getPathForFile` with main-process revalidation — all three entry points funnel through one `POST /videos/import` submission path
+* Video library UI per parts 06/13/21: native-dialog/folder-import/drag-and-drop triggers, a video list with metadata and a placeholder thumbnail (real thumbnails are Phase 8), per-file import error/duplicate feedback, and delete with confirmation, gated on the renderer's active project id
+* Quality gates: backend `ruff`/`mypy --strict` (101 files) clean, `pytest` 172 passed; frontend `npm test` 557/557, `tsc -b` clean, oxlint clean (pre-existing `button.tsx` warning only)
+* Live check in Electron (CDP-driven): a real ffmpeg-generated H.264/AAC video imported end-to-end over live IPC (create project → import → list → delete), and separately through the real UI flow (Projects page Open button → Videos page gating → a real video's probed metadata rendering correctly in the list)
+* Phase 7 imports videos and extracts metadata only; it does not wire an imported video to a queue job (no real pipeline stages exist until Phase 8+) and does not generate thumbnails/waveforms (deferred to Phase 8, FFmpeg Core Pipeline)
+
 ---
 
 # Phase Completion Rules
@@ -215,7 +232,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 7 — Video Import**
+**Phase 8 — FFmpeg Core Pipeline**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 
