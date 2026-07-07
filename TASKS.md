@@ -109,13 +109,13 @@ rulings.
   `ImportVideo`'s new thumbnail+job-creation side effects, `delete_video`
   filesystem cleanup
 
-## WP-2 — Assets & Job-Linkage API (depends on WP-1)
+## WP-2 — Assets & Job-Linkage API (depends on WP-1) ✅
 
-* [ ] `GET /videos/{id}/assets` per ADR-0010: `{id, asset_type,
+* [x] `GET /videos/{id}/assets` per ADR-0010: `{id, asset_type,
   content_base64}` per asset, `VIDEO_NOT_FOUND` on an unknown id
-* [ ] `VideoData` gains a nullable `job_id` (the video's linked job, if
+* [x] `VideoData` gains a nullable `job_id` (the video's linked job, if
   any) in the existing video endpoints' responses
-* [ ] Integration tests: assets endpoint per asset type (including the
+* [x] Integration tests: assets endpoint per asset type (including the
   no-audio-track video with zero assets), `job_id` present/absent
 
 ## WP-3 — Assets IPC (depends on WP-2)
@@ -880,6 +880,25 @@ Phase 8 notes:
   (`test_value_objects.py`, `test_resource_manager.py`,
   `test_videos_api.py`, `test_queue_api.py`) are unchanged from Phase 7's
   documented Low Priority backlog item — none newly introduced.
+* WP-2 reviewed and accepted (`f7ea7eb`). Lead rulings:
+  * A missing asset file on disk is skipped from the `GET
+    /videos/{id}/assets` response entirely (logged warning), not
+    surfaced as e.g. a null-content entry — accepted; the DB row
+    outliving its file is not expected in normal operation, and silently
+    omitting it is friendlier than failing the whole request.
+  * `VideoData.job_id` costs one extra `session_scope()` query per video
+    in `_to_data()` (including inside `list_videos`'s per-video mapping),
+    not a batched join — accepted for now: video lists are per-project,
+    not global, so this stays cheap at today's scale; a batch
+    optimization is a candidate follow-up if a future phase's video
+    counts make it measurable (Low Priority candidate, not filed there
+    yet — no evidence of a real cost).
+  * `docs/engineering/20-api-ipc-specification.md`'s Videos section was
+    already out of sync with `main` before this WP (missing the Phase 7
+    `GET /videos` list route) and stays that way — a full documentation
+    pass across that section is out of scope for WP-2's checklist.
+* WP-2 quality gate (lead-verified independently): `ruff` clean, `mypy`
+  (canonical scope) clean, `pytest` 207 passed — rerun, no flakiness.
 
 Do not store permanent documentation here.
 
