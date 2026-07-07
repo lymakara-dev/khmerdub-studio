@@ -17,3 +17,11 @@ class JobNotFoundError(Exception):
     def __init__(self, job_id: UUID) -> None:
         super().__init__(f"Job {job_id} does not exist")
         self.job_id = job_id
+
+
+class VideoNotFoundError(Exception):
+    """Raised when a use case references a video that does not exist."""
+
+    def __init__(self, video_id: UUID) -> None:
+        super().__init__(f"Video {video_id} does not exist")
+        self.video_id = video_id
