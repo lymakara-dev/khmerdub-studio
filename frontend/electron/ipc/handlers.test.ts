@@ -244,6 +244,7 @@ const IMPLEMENTED_CHANNELS = [
   IPC_CHANNELS.videoList,
   IPC_CHANNELS.videoGet,
   IPC_CHANNELS.videoDelete,
+  IPC_CHANNELS.videoGetAssets,
   IPC_CHANNELS.dialogOpenProject,
   IPC_CHANNELS.dialogSaveProject,
   IPC_CHANNELS.dialogImportVideos,
@@ -1337,12 +1338,23 @@ describe("video import channels (Phase 7 WP-3)", () => {
     );
   });
 
+  it("video:get-assets proxies GET /videos/{id}/assets with the API timeout (ADR-0010)", async () => {
+    register();
+    await invoke(IPC_CHANNELS.videoGetAssets, trustedEvent(), VIDEO_ID);
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      `/videos/${VIDEO_ID}/assets`,
+      API_TIMEOUT_MS,
+    );
+  });
+
   const MALFORMED_VIDEO_ID_CASES = [
     [IPC_CHANNELS.videoList, ["not-a-uuid"]],
     [IPC_CHANNELS.videoList, []],
     [IPC_CHANNELS.videoGet, ["not-a-uuid"]],
     [IPC_CHANNELS.videoGet, []],
     [IPC_CHANNELS.videoDelete, [42]],
+    [IPC_CHANNELS.videoGetAssets, ["not-a-uuid"]],
+    [IPC_CHANNELS.videoGetAssets, []],
   ] as const;
 
   it.each(MALFORMED_VIDEO_ID_CASES)(

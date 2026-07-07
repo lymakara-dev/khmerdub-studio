@@ -116,6 +116,7 @@ const IPC_ROUTES: Readonly<Record<string, IpcRouteInvoke>> = {
     api.importVideos(body as VideoImportPayload),
   "GET /videos/:id": (api, params) => api.getVideo(params.id),
   "DELETE /videos/:id": (api, params) => api.deleteVideo(params.id),
+  "GET /videos/:id/assets": (api, params) => api.getVideoAssets(params.id),
 };
 
 /** A route resolved for a concrete request path. */

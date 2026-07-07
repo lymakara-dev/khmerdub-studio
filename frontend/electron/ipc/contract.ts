@@ -248,6 +248,14 @@ export const IPC_CHANNELS = {
   videoGet: "video:get",
   /** Proxies `DELETE /api/v1/videos/{id}`; returns the raw envelope. */
   videoDelete: "video:delete",
+  /**
+   * Proxies `GET /api/v1/videos/{id}/assets` (Phase 8 WP-2; ADR-0010
+   * "Asset delivery to the renderer"): returns each asset's `id`,
+   * `asset_type`, and a uniform base64-encoded `content_base64` of the
+   * raw file bytes, for every asset type. Raw envelope forwarded
+   * unvalidated — Zod stays in the renderer service layer (WP-4).
+   */
+  videoGetAssets: "video:get-assets",
   // Native file dialog channels (part 12, File Dialogs). Dialogs run in
   // the main process only; each channel takes no payload and returns a
   // DialogFileResult / DialogFilesResult inside the IpcResult envelope.
@@ -335,6 +343,7 @@ export type VideoImportFolderChannel = typeof IPC_CHANNELS.videoImportFolder;
 export type VideoListChannel = typeof IPC_CHANNELS.videoList;
 export type VideoGetChannel = typeof IPC_CHANNELS.videoGet;
 export type VideoDeleteChannel = typeof IPC_CHANNELS.videoDelete;
+export type VideoGetAssetsChannel = typeof IPC_CHANNELS.videoGetAssets;
 export type DialogOpenProjectChannel = typeof IPC_CHANNELS.dialogOpenProject;
 export type DialogSaveProjectChannel = typeof IPC_CHANNELS.dialogSaveProject;
 export type DialogImportVideosChannel = typeof IPC_CHANNELS.dialogImportVideos;
@@ -447,6 +456,15 @@ export interface KhmerDubApi {
   getVideo(videoId: string): Promise<IpcResult<BackendHttpResponse>>;
   /** `video:delete`: proxy `DELETE /api/v1/videos/{id}`. */
   deleteVideo(videoId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * `video:get-assets`: proxy `GET /api/v1/videos/{id}/assets` (Phase 8
+   * WP-2; ADR-0010 "Asset delivery to the renderer"). Returns the raw
+   * part 20 envelope — an array of `{id, asset_type, content_base64}`
+   * entries, base64 raw bytes for every asset type uniformly. Zod
+   * validation and the `atob`/JSON.parse decoding stay in the renderer
+   * service layer (WP-4), exactly like the other video proxies.
+   */
+  getVideoAssets(videoId: string): Promise<IpcResult<BackendHttpResponse>>;
   /**
    * Resolve dropped renderer `File` objects to real filesystem paths via
    * Electron's `webUtils.getPathForFile` (Phase 7 WP-3 drag-and-drop —

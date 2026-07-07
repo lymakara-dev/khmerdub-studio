@@ -477,6 +477,10 @@ export function registerIpcHandlers(
     client.delete(`/videos/${videoId}`, apiTimeoutMs),
   );
 
+  registerVideoIdHandler(config, IPC_CHANNELS.videoGetAssets, (videoId) =>
+    client.get(`/videos/${videoId}/assets`, apiTimeoutMs),
+  );
+
   // WP-1 native file dialogs (part 12, File Dialogs). Each handler
   // validates the sender, rejects unexpected payloads (the channels are
   // zero-argument), and parents the dialog to the focused window when
@@ -699,6 +703,7 @@ export function unregisterIpcHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.videoList);
   ipcMain.removeHandler(IPC_CHANNELS.videoGet);
   ipcMain.removeHandler(IPC_CHANNELS.videoDelete);
+  ipcMain.removeHandler(IPC_CHANNELS.videoGetAssets);
   ipcMain.removeHandler(IPC_CHANNELS.dialogOpenProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogSaveProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogImportVideos);

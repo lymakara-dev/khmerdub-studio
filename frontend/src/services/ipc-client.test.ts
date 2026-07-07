@@ -52,6 +52,7 @@ function createApi(overrides: Partial<KhmerDubApi> = {}): KhmerDubApi {
     listVideos: vi.fn().mockResolvedValue(okResult()),
     getVideo: vi.fn().mockResolvedValue(okResult()),
     deleteVideo: vi.fn().mockResolvedValue(okResult()),
+    getVideoAssets: vi.fn().mockResolvedValue(okResult()),
     resolveDroppedFiles: vi.fn().mockReturnValue([]),
     showOpenProjectDialog: vi.fn(),
     showSaveProjectDialog: vi.fn(),
@@ -360,6 +361,15 @@ describe("ipcRequest video data-proxy routing", () => {
     await ipcRequest(api, { method: "DELETE", path: "/videos/video-2" });
 
     expect(api.deleteVideo).toHaveBeenCalledExactlyOnceWith("video-2");
+  });
+
+  it("routes GET /videos/{id}/assets to video:get-assets with the captured id (ADR-0010)", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/videos/video-1/assets" });
+
+    expect(api.getVideoAssets).toHaveBeenCalledExactlyOnceWith("video-1");
+    expect(api.getVideo).not.toHaveBeenCalled();
   });
 
   it("does not match a videos id route against a trailing empty segment", async () => {

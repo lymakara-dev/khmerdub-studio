@@ -107,6 +107,10 @@ describe("IPC command channels", () => {
     expect(IPC_CHANNELS.videoDelete).toBe("video:delete");
   });
 
+  it("includes the video asset delivery channel (Phase 8 WP-3; ADR-0010)", () => {
+    expect(IPC_CHANNELS.videoGetAssets).toBe("video:get-assets");
+  });
+
   it("includes the import folder picker dialog channel (Phase 7 WP-3)", () => {
     expect(IPC_CHANNELS.dialogSelectImportFolder).toBe(
       "dialog:select-import-folder",

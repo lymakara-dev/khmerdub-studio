@@ -69,6 +69,7 @@ import type {
   Unsubscribe,
   VideoDeleteChannel,
   VideoFolderImportPayload,
+  VideoGetAssetsChannel,
   VideoGetChannel,
   VideoImportChannel,
   VideoImportFolderChannel,
@@ -104,6 +105,7 @@ const VIDEO_IMPORT_FOLDER: VideoImportFolderChannel = "video:import-folder";
 const VIDEO_LIST: VideoListChannel = "video:list";
 const VIDEO_GET: VideoGetChannel = "video:get";
 const VIDEO_DELETE: VideoDeleteChannel = "video:delete";
+const VIDEO_GET_ASSETS: VideoGetAssetsChannel = "video:get-assets";
 const DIALOG_OPEN_PROJECT: DialogOpenProjectChannel = "dialog:open-project";
 const DIALOG_SAVE_PROJECT: DialogSaveProjectChannel = "dialog:save-project";
 const DIALOG_IMPORT_VIDEOS: DialogImportVideosChannel = "dialog:import-videos";
@@ -315,6 +317,11 @@ const api: KhmerDubApi = {
   },
   deleteVideo(videoId: string): Promise<IpcResult<BackendHttpResponse>> {
     return ipcRenderer.invoke(VIDEO_DELETE, videoId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  getVideoAssets(videoId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(VIDEO_GET_ASSETS, videoId) as Promise<
       IpcResult<BackendHttpResponse>
     >;
   },
