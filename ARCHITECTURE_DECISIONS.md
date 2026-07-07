@@ -814,11 +814,250 @@ from Phase 4 and require no schema change.
 
 ---
 
+# ADR-0010
+
+Title
+
+FFmpeg Core Pipeline: Stage Wiring, Asset Storage, and Asset Delivery
+
+Date
+
+2026-07-07
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 8 gives the Queue Engine (Phase 6) its first two real stage
+workers — `validate` and `extract_audio` — and produces the first real
+generated files (part 19's `assets` table has sat unused since Phase 4).
+Several things part 09/10/19/22 leave unresolved:
+
+* Part 10's canonical `STAGE_ORDER` (ADR-0008) has no `thumbnail` or
+  `waveform` stage — only `extract_audio` — but part 09's Media Pipeline
+  diagram shows "Generate Waveform" as its own step after "Extract
+  Audio," and part 22 says to generate it "immediately after audio
+  extraction." Thumbnails appear in neither the part 10 stage list nor
+  the part 09 pipeline diagram at all.
+* Phase 7's TASKS.md Risks explicitly deferred "wiring an imported video
+  to a job" to "Phase 8+" — Phase 6's `create_job` is dev/test-only and
+  nothing calls it from real video import yet.
+* No document says where generated files live on disk, what the
+  waveform's data format is, what timestamp a thumbnail is captured at,
+  or how a binary/JSON asset reaches the renderer given the established
+  "renderer never calls the backend directly" rule (Phase 2 ruling) and
+  the all-JSON IPC envelope convention every phase has used so far.
+* Part 09's Validation list includes "Available disk space," but Phase
+  6 already built a `ResourceManager` that delays scheduling under low
+  resources — a job-level `validate` stage doing the same check would be
+  redundant.
+
+---
+
+## Decision
+
+**Stage-to-artifact mapping**: waveform generation is not a separate
+`STAGE_ORDER` entry (ADR-0008 is not reopened) — it runs as the second
+half of the existing `extract_audio` stage, computed from the audio this
+same stage just extracted (part 22: "single pass... immediately after
+audio extraction"). Thumbnail generation is not a queue stage at all: it
+has no entry in part 10's canonical pipeline and doesn't need one — it
+runs **synchronously inside `ImportVideo`** (Phase 7 WP-1), alongside the
+FFprobe validation that command already performs, so a video shows its
+real thumbnail in the library the moment it is imported rather than
+waiting on a job the user hasn't started.
+
+**Automatic job creation, manual start**: `ImportVideo` calls
+`create_job(video.id)` for every successfully imported video (this *is*
+the "wiring" Phase 7 deferred), promoting `create_job` out of its
+dev/test-only status. It does **not** call `enqueue_job`/start it — the
+job is created in `created` status and left for the user to submit via
+the Queue page's existing Start control (Phase 6 WP-4). Auto-starting
+would make that control meaningless for fresh imports and would silently
+spend CPU/GPU the moment a user drops in a folder of videos; a `created`
+job sitting in the Queue page, ready to start, is the more honest state
+for a phase where only 2 of 9 stages have real implementations. Job
+creation failure is logged and does not fail the import batch — the
+video row already committed is a strictly better outcome than losing it
+over a job-row insert failure.
+
+**Real `validate` stage**: confirms `Video.source_path` still exists and
+is a readable regular file (reusing Phase 7's `infrastructure/filesystem`
+path-validation helper), because the file may have been moved or deleted
+between import and the user pressing Start. It does **not** re-run
+FFprobe (already done at import) or check disk space (already the
+`ResourceManager`'s job) — duplicating either would be dead work.
+Failure reports the new non-retryable `SOURCE_FILE_MISSING` code.
+
+**Real `extract_audio` stage**: runs
+`ffmpeg -y -i <source_path> -vn -ac 1 -ar 16000 <audio.wav>` (part 22)
+via `asyncio.to_thread` around a synchronous `subprocess.run`, mirroring
+`enqueue_job`'s existing sync-work-in-async-engine bridge — no new async
+subprocess machinery. A video with no audio track (`Video.audio_codec is
+None`, already known from import-time probing) is not a failure: the
+stage skips extraction/waveform entirely and completes normally, since a
+silent video is a legitimate input, not invalid media. A real ffmpeg
+failure reports the existing `INVALID_MEDIA` code (already classified
+non-retryable by `retry_policy.py`); a subprocess timeout reports the
+existing `TIMEOUT` code (already classified retryable) — no new error
+codes needed for this stage.
+
+**Waveform format**: JSON peaks — `{sampleRate, durationMs, peaks: [[min,
+max], ...]}` at a fixed bucket count (1000) — computed directly from the
+just-extracted mono 16 kHz WAV's PCM samples using the stdlib `wave` +
+`array` modules, not a second FFmpeg decode (single-pass, part 22) and
+not a new `numpy`/`soundfile` dependency (none exists in `pyproject.toml`
+today; JSON peaks need only integer min/max per bucket, well within
+stdlib reach). Chosen over an FFmpeg `showwavespic` PNG: a fixed-
+resolution image can't redraw cleanly at arbitrary Timeline (Phase 14)
+zoom levels, while peak data can.
+
+**Thumbnail**: one representative JPEG per video (project/timeline
+*preview strips* at 10-second intervals, part 22's other stated use, are
+deferred until Phase 14's Timeline actually consumes them — same
+narrower-than-aspirational-spec posture Phase 6 WP-4 took on the Queue
+View's columns), captured at 1 second into the video (or the midpoint
+for videos shorter than 2 seconds, to dodge black/fade-in first frames),
+max width 320px preserving aspect ratio (part 22's recommended default).
+
+**Storage location**: `<data_directory>/media/<video_id>/{audio.wav,
+waveform.json, thumbnail.jpg}` — a new subdirectory beside the existing
+`backups/` under `Settings.data_directory`, keeping every backend-
+generated artifact (backups, now media) under one configured root
+instead of writing into the user's project directory or source-file
+folder. `Asset.file_path` stores the resolved absolute path (matching
+`Video.source_path`'s existing convention — the part 15 "never log full
+paths" ruling governs *logging*, not what a DB column stores).
+`delete_video` (Phase 7) is extended to best-effort unlink a deleted
+video's `media/<video_id>/` directory after the DB transaction commits;
+failure is logged, not raised — the DB rows are the source of truth and
+a stray directory of derived cache files is a harmless leak, not a
+correctness problem.
+
+**Asset delivery to the renderer**: a new `GET /videos/{id}/assets`
+endpoint (part 20 extension, mirroring the `/jobs/{id}/logs` and
+`/jobs/{id}/stages` sub-resource pattern) returns each asset's `id`,
+`asset_type`, and a uniform base64-encoded `content_base64` of the raw
+file bytes — for every asset type, including the waveform's JSON file,
+not just binary ones. One field for every type keeps the backend
+free of per-type branching and keeps the response inside the existing
+all-JSON envelope (no new binary content-type ever crosses the IPC
+boundary); the frontend `atob`s and either builds a `data:image/jpeg`
+URL (thumbnail) or `JSON.parse`s the decoded text (waveform). Thumbnails
+are capped at 320px JPEG so the base64 inflation (~33%) stays small.
+Assets are **not** inlined into `VideoData`/the video list response —
+that would bloat every `GET /videos?project_id=` call with thumbnail
+bytes for a whole library; the frontend fetches per-video, same
+posture as the jobs sub-resources.
+
+**Video-to-job linkage surfaced to the frontend**: `VideoData` gains a
+nullable `job_id` (the video's linked job, from Phase 8's own
+`create_job` call) rather than adding a new `GET /jobs?video_id=`
+filter — in practice each video has exactly one job (retry reuses the
+existing job row; nothing creates a second one), so a denormalized field
+answers "does this video have a job, and which one" in the same call the
+video library already makes, instead of a second round-trip per video.
+
+---
+
+## Alternatives Considered
+
+A dedicated `waveform`/`thumbnail` entry in `STAGE_ORDER` — rejected:
+reopens ADR-0008's canonical vocabulary for artifacts part 10 never
+listed as pipeline stages; thumbnails in particular have no queue
+dependency at all (no heavy decode, no benefit from checkpointing).
+
+Auto-starting the job `enqueue_job` immediately after `create_job` —
+rejected: see Decision; makes the Queue page's Start control meaningless
+for the common case and starts real work the instant a folder import
+finishes, with no user confirmation.
+
+FFmpeg `showwavespic` PNG waveform — rejected: fixed resolution, doesn't
+redraw at arbitrary zoom; see Decision.
+
+A `numpy`-based peak computation — rejected: no numeric dependency
+exists yet; stdlib `wave`/`array` is sufficient for integer min/max
+peaks over a mono 16-bit PCM stream and avoids adding a dependency
+before anything actually needs it (Speaker Analysis/Speech Recognition
+phases may introduce one later on their own terms).
+
+Serving asset files as raw bytes over a dedicated binary HTTP
+response — rejected: every other endpoint in this app returns the part
+20 JSON envelope over both HTTP and IPC; a binary response would need
+new handling in the main-process proxy layer, the IPC contract, and the
+renderer for artifacts small enough that base64 costs nothing that
+matters.
+
+Inlining assets into `VideoData` — rejected: see Decision (list-response
+bloat).
+
+---
+
+## Consequences
+
+Benefits
+
+Closes the loop Phase 6 and Phase 7 both left open: imported videos now
+get a real, startable job, and the Queue page (built with nothing to
+show since Phase 6) gets real data.
+
+No new dependencies, no new async subprocess pattern, no reopened
+ADR-0008 vocabulary — every mechanism here is an established pattern
+applied to new content.
+
+Risks
+
+`create_job` failing after a successful video import leaves a video
+with no linked job and no user-facing way to create one later — accepted
+or now (extremely unlikely: it is a single-row insert with no external
+I/O); flag if it is ever actually observed.
+
+Base64 inflation and JSON-wrapping every asset fetch is wasteful for
+much larger future asset types (e.g., full preview-strip sprite sheets
+in Phase 14) — acceptable for today's small single-JPEG/small-JSON
+assets; revisit the delivery mechanism if a future phase's asset sizes
+make it a real cost.
+
+The synchronous thumbnail generation inside `ImportVideo` adds latency
+to the import call proportional to one ffmpeg frame-seek per file — small
+per file, but a large folder import will feel it; revisit only if
+measured as a real bottleneck (same posture ADR-0009 took on the
+checksum cost).
+
+---
+
+## Migration Strategy
+
+None — the `assets` table, `Asset` entity, and `VideoRepository.save_asset`/
+`list_assets` already exist unchanged from Phase 4. `Settings.data_directory`
+already exists; only a new `media/` subdirectory convention under it is
+introduced, created on first write.
+
+---
+
+## Related Documents
+
+09 Video Processing
+
+10 Queue System
+
+15 Security & Performance
+
+19 Database ERD & Schema Specification
+
+20 API & IPC Specification
+
+22 FFmpeg Cookbook
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
-
-ADR-0010
 
 ADR-0011
 

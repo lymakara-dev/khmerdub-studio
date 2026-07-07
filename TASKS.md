@@ -20,53 +20,55 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 7 — Video Import**
+**Phase 8 — FFmpeg Core Pipeline**
 
 Status
 
-✅ Complete
+🟡 In Progress
 
 ---
 
 # Sprint Goal
 
-Build video import per handbook parts 09/22 (media processing, FFmpeg
-cookbook) on the Phase 4 video persistence layer (`videos`/`assets`
-already exist — no schema change this phase): FFprobe-based validation
-and metadata extraction, checksum-based duplicate detection (ADR-0009),
-the part 20 `/videos` endpoints, the `video:*` IPC surface (the native
-Import Videos dialog already exists from Phase 3 WP-1) plus folder import
-and drag-and-drop, and a video library view so imported videos appear in
-the project (IMPLEMENTATION_SPEC.md's Phase 3/"Video Import" Definition
-of Done: "Imported videos appear in the project library").
+Give the Queue Engine (Phase 6) its first two real stage workers and
+generate the first real files into the Phase 4 `assets` table, per
+handbook parts 09/10/22 and ADR-0010: real `validate` and `extract_audio`
+stage implementations (replacing the Phase 6 `NoOpStageWorker` for those
+two stages only), waveform peak data computed from the extracted audio,
+a real per-video thumbnail generated synchronously at import time
+(replacing WP-4's placeholder), automatic job creation on import
+(finally wiring an imported video to a startable job — the gap Phase 7
+explicitly deferred), and the API/IPC/UI surface to deliver assets to the
+renderer (IMPLEMENTATION_SPEC.md's Phase 5/"Media Pipeline" Definition of
+Done: "Audio extracted successfully").
 
 Definition of Done
 
-* Every import path is probed with FFprobe and validated (part 09:
-  codec, resolution, duration, audio tracks, frame rate, corruption)
-  before a `Video` row is persisted; unsupported/corrupt files are
-  rejected with `INVALID_MEDIA`, not silently skipped or half-imported.
-* Duplicate detection via a streamed SHA-256 checksum (ADR-0009):
-  collisions within the same project — including within the same import
-  batch — are reported as `DUPLICATE_VIDEO`, not imported twice; part
-  19's `uq_videos_project_id_checksum` constraint is the backstop, not
-  the primary detection path.
-* `POST /videos/import` accepts a batch of paths and returns per-path
-  results (imported vs. skipped with a reason); `GET /videos/{id}`,
-  `DELETE /videos/{id}`, and `GET /videos?project_id=` (ADR-0009) per
-  part 20, using the existing envelopes.
-* `video:*` IPC commands proxy the import/list/get/delete endpoints;
-  folder import (recursive directory walk for part 09's supported
-  video extensions) and drag-and-drop (resolving dropped files to real
-  paths in the main process) both feed the same import path as the
-  existing native dialog.
-* Imported videos appear in a video library view per parts 06/13/21:
-  Zod-validated service layer, TanStack Query (no polling), list with
-  metadata (resolution, duration, codec) and a placeholder thumbnail
-  (real thumbnail generation is Phase 8, FFmpeg Core Pipeline), per-file
-  import errors/duplicates surfaced to the user.
-* Both quality gates green; live check in Electron passes (import at
-  least one real video file end-to-end).
+* A video's `validate` stage confirms its source file still exists and
+  is readable before any heavy work starts, failing non-retryably
+  (`SOURCE_FILE_MISSING`) if not — it does not redo FFprobe or disk-space
+  checks the import path and `ResourceManager` already cover.
+* A video's `extract_audio` stage runs real FFmpeg
+  (`-vn -ac 1 -ar 16000`), persists an `audio` asset, then computes and
+  persists a `waveform` asset (JSON peaks) from that same extracted WAV
+  in one pass (ADR-0010) — unless the video has no audio track
+  (`audio_codec is None`), in which case the stage completes normally
+  with nothing generated, not a failure.
+* `ImportVideo` (Phase 7) generates a real per-video `thumbnail` asset
+  synchronously (1s in, or the midpoint under 2s; max width 320px JPEG)
+  and calls `create_job` for every successfully imported video — created,
+  not started (ADR-0010: the user starts it from the existing Queue page).
+* `GET /videos/{id}/assets` (ADR-0010 part 20 extension) returns each
+  asset's type and a uniform base64 `content_base64`; `VideoData` gains a
+  nullable `job_id`.
+* `video:get-assets` IPC proxy following the established data-proxy
+  pattern.
+* The video library shows each video's real thumbnail once generated
+  (replacing WP-4's placeholder) and the linked job's status, with a way
+  to reach the Queue page to start it.
+* Both quality gates green; live check in Electron passes (import a real
+  video, confirm its linked `created` job, start it from the Queue page,
+  and confirm the `audio`/`waveform` assets exist once it completes).
 
 ---
 
@@ -74,68 +76,63 @@ Definition of Done
 
 Work is split into packages assigned to sub-agents. Packages must respect
 the folder structure in handbook parts 03/05 (`infrastructure/ffmpeg/`,
-`infrastructure/filesystem/`), the media pipeline in parts 09/22, the API
-contract in part 20, and ADR-0009's rulings.
+`workers/`), the stage/vocabulary rulings in ADR-0008, and ADR-0010's
+rulings.
 
-## WP-1 — Media Import Backend (FFprobe, checksum, validation)
+## WP-1 — Media Processing Backend & Stage Wiring
 
-* [x] `infrastructure/ffmpeg/` FFprobe wrapper: invoke as a subprocess
-  (never shell out with unsanitized paths — part 15, Command Injection),
-  parse container/duration/fps/width/height/bitrate/codec/audio
-  channels/sample rate/rotation (parts 09/22); a corrupt file or
-  non-zero/timeout exit is a validation failure, not a crash
-* [x] `infrastructure/filesystem/` path validation (part 15: reject
-  path traversal, symlinks escaping the resolved path, non-regular
-  files) and the ADR-0009 streamed SHA-256 checksum helper
-* [x] `ImportVideo` application command (part 05): for each path in a
-  batch — validate path, probe, checksum, duplicate-check against the
-  project's existing videos and the rest of the batch, persist via the
-  existing `VideoRepository` — returning the ADR-0009 per-path result
-  (imported / skipped with `INVALID_MEDIA` or `DUPLICATE_VIDEO`)
-* [x] Application query: list a project's videos, get one, delete one
-  (repository methods already exist from Phase 4 — wire, don't reinvent)
-* [x] Tests: FFprobe wrapper against real sample media (valid and
-  deliberately corrupt/truncated files), checksum duplicate detection
-  (same file twice, two different files), path-validation rejections,
-  and the full `ImportVideo` batch flow (mixed valid/invalid/duplicate
-  paths in one call)
+* [ ] `infrastructure/ffmpeg/`: audio extraction (subprocess, never
+  shell out with unsanitized paths — part 15), waveform peak computation
+  from the extracted WAV via stdlib `wave`/`array` (no new dependency —
+  ADR-0010), thumbnail extraction (single frame, max width 320px JPEG)
+* [ ] Real `ValidateWorker`/`ExtractAudioWorker` (`workers/`,
+  `StageWorker` subclasses) registered in `default_stage_registry()` in
+  place of the `NoOpStageWorker` for `Stage.VALIDATE`/`Stage.EXTRACT_AUDIO`
+  only; ffmpeg subprocess work bridged via `asyncio.to_thread` (mirrors
+  `enqueue_job`'s existing sync-in-async pattern — no new async
+  subprocess machinery); silent-video skip, `SOURCE_FILE_MISSING`/
+  `INVALID_MEDIA`/`TIMEOUT` error codes per ADR-0010 (only
+  `SOURCE_FILE_MISSING` is new; the other two already exist and are
+  already classified by `retry_policy.py`)
+* [ ] `ImportVideo` (Phase 7, `application/commands/video.py`) extended:
+  generate the thumbnail asset synchronously per imported video and call
+  `create_job(video.id)` for it (ADR-0010: created, not started); a
+  `create_job` failure is logged and does not fail the import batch
+* [ ] `delete_video` (Phase 7) extended to best-effort unlink a deleted
+  video's `<data_directory>/media/<video_id>/` directory after the DB
+  transaction commits; failure is logged, not raised
+* [ ] Tests: audio extraction against real sample media (with and
+  without an audio track — reuse `make_sample_video`'s `with_audio`
+  flag), waveform peak correctness, thumbnail generation (short/near-zero
+  duration videos), `ValidateWorker` against a missing source file,
+  `ExtractAudioWorker` success/no-audio-track/corrupt/timeout cases,
+  `ImportVideo`'s new thumbnail+job-creation side effects, `delete_video`
+  filesystem cleanup
 
-## WP-2 — Video API (depends on WP-1)
+## WP-2 — Assets & Job-Linkage API (depends on WP-1)
 
-* [x] `POST /videos/import`, `GET /videos/{id}`, `DELETE /videos/{id}`,
-  `GET /videos?project_id=` (ADR-0009) per part 20, with envelopes and
-  error codes (`INVALID_MEDIA`, `DUPLICATE_VIDEO`, `PROJECT_NOT_FOUND` on
-  an unknown `project_id`)
-* [x] Integration tests: batch import with a mix of valid/invalid/
-  duplicate paths and the correct per-path result; list/get/delete incl.
-  error paths
+* [ ] `GET /videos/{id}/assets` per ADR-0010: `{id, asset_type,
+  content_base64}` per asset, `VIDEO_NOT_FOUND` on an unknown id
+* [ ] `VideoData` gains a nullable `job_id` (the video's linked job, if
+  any) in the existing video endpoints' responses
+* [ ] Integration tests: assets endpoint per asset type (including the
+  no-audio-track video with zero assets), `job_id` present/absent
 
-## WP-3 — Video Import IPC (depends on WP-2)
+## WP-3 — Assets IPC (depends on WP-2)
 
-* [x] `video:*` IPC commands (import/list/get/delete) — typed,
-  sender-validated proxies to the video endpoints, following the
-  `project:*`/`queue:*` conventions
-* [x] Folder import: given a directory (from the existing
-  `dialog:import-videos` dialog or a new folder-picker path), recursively
-  collect part 09's supported video extensions and submit them as one
-  batch
-* [x] Drag-and-drop: resolve dropped files to real filesystem paths in
-  the main process (renderer `File` objects do not carry a usable path
-  directly — do not invent a path from `File.name`) and feed the same
-  import path
-* [x] Contract tests: commands, proxies, folder walk, drag-and-drop path
-  resolution
+* [ ] `video:get-assets` IPC command — typed, sender-validated proxy
+  following the established `video:*`/data-proxy conventions
+* [ ] Contract tests: command, proxy, widened `KhmerDubApi` mock
 
-## WP-4 — Video Library UI (depends on WP-3) ✅
+## WP-4 — Video Library Thumbnail & Processing Status UI (depends on WP-3)
 
-* [x] Video service + Zod schemas (video record, import batch result)
-* [x] Video library view per parts 06/13/21: import trigger (native
-  dialog, already available via `dialog:import-videos`; folder import;
-  drag-and-drop zone), list of a project's videos with metadata and a
-  placeholder thumbnail (part 21: "Placeholder thumbnails" — real
-  thumbnails are Phase 8), per-file import error/duplicate feedback,
-  delete with confirmation
-* [x] Unit and component tests
+* [ ] Assets service + Zod schema (asset record, base64 decode helper)
+* [ ] Video list item (Phase 7 WP-4) renders the real thumbnail once its
+  asset exists, falling back to the existing placeholder until then
+* [ ] Surface the linked job's status (reusing the existing job data —
+  `useJobs`/a per-job fetch) on each video row, with a link to the Queue
+  page to start it
+* [ ] Unit and component tests
 
 ---
 
@@ -144,12 +141,16 @@ contract in part 20, and ADR-0009's rulings.
 * [ ] Fix the 10 pre-existing mypy --strict errors in
   `tests/unit/test_value_objects.py`, `tests/unit/test_resource_manager.py`,
   and `tests/integration/test_queue_api.py` (outside the canonical gate,
-  which checks `backend.app` only; found by WP-1's broader ad-hoc run)
+  which checks `backend.app` only; found by Phase 7 WP-1's broader ad-hoc
+  run)
 * [ ] Improve developer documentation (carried from Phase 1)
 * [ ] Optimize startup time (carried from Phase 1)
 * [ ] Harden dev-mode startup: `loadURL` rejection when the Vite dev server
   is down escapes `runApplication` as an unhandled rejection (shell still
   quits cleanly; reported by Phase 3 WP-2)
+* [ ] Timeline preview-strip thumbnails (10-second intervals, part 22) —
+  deferred until Phase 14 (Timeline Editor) actually consumes them
+  (ADR-0010)
 
 ---
 
@@ -161,23 +162,22 @@ None
 
 # Risks
 
-* `IMPLEMENTATION_SPEC.md` uses an older phase numbering (its "Phase 3"
-  is this roadmap's Phase 7 — Video Import). `ROADMAP.md` v2.0 and this
-  file govern phase order.
-* Phase 7 imports videos and extracts metadata only; it does not run
-  them through the queue. Wiring an imported video to a job (Phase 6's
-  engine, which currently has no way to create jobs outside tests/dev)
-  is out of scope here and arrives once Phase 8+ gives jobs real stages
-  to execute.
-* Thumbnail/waveform generation (part 09/22) is explicitly deferred to
-  Phase 8 (FFmpeg Core Pipeline): the video library shows a placeholder
-  thumbnail this phase (part 21 anticipates this state).
-* FFprobe/FFmpeg must be present on PATH for import to work at all; no
-  bundling/detection-and-install story exists yet (not scoped to this
-  phase — flag if it becomes a blocker).
-* Design questions for Phase 7 resolved in `ADR-0009` (batch import
-  request/response shape, SHA-256 checksum algorithm, duplicate handling,
-  the `GET /videos?project_id=` list endpoint).
+* `IMPLEMENTATION_SPEC.md` uses an older phase numbering (its "Phase 5"
+  is this roadmap's Phase 8 — FFmpeg Core Pipeline). `ROADMAP.md` v2.0
+  and this file govern phase order.
+* A job created at import time only has two real stages
+  (`validate`/`extract_audio`); every stage after that is still the
+  Phase 6 `NoOpStageWorker` until Phases 9+ replace them one at a time —
+  a completed job this phase means "audio extracted," not "fully
+  processed."
+* FFprobe/FFmpeg must be present on PATH for extraction/waveform/
+  thumbnail generation to work at all (same pre-existing risk as Phase
+  7's import validation — not newly introduced here).
+* Design questions for Phase 8 resolved in `ADR-0010` (stage-to-artifact
+  mapping, automatic job creation without auto-start, real
+  `validate`/`extract_audio` semantics, waveform format, thumbnail
+  timestamp/size, asset storage location, asset delivery to the
+  renderer, video-to-job linkage).
 
 ---
 
@@ -814,9 +814,9 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 8 — FFmpeg Core Pipeline** (per `ROADMAP.md` v2.0)
+**Phase 9 — Speech Recognition** (per `ROADMAP.md` v2.0)
 
-Do not begin this phase until Phase 7 is complete.
+Do not begin this phase until Phase 8 is complete.
 
 ---
 

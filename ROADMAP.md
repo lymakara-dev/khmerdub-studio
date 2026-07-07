@@ -60,7 +60,7 @@ Current Phase
 
 Status
 
-⬜ Not Started
+🟡 In Progress
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 
