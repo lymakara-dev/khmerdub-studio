@@ -14,23 +14,51 @@ import pytest
 from backend.app.application.commands.video import delete_video, import_videos
 from backend.app.application.errors import VideoNotFoundError
 from backend.app.application.queries.video import get_video, list_videos
+from backend.app.application.queue.engine import (
+    dispose_queue_engine,
+    initialize_queue_engine,
+)
 from backend.app.config import Settings
 from backend.app.domain.entities.project import Project
-from backend.app.infrastructure.database.repositories import SqliteProjectRepository
+from backend.app.domain.value_objects.job_status import JobStatus
+from backend.app.domain.value_objects.stage import Stage
+from backend.app.infrastructure.database.repositories import (
+    SqliteJobRepository,
+    SqliteProjectRepository,
+    SqliteVideoRepository,
+)
 from backend.app.infrastructure.database.session import (
     dispose_database,
     initialize_database,
     session_scope,
 )
+from backend.app.infrastructure.ffmpeg.thumbnail import ThumbnailExtractionError
 
 
 @pytest.fixture(autouse=True)
-def database(tmp_path: Path) -> Generator[None]:
-    """Initialize an isolated migrated database for each test."""
+def database(tmp_path: Path) -> Generator[Settings]:
+    """Initialize an isolated migrated database and queue engine per test.
+
+    ``import_videos``/``delete_video`` now generate real files under
+    ``Settings.data_directory`` (Phase 8, ADR-0010) and call ``create_job``,
+    which publishes onto the queue engine's event bus — so this fixture
+    also initializes the queue engine, matching how the real app wires
+    both at startup (``backend.app.main.create_app``). ``data_directory``
+    here matches the top-level ``conftest.py``'s
+    ``_isolated_process_settings`` fixture (both anchor to the same
+    per-test ``tmp_path``), which is what actually isolates the process-
+    wide cached ``get_settings()`` that ``import_videos``/the workers call
+    directly (ADR-0010: "read the directory from get_settings()").
+    """
     database_path = tmp_path / "application.sqlite3"
-    settings = Settings(database_url=f"sqlite:///{database_path}")
+    settings = Settings(
+        database_url=f"sqlite:///{database_path}",
+        data_directory=tmp_path / "data",
+    )
     initialize_database(settings)
-    yield
+    initialize_queue_engine(settings)
+    yield settings
+    dispose_queue_engine()
     dispose_database()
 
 
@@ -178,3 +206,104 @@ def test_delete_video_removes_it_and_rejects_unknown_id(
         delete_video(imported.id)
     with pytest.raises(VideoNotFoundError):
         delete_video(uuid4())
+
+
+# -- Phase 8, ADR-0010: thumbnail generation + automatic job creation ------
+
+
+def test_import_generates_thumbnail_and_creates_job(
+    database: Settings, tmp_path: Path, make_sample_video: Callable[..., Path]
+) -> None:
+    """A successfully imported video gets a thumbnail asset and a created job."""
+    project_id = _create_project()
+    video_path = make_sample_video(tmp_path / "clip.mp4")
+
+    imported = import_videos(project_id, [str(video_path)]).imported[0]
+
+    with session_scope() as session:
+        assets = SqliteVideoRepository(session).list_assets(imported.id)
+    thumbnails = [asset for asset in assets if asset.asset_type == "thumbnail"]
+    assert len(thumbnails) == 1
+    thumbnail_path = Path(thumbnails[0].file_path)
+    assert thumbnail_path.is_file()
+    assert thumbnail_path.parent == database.data_directory / "media" / str(
+        imported.id
+    )
+
+    with session_scope() as session:
+        jobs = SqliteJobRepository(session).list_for_video(imported.id)
+    assert len(jobs) == 1
+    assert jobs[0].status == JobStatus.CREATED.value
+    assert jobs[0].stage == Stage.VALIDATE.value
+
+
+def test_import_succeeds_even_if_job_creation_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    make_sample_video: Callable[..., Path],
+) -> None:
+    """A ``create_job`` failure is logged, not raised; the import still lands."""
+    project_id = _create_project()
+    video_path = make_sample_video(tmp_path / "clip.mp4")
+
+    def _raise_job_creation_failure(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("simulated job-creation failure")
+
+    monkeypatch.setattr(
+        "backend.app.application.commands.video.create_job",
+        _raise_job_creation_failure,
+    )
+
+    result = import_videos(project_id, [str(video_path)])
+
+    assert result.skipped == []
+    assert len(result.imported) == 1
+    with session_scope() as session:
+        jobs = SqliteJobRepository(session).list_for_video(result.imported[0].id)
+    assert jobs == []
+
+
+def test_import_succeeds_even_if_thumbnail_generation_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    make_sample_video: Callable[..., Path],
+) -> None:
+    """A thumbnail-generation failure is logged, not raised; import still lands."""
+    project_id = _create_project()
+    video_path = make_sample_video(tmp_path / "clip.mp4")
+
+    def _raise_thumbnail_failure(*_args: object, **_kwargs: object) -> None:
+        raise ThumbnailExtractionError("simulated failure")
+
+    monkeypatch.setattr(
+        "backend.app.application.commands.video.extract_thumbnail",
+        _raise_thumbnail_failure,
+    )
+
+    result = import_videos(project_id, [str(video_path)])
+
+    assert len(result.imported) == 1
+    imported = result.imported[0]
+    with session_scope() as session:
+        assets = SqliteVideoRepository(session).list_assets(imported.id)
+    assert all(asset.asset_type != "thumbnail" for asset in assets)
+
+    with session_scope() as session:
+        jobs = SqliteJobRepository(session).list_for_video(imported.id)
+    assert len(jobs) == 1
+
+
+def test_delete_video_removes_media_directory(
+    database: Settings, tmp_path: Path, make_sample_video: Callable[..., Path]
+) -> None:
+    """Deleting a video best-effort removes its generated-assets directory."""
+    project_id = _create_project()
+    video_path = make_sample_video(tmp_path / "clip.mp4")
+    imported = import_videos(project_id, [str(video_path)]).imported[0]
+
+    media_dir = database.data_directory / "media" / str(imported.id)
+    assert media_dir.is_dir()
+
+    delete_video(imported.id)
+
+    assert not media_dir.exists()

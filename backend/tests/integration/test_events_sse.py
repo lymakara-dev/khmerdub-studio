@@ -20,6 +20,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -61,8 +62,18 @@ async def _wait_until_started(server: uvicorn.Server) -> None:
         await asyncio.sleep(0.01)
 
 
-def _seed_video() -> UUID:
-    """Persist a project and one video, returning the video's id."""
+def _seed_video(tmp_path: Path) -> UUID:
+    """Persist a project and one video, returning the video's id.
+
+    ``source_path`` points at a real, readable file under ``tmp_path``
+    (Phase 8, ADR-0010): the real ``ValidateWorker`` now confirms the
+    source file actually exists before the job can progress far enough to
+    reach ``job.completed``. ``audio_codec`` is left ``None`` (the
+    ``Video`` default) so the real ``ExtractAudioWorker`` skips ffmpeg
+    work entirely for this event-plumbing test.
+    """
+    source_path = tmp_path / "episode.mp4"
+    source_path.write_bytes(b"not-real-media")
     with session_scope() as session:
         project = SqliteProjectRepository(session).save(
             Project(name="Demo", root_path="/projects/demo")
@@ -71,7 +82,7 @@ def _seed_video() -> UUID:
             Video(
                 project_id=project.id,
                 filename="episode.mp4",
-                source_path="/projects/demo/episode.mp4",
+                source_path=str(source_path),
                 width=1920,
                 height=1080,
                 fps=29.97,
@@ -89,7 +100,7 @@ def _create_job(video_id: UUID) -> Job:
 
 
 def test_sse_stream_delivers_engine_events_for_a_running_job(
-    settings: Settings,
+    settings: Settings, tmp_path: Path
 ) -> None:
     """GET /api/v1/events streams named SSE frames for real engine events."""
 
@@ -126,7 +137,7 @@ def test_sse_stream_delivers_engine_events_for_a_running_job(
             # loaded CI box.
             await asyncio.sleep(0.1)
 
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             job = _create_job(video_id)
             start_response = await client.post(
                 "/api/v1/queue/start", json={"job_id": str(job.id)}

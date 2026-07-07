@@ -1,8 +1,10 @@
 """Stage registry: resolves a stage name to its pluggable worker."""
 
 from backend.app.domain.value_objects.stage import STAGE_ORDER, Stage
+from backend.app.workers.extract_audio_worker import ExtractAudioWorker
 from backend.app.workers.stage import StageWorker
 from backend.app.workers.test_stage import NoOpStageWorker
+from backend.app.workers.validate_worker import ValidateWorker
 
 
 class StageNotRegisteredError(Exception):
@@ -32,14 +34,16 @@ class StageRegistry:
 
 
 def default_stage_registry() -> StageRegistry:
-    """Build a registry with a no-op worker for every stage.
+    """Build a registry with a no-op worker for every stage but two.
 
-    Real pipeline stages (FFmpeg, Faster-Whisper, Pyannote, Ollama, XTTS)
-    arrive in Phases 7+; until then the engine runs the full nine-stage
-    shape with placeholders so the scheduler, checkpoints, and events can
-    be exercised today (part 10, Risks).
+    ``validate`` and ``extract_audio`` get their real FFmpeg-backed
+    workers (ADR-0010); every later stage (Faster-Whisper, Pyannote,
+    Ollama, XTTS) still runs the no-op placeholder until Phases 9+ replace
+    them one at a time (part 10, Risks).
     """
     registry = StageRegistry()
     for stage in STAGE_ORDER:
         registry.register(NoOpStageWorker(stage))
+    registry.register(ValidateWorker())
+    registry.register(ExtractAudioWorker())
     return registry

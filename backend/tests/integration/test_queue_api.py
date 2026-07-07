@@ -12,6 +12,7 @@ scheduler racing the test's own assertions.
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -47,8 +48,19 @@ async def _client(settings: Settings) -> AsyncIterator[AsyncClient]:
         yield client
 
 
-def _seed_video() -> UUID:
-    """Persist a project and one video, returning the video's id."""
+def _seed_video(tmp_path: Path) -> UUID:
+    """Persist a project and one video, returning the video's id.
+
+    ``source_path`` points at a real, readable file under ``tmp_path``
+    (Phase 8, ADR-0010): the real ``ValidateWorker`` now sits in
+    ``default_stage_registry()`` and confirms the source file actually
+    exists, so a placeholder path like the pre-Phase-8 fixture would fail
+    every test whose job actually runs through the live scheduler.
+    ``audio_codec`` is left ``None`` (the ``Video`` default) so the real
+    ``ExtractAudioWorker`` skips ffmpeg work entirely for these tests.
+    """
+    source_path = tmp_path / "episode.mp4"
+    source_path.write_bytes(b"not-real-media")
     with session_scope() as session:
         project = SqliteProjectRepository(session).save(
             Project(name="Demo", root_path="/projects/demo")
@@ -57,7 +69,7 @@ def _seed_video() -> UUID:
             Video(
                 project_id=project.id,
                 filename="episode.mp4",
-                source_path="/projects/demo/episode.mp4",
+                source_path=str(source_path),
                 width=1920,
                 height=1080,
                 fps=29.97,
@@ -117,12 +129,14 @@ async def _wait_for_event(name: str, *, job_id: UUID, timeout: float = 5.0) -> N
 # -- POST /queue/start -------------------------------------------------
 
 
-def test_start_job_moves_created_to_waiting(settings: Settings) -> None:
+def test_start_job_moves_created_to_waiting(
+    settings: Settings, tmp_path: Path
+) -> None:
     """POST /queue/start advances a created job into waiting."""
 
     async def scenario() -> tuple[int, dict[str, Any]]:
         async with _client(settings) as client:
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             job = _create_job(video_id)
             response = await client.post(
                 "/api/v1/queue/start", json={"job_id": str(job.id)}
@@ -137,12 +151,14 @@ def test_start_job_moves_created_to_waiting(settings: Settings) -> None:
     assert payload["data"]["stage"] == Stage.VALIDATE.value
 
 
-def test_start_already_cancelled_job_returns_queue_busy(settings: Settings) -> None:
+def test_start_already_cancelled_job_returns_queue_busy(
+    settings: Settings, tmp_path: Path
+) -> None:
     """POST /queue/start on a terminal job is an illegal transition."""
 
     async def scenario() -> tuple[int, dict[str, Any]]:
         async with _client(settings) as client:
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             job = _seed_job(video_id, status_value=JobStatus.CANCELLED.value)
             response = await client.post(
                 "/api/v1/queue/start", json={"job_id": str(job.id)}
@@ -197,13 +213,13 @@ def test_all_queue_actions_return_job_not_found_for_unknown_job(
 
 
 def test_pause_resume_retry_on_created_job_return_queue_busy(
-    settings: Settings,
+    settings: Settings, tmp_path: Path
 ) -> None:
     """Pause/resume/retry are illegal on a job that never left ``created``."""
 
     async def scenario() -> list[tuple[int, dict[str, Any]]]:
         async with _client(settings) as client:
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             results = []
             for action in ("pause", "resume", "retry"):
                 job = _seed_job(video_id, status_value=JobStatus.CREATED.value)
@@ -223,12 +239,12 @@ def test_pause_resume_retry_on_created_job_return_queue_busy(
 # -- POST /queue/cancel --------------------------------------------------
 
 
-def test_cancel_created_job_succeeds(settings: Settings) -> None:
+def test_cancel_created_job_succeeds(settings: Settings, tmp_path: Path) -> None:
     """POST /queue/cancel cancels a job that never started running."""
 
     async def scenario() -> tuple[int, dict[str, Any]]:
         async with _client(settings) as client:
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             job = _create_job(video_id)
             response = await client.post(
                 "/api/v1/queue/cancel", json={"job_id": str(job.id)}
@@ -241,12 +257,14 @@ def test_cancel_created_job_succeeds(settings: Settings) -> None:
     assert payload == {"success": True, "data": None, "meta": {}}
 
 
-def test_cancel_already_cancelled_job_returns_queue_busy(settings: Settings) -> None:
+def test_cancel_already_cancelled_job_returns_queue_busy(
+    settings: Settings, tmp_path: Path
+) -> None:
     """A second cancel of the same job is an illegal transition."""
 
     async def scenario() -> tuple[int, dict[str, Any]]:
         async with _client(settings) as client:
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             job = _seed_job(video_id, status_value=JobStatus.CANCELLED.value)
             response = await client.post(
                 "/api/v1/queue/cancel", json={"job_id": str(job.id)}
@@ -262,12 +280,14 @@ def test_cancel_already_cancelled_job_returns_queue_busy(settings: Settings) -> 
 # -- POST /queue/resume, /queue/retry ------------------------------------
 
 
-def test_resume_paused_job_returns_to_waiting(settings: Settings) -> None:
+def test_resume_paused_job_returns_to_waiting(
+    settings: Settings, tmp_path: Path
+) -> None:
     """POST /queue/resume moves a paused job back to waiting."""
 
     async def scenario() -> tuple[int, dict[str, Any]]:
         async with _client(settings) as client:
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             job = _seed_job(video_id, status_value=JobStatus.PAUSED.value)
             response = await client.post(
                 "/api/v1/queue/resume", json={"job_id": str(job.id)}
@@ -280,12 +300,14 @@ def test_resume_paused_job_returns_to_waiting(settings: Settings) -> None:
     assert payload["data"]["status"] == JobStatus.WAITING.value
 
 
-def test_retry_failed_job_returns_to_waiting(settings: Settings) -> None:
+def test_retry_failed_job_returns_to_waiting(
+    settings: Settings, tmp_path: Path
+) -> None:
     """POST /queue/retry requeues a failed job regardless of error classification."""
 
     async def scenario() -> tuple[int, dict[str, Any]]:
         async with _client(settings) as client:
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             job = _seed_job(
                 video_id,
                 status_value=JobStatus.FAILED.value,
@@ -305,7 +327,9 @@ def test_retry_failed_job_returns_to_waiting(settings: Settings) -> None:
 # -- GET /queue/status ----------------------------------------------------
 
 
-def test_queue_status_reports_counts_by_status(settings: Settings) -> None:
+def test_queue_status_reports_counts_by_status(
+    settings: Settings, tmp_path: Path
+) -> None:
     """GET /queue/status summarizes job counts without disturbing the queue.
 
     Every seeded status here is one the scheduler never auto-selects
@@ -315,7 +339,7 @@ def test_queue_status_reports_counts_by_status(settings: Settings) -> None:
 
     async def scenario() -> dict[str, Any]:
         async with _client(settings) as client:
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             _seed_job(video_id, status_value=JobStatus.CREATED.value)
             _seed_job(video_id, status_value=JobStatus.PAUSED.value)
             _seed_job(video_id, status_value=JobStatus.FAILED.value, error_code="X")
@@ -341,13 +365,13 @@ def test_queue_status_reports_counts_by_status(settings: Settings) -> None:
 
 
 def test_list_jobs_returns_every_job_and_supports_status_filter(
-    settings: Settings,
+    settings: Settings, tmp_path: Path
 ) -> None:
     """GET /jobs lists every job; ?status= filters to the ADR-0008 vocabulary."""
 
     async def scenario() -> tuple[str, str, list[dict[str, Any]], list[dict[str, Any]]]:
         async with _client(settings) as client:
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             created = _seed_job(video_id, status_value=JobStatus.CREATED.value)
             failed = _seed_job(
                 video_id, status_value=JobStatus.FAILED.value, error_code="TIMEOUT"
@@ -371,12 +395,12 @@ def test_list_jobs_returns_every_job_and_supports_status_filter(
     assert failed_jobs[0]["error_code"] == "TIMEOUT"
 
 
-def test_get_job_returns_stored_job(settings: Settings) -> None:
+def test_get_job_returns_stored_job(settings: Settings, tmp_path: Path) -> None:
     """A seeded job is retrievable by its identifier."""
 
     async def scenario() -> tuple[str, int, dict[str, Any]]:
         async with _client(settings) as client:
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             job = _seed_job(video_id, status_value=JobStatus.CREATED.value)
             response = await client.get(f"/api/v1/jobs/{job.id}")
         return str(job.id), response.status_code, response.json()
@@ -406,13 +430,13 @@ def test_get_missing_job_returns_not_found(settings: Settings) -> None:
 
 
 def test_get_job_stages_returns_every_completed_checkpoint(
-    settings: Settings,
+    settings: Settings, tmp_path: Path
 ) -> None:
     """A completed job's stage checkpoints cover the full pipeline order."""
 
     async def scenario() -> list[dict[str, Any]]:
         async with _client(settings) as client:
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             job = _create_job(video_id)
             await client.post("/api/v1/queue/start", json={"job_id": str(job.id)})
             await _wait_for_event("job.completed", job_id=job.id)
@@ -440,13 +464,13 @@ def test_get_job_stages_missing_job_returns_not_found(settings: Settings) -> Non
 
 
 def test_get_job_logs_lists_stage_history_for_completed_job(
-    settings: Settings,
+    settings: Settings, tmp_path: Path
 ) -> None:
     """A completed job's logs cover one entry per completed stage."""
 
     async def scenario() -> list[dict[str, Any]]:
         async with _client(settings) as client:
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             job = _create_job(video_id)
             await client.post("/api/v1/queue/start", json={"job_id": str(job.id)})
             await _wait_for_event("job.completed", job_id=job.id)
@@ -460,13 +484,13 @@ def test_get_job_logs_lists_stage_history_for_completed_job(
 
 
 def test_get_job_logs_includes_terminal_error_for_failed_job(
-    settings: Settings,
+    settings: Settings, tmp_path: Path
 ) -> None:
     """A failed job's logs include its terminal error message."""
 
     async def scenario() -> list[dict[str, Any]]:
         async with _client(settings) as client:
-            video_id = _seed_video()
+            video_id = _seed_video(tmp_path)
             job = _seed_job(
                 video_id,
                 status_value=JobStatus.FAILED.value,

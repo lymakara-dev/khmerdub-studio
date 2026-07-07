@@ -57,8 +57,20 @@ def database(tmp_path: Path) -> Generator[None]:
     dispose_database()
 
 
-def _seed_video() -> UUID:
-    """Persist a project and one video, returning the video's id."""
+def _seed_video(tmp_path: Path) -> UUID:
+    """Persist a project and one video, returning the video's id.
+
+    ``source_path`` points at a real, readable file under ``tmp_path``
+    (Phase 8, ADR-0010): the real ``ValidateWorker`` now sits in
+    ``default_stage_registry()`` and confirms the source file actually
+    exists, so a placeholder path like the pre-Phase-8 fixture would fail
+    every test that runs the default registry starting from
+    ``Stage.VALIDATE``. ``audio_codec`` is left ``None`` (the ``Video``
+    default) so the real ``ExtractAudioWorker`` skips ffmpeg work entirely
+    for these scheduler-focused tests.
+    """
+    source_path = tmp_path / "episode.mp4"
+    source_path.write_bytes(b"not-real-media")
     with session_scope() as session:
         project = SqliteProjectRepository(session).save(
             Project(name="Demo", root_path="/projects/demo")
@@ -67,7 +79,7 @@ def _seed_video() -> UUID:
             Video(
                 project_id=project.id,
                 filename="episode.mp4",
-                source_path="/projects/demo/episode.mp4",
+                source_path=str(source_path),
                 width=1920,
                 height=1080,
                 fps=29.97,
@@ -196,9 +208,11 @@ async def _run_scheduler(
         await scheduler.stop()
 
 
-def test_full_pipeline_run_persists_every_stage_and_completes() -> None:
-    """A job with no-op stages runs all nine stages and completes."""
-    video_id = _seed_video()
+def test_full_pipeline_run_persists_every_stage_and_completes(
+    tmp_path: Path,
+) -> None:
+    """A job runs all nine stages (two real, seven no-op) and completes."""
+    video_id = _seed_video(tmp_path)
     job = _make_waiting_job(video_id)
     scheduler, events = _make_scheduler()
 
@@ -229,9 +243,9 @@ def test_full_pipeline_run_persists_every_stage_and_completes() -> None:
     assert event_names.count("stage.completed") == len(STAGE_ORDER)
 
 
-def test_scheduler_selects_highest_priority_job_first() -> None:
+def test_scheduler_selects_highest_priority_job_first(tmp_path: Path) -> None:
     """With one AI slot, the higher-priority waiting job starts first."""
-    video_id = _seed_video()
+    video_id = _seed_video(tmp_path)
     low = _make_waiting_job(video_id, priority=Priority.LOW)
     high = _make_waiting_job(video_id, priority=Priority.HIGH)
     scheduler, events = _make_scheduler(ai_concurrency=1)
@@ -251,9 +265,9 @@ def test_scheduler_selects_highest_priority_job_first() -> None:
     assert started_order == [str(high.id), str(low.id)]
 
 
-def test_ai_concurrency_limit_is_enforced() -> None:
+def test_ai_concurrency_limit_is_enforced(tmp_path: Path) -> None:
     """A second AI-pipeline job never starts while the AI slot is full."""
-    video_id = _seed_video()
+    video_id = _seed_video(tmp_path)
     first = _make_waiting_job(video_id)
     second = _make_waiting_job(video_id)
     gate_worker = _GateWorker(Stage.VALIDATE)
@@ -281,9 +295,9 @@ def test_ai_concurrency_limit_is_enforced() -> None:
     asyncio.run(scenario())
 
 
-def test_ai_and_render_pipelines_run_concurrently() -> None:
+def test_ai_and_render_pipelines_run_concurrently(tmp_path: Path) -> None:
     """An AI-stage job and a render-stage job occupy independent slots."""
-    video_id = _seed_video()
+    video_id = _seed_video(tmp_path)
     with session_scope() as session:
         repository = SqliteJobRepository(session)
         ai_job = repository.save(
@@ -327,9 +341,11 @@ def test_ai_and_render_pipelines_run_concurrently() -> None:
     asyncio.run(scenario())
 
 
-def test_retryable_failure_requeues_until_max_retries_then_fails() -> None:
+def test_retryable_failure_requeues_until_max_retries_then_fails(
+    tmp_path: Path,
+) -> None:
     """A retryable failure requeues automatically, then fails permanently."""
-    video_id = _seed_video()
+    video_id = _seed_video(tmp_path)
     job = _make_waiting_job(video_id)
     registry = default_stage_registry()
     registry.register(_AlwaysFailWorker(Stage.VALIDATE, "TIMEOUT"))
@@ -361,9 +377,9 @@ def test_retryable_failure_requeues_until_max_retries_then_fails() -> None:
     assert len(failed_events) == 3
 
 
-def test_non_retryable_failure_fails_immediately_without_retry() -> None:
+def test_non_retryable_failure_fails_immediately_without_retry(tmp_path: Path) -> None:
     """Invalid media/configuration errors never requeue (part 10)."""
-    video_id = _seed_video()
+    video_id = _seed_video(tmp_path)
     job = _make_waiting_job(video_id)
     registry = default_stage_registry()
     registry.register(_AlwaysFailWorker(Stage.VALIDATE, "INVALID_MEDIA"))
@@ -389,9 +405,11 @@ def test_non_retryable_failure_fails_immediately_without_retry() -> None:
     )
 
 
-def test_render_pipeline_delays_when_resource_manager_denies_capacity() -> None:
+def test_render_pipeline_delays_when_resource_manager_denies_capacity(
+    tmp_path: Path,
+) -> None:
     """A render-stage job stays waiting while the resource manager denies it."""
-    video_id = _seed_video()
+    video_id = _seed_video(tmp_path)
     with session_scope() as session:
         render_job = SqliteJobRepository(session).save(
             Job(

@@ -7,6 +7,7 @@ can exercise the full pipeline shape today.
 """
 
 from backend.app.workers.context import StageContext
+from backend.app.workers.extract_audio_worker import ExtractAudioWorker
 from backend.app.workers.registry import (
     StageNotRegisteredError,
     StageRegistry,
@@ -14,8 +15,10 @@ from backend.app.workers.registry import (
 )
 from backend.app.workers.stage import StageOutcome, StageResult, StageWorker
 from backend.app.workers.test_stage import NoOpStageWorker
+from backend.app.workers.validate_worker import ValidateWorker
 
 __all__ = [
+    "ExtractAudioWorker",
     "NoOpStageWorker",
     "StageContext",
     "StageNotRegisteredError",
@@ -23,5 +26,6 @@ __all__ = [
     "StageRegistry",
     "StageResult",
     "StageWorker",
+    "ValidateWorker",
     "default_stage_registry",
 ]

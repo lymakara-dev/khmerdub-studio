@@ -8,19 +8,28 @@ never blocks the rest of the batch (ADR-0009, partial success).
 """
 
 import logging
+import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
+from backend.app.application.commands.queue import create_job
 from backend.app.application.errors import ProjectNotFoundError, VideoNotFoundError
-from backend.app.domain.entities.video import Video
+from backend.app.config.settings import get_settings
+from backend.app.domain.entities.video import Asset, Video
 from backend.app.infrastructure.database.repositories import (
     SqliteProjectRepository,
     SqliteVideoRepository,
 )
 from backend.app.infrastructure.database.session import session_scope
 from backend.app.infrastructure.ffmpeg.probe import MediaProbeError, probe_media
+from backend.app.infrastructure.ffmpeg.thumbnail import (
+    ThumbnailExtractionError,
+    extract_thumbnail,
+    select_thumbnail_timestamp_ms,
+)
 from backend.app.infrastructure.filesystem.checksum import compute_sha256
 from backend.app.infrastructure.filesystem.path_validation import (
     PathValidationError,
@@ -122,6 +131,10 @@ def import_videos(project_id: UUID, paths: Sequence[str]) -> ImportResult:
 
         imported = repository.add_many(to_persist) if to_persist else []
 
+    for video in imported:
+        _generate_thumbnail(video)
+        _create_job_for_video(video.id)
+
     LOGGER.info(
         "Video import batch complete: requested=%d imported=%d skipped=%d",
         len(paths),
@@ -131,8 +144,66 @@ def import_videos(project_id: UUID, paths: Sequence[str]) -> ImportResult:
     return ImportResult(imported=imported, skipped=skipped)
 
 
+def _media_directory(video_id: UUID) -> Path:
+    """Return ``<data_directory>/media/<video_id>``, created on demand."""
+    media_dir = get_settings().data_directory / "media" / str(video_id)
+    media_dir.mkdir(parents=True, exist_ok=True)
+    return media_dir
+
+
+def _generate_thumbnail(video: Video) -> None:
+    """Generate and persist a video's thumbnail asset (ADR-0010).
+
+    Runs synchronously inside the import call (part 09, alongside the
+    FFprobe validation this command already performs) so the video shows
+    a real thumbnail the moment it is imported. A generation failure is
+    logged and does not fail the import batch — a corrupt-enough file to
+    fail thumbnail extraction after already passing FFprobe validation is
+    an edge case worth not blocking import over.
+    """
+    try:
+        media_dir = _media_directory(video.id)
+        thumbnail_path = media_dir / "thumbnail.jpg"
+        timestamp_ms = select_thumbnail_timestamp_ms(video.duration_ms)
+        extract_thumbnail(
+            Path(video.source_path), thumbnail_path, timestamp_ms=timestamp_ms
+        )
+        with session_scope() as session:
+            SqliteVideoRepository(session).save_asset(
+                Asset(
+                    video_id=video.id,
+                    asset_type="thumbnail",
+                    file_path=str(thumbnail_path),
+                )
+            )
+    except (ThumbnailExtractionError, OSError) as exc:
+        LOGGER.warning(
+            "Thumbnail generation failed for video %s: %s", video.id, exc
+        )
+
+
+def _create_job_for_video(video_id: UUID) -> None:
+    """Create the video's pipeline job, created but not started (ADR-0010).
+
+    A failure here is logged and does not fail the import batch — the
+    video row already committed is a strictly better outcome than losing
+    it over a job-row insert failure.
+    """
+    try:
+        create_job(video_id)
+    except Exception:  # noqa: BLE001 - any failure here must not fail import
+        LOGGER.exception("Job creation failed for video %s", video_id)
+
+
 def delete_video(video_id: UUID) -> None:
-    """Delete a video and its dependent rows atomically."""
+    """Delete a video and its dependent rows atomically.
+
+    Best-effort removes the video's ``media/<video_id>/`` directory of
+    generated assets after the DB transaction commits (ADR-0010): the DB
+    rows are the source of truth, so a filesystem failure here is logged,
+    not raised — a stray directory is a harmless leak, not a correctness
+    problem.
+    """
     with session_scope() as session:
         repository = SqliteVideoRepository(session)
         found = repository.get(video_id) is not None
@@ -140,4 +211,14 @@ def delete_video(video_id: UUID) -> None:
             repository.delete(video_id)
     if not found:
         raise VideoNotFoundError(video_id)
+
+    media_dir = get_settings().data_directory / "media" / str(video_id)
+    try:
+        shutil.rmtree(media_dir, ignore_errors=False)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        LOGGER.warning(
+            "Failed to remove media directory for video %s: %s", video_id, exc
+        )
     LOGGER.info("Video deleted: %s", video_id)
