@@ -105,24 +105,24 @@ Work is split into packages assigned to sub-agents. Packages must respect
 the folder structure in handbook parts 03/05 (`providers/`, `workers/`),
 the stage/vocabulary rulings in ADR-0008, and ADR-0015's rulings.
 
-## WP-1 — TTS Provider Foundation
+## WP-1 — TTS Provider Foundation ✅
 
-* [ ] `backend/app/providers/`: `TTSProvider` ABC
+* [x] `backend/app/providers/`: `TTSProvider` ABC
   (`synthesize(text: str) -> SynthesizedAudio`, a frozen dataclass
   carrying raw PCM samples + sample rate), `TtsUnavailableError`
   (mirroring `ModelUnavailableError`/`DiarizationUnavailableError`/
   `TranslationUnavailableError`'s shape), registered in the existing
   registry (`ProviderCategory.TTS`)
-* [ ] `transformers` pinned in `pyproject.toml` (verified no version
+* [x] `transformers` pinned in `pyproject.toml` (verified no version
   conflict with existing `faster-whisper`/`pyannote.audio` pins);
   `MmsTtsProvider` with lazy lock-guarded model load (`asyncio.to_thread`,
   same pattern as `FasterWhisperProvider`), CUDA→CPU fallback, an
   injectable model factory; a stdlib `wave`-based WAV writer (mirroring
   Phase 8's `waveform.py` reading conventions in reverse) turning the
   model's raw float samples into a real WAV file
-* [ ] `Settings.mms_tts_model`/`mms_tts_device` (defaults
+* [x] `Settings.mms_tts_model`/`mms_tts_device` (defaults
   `facebook/mms-tts-khm`/`auto`)
-* [ ] Tests: provider contract against a fake model (correct sample
+* [x] Tests: provider contract against a fake model (correct sample
   rate/duration, WAV file written and readable), lazy-load/idempotence,
   CUDA-fallback path, model/inference failure raises
   `TtsUnavailableError`, registry resolution — no test ever loads the
@@ -1738,6 +1738,84 @@ Phase 12 notes:
   an existing field, it does not add a new one) — the Phase 11
   frontend gate (669/669, `tsc -b` clean, oxlint clean) is unchanged
   and still the current state of the frontend suite.
+
+Phase 13 notes:
+
+* Scope derivation: ROADMAP v2.0 names the phase; scope comes from
+  IMPLEMENTATION_SPEC.md's "Phase 10" (its older numbering — see
+  Risks): providers XTTS local, ElevenLabs/Google TTS cloud, DoD
+  "Natural Khmer speech generated." The `tts_outputs`/`voice_assignments`
+  tables, entities, and repository methods already exist from Phase 4
+  — this phase is the first to write to `tts_outputs`; `voice_assignments`
+  stays unwritten (see ADR-0015 rulings).
+* A materially more serious provider gap than Phase 10's Pyannote token
+  issue surfaced before any code was written, and was worked through
+  with the user across two rounds of questions rather than decided
+  unilaterally:
+  * Verified directly (not assumed): part 23's recommended local
+    provider, XTTS, does not officially support Khmer at all (17
+    trained languages, Khmer absent); `espeak-ng` (present since Phase
+    9) also has no Khmer dictionary installed in this environment.
+  * Presented four options (ship XTTS via cross-lingual cloning anyway
+    / build the provider layer now and defer a real engine / user
+    already has a solution in mind / hold off to research further);
+    user initially chose ship-XTTS-anyway.
+  * Lead's own further research (checking `coqui-tts`'s dependency
+    tree) surfaced `facebook/mms-tts-khm` — a Hugging Face VITS model
+    genuinely trained on Khmer — as a better-fitting alternative, with
+    its own real tradeoff (CC-BY-NC-4.0 non-commercial license, single
+    voice, no cloning) surfaced back to the user in a second round;
+    user chose MMS-TTS as the primary/sole provider, accepting the
+    license risk for the project's current non-commercial phase.
+* Lead rulings on the open design questions, recorded as ADR-0015
+  (Text-to-Speech: MMS-TTS Khmer Provider, Non-Commercial License Risk,
+  and Deferred Voice Selection):
+  * **License risk accepted, not silently absorbed**: documented in
+    the ADR, in TASKS.md Risks, in `Settings`'s inline code comment,
+    and in project memory — must be revisited before any commercial
+    release decision.
+  * Voice Selection (part 07 Stage 12) explicitly not built —
+    MMS-TTS's single voice means there is nothing to select among yet;
+    `VoiceAssignment` stays unwritten.
+  * Per-segment (not batched) synthesis — VITS has no cross-segment
+    batching benefit the way one LLM call over a JSON array does.
+  * No graceful degrade (matching ADR-0013's translation posture, not
+    ADR-0012's diarization posture) — an incomplete dub isn't usable.
+  * `GET /transcripts/{id}/tts-outputs` reuses ADR-0010's base64
+    asset-delivery convention exactly, rather than inventing a new
+    delivery mechanism.
+* WP-1 reviewed and accepted (`d209285`). Lead rulings:
+  * `SynthesizedAudio.samples` as already-converted `tuple[int, ...]`
+    (16-bit PCM), not raw float/numpy — accepted; keeps
+    `wav_writer.write_wav`'s contract engine-agnostic and the result
+    trivially testable, and the float→int16 conversion lives once, at
+    the provider (the source of the [-1,1] float convention), not
+    duplicated by every consumer.
+  * Provider returns raw samples only; `write_wav` is a fully
+    independent, provider-agnostic helper — correctly matches ADR-0015's
+    "stage worker writes the file" ruling, ready for WP-2 to import
+    directly.
+  * `transformers==4.57.6` ships `py.typed` (confirmed directly, not
+    assumed) — no blanket module override needed, unlike
+    `faster-whisper`/`pyannote.audio`; one narrow function-level
+    `# type: ignore[no-untyped-call]` on `AutoTokenizer.from_pretrained`
+    itself (which carries no annotations even though the package
+    overall is typed) — accepted as the correctly-scoped fix, not a
+    blanket workaround.
+  * Device resolution adapted from `FasterWhisperProvider`'s "auto"-
+    native handling to plain PyTorch's stricter vocabulary (`"auto"`/
+    `"cuda"` both first-attempt literal `"cuda"`, fall back to `"cpu"`)
+    — accepted, same CUDA→CPU fallback posture, correctly adapted to a
+    different underlying device API.
+  * Real-model sanity check (not part of the pytest suite) synthesized
+    a real Khmer sentence from the actual downloaded checkpoint,
+    written via `write_wav`, and independently verified with `ffprobe`
+    as a valid 16 kHz mono WAV of plausible duration — the strongest
+    verification available for a provider foundation WP, mirroring
+    Phase 9/11's own real-model sanity-check precedent.
+* WP-1 quality gate (lead-verified independently, not just implementer-
+  reported): `ruff` clean, `mypy` (canonical scope, 124 files) clean,
+  `pytest` 333 passed — rerun twice by the lead, no flakiness.
 
 Do not store permanent documentation here.
 
