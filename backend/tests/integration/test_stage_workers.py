@@ -917,7 +917,12 @@ def test_speaker_worker_fails_when_job_record_missing() -> None:
 
 
 class FakeTranslationProvider(TranslationProvider):
-    """Returns a canned ``translate_batch`` result, or raises a canned error."""
+    """Returns canned ``translate_batch``/``refine_batch`` results or errors.
+
+    ``refine_batch_calls`` counts invocations so a test can assert
+    refinement was never attempted (e.g. when translation itself fails,
+    ADR-0014's ruling that refinement must not even be tried).
+    """
 
     id = "fake-translation"
     name = "Fake Translation"
@@ -926,9 +931,14 @@ class FakeTranslationProvider(TranslationProvider):
         self,
         batch_result: tuple[str, ...] | None = None,
         error: TranslationUnavailableError | None = None,
+        refine_result: tuple[str, ...] | None = None,
+        refine_error: TranslationUnavailableError | None = None,
     ) -> None:
         self._batch_result = batch_result
         self._error = error
+        self._refine_result = refine_result
+        self._refine_error = refine_error
+        self.refine_batch_calls = 0
 
     async def initialize(self) -> None:
         """No-op: the fake has nothing to prepare."""
@@ -957,12 +967,16 @@ class FakeTranslationProvider(TranslationProvider):
         return self._batch_result
 
     async def refine(self, text: str) -> str:
-        """Unused: this worker predates refinement (ADR-0014, WP-2)."""
+        """Unused by the worker (it only calls ``refine_batch``)."""
         raise NotImplementedError
 
     async def refine_batch(self, texts: Sequence[str]) -> tuple[str, ...]:
-        """Unused: this worker predates refinement (ADR-0014, WP-2)."""
-        raise NotImplementedError
+        """Return the canned refine result, or raise the canned error."""
+        self.refine_batch_calls += 1
+        if self._refine_error is not None:
+            raise self._refine_error
+        assert self._refine_result is not None
+        return self._refine_result
 
     async def supported_languages(self) -> tuple[str, ...]:
         """Report the fixed Khmer-only claim (ADR-0013)."""
@@ -1004,9 +1018,20 @@ def _run_translation_worker(
 def test_translation_worker_persists_one_translation_per_segment(
     tmp_path: Path,
 ) -> None:
-    """A successful run persists one ``Translation`` row per segment, in order."""
+    """A successful run persists one ``Translation`` row per segment, in order.
+
+    ``refine_result`` is supplied equal to ``batch_result`` here: this
+    test's intent is the per-segment persistence mechanics (ordering,
+    ``source_text``, ``provider``, ``reviewed``), not refinement itself
+    (that gets its own dedicated tests below), so keeping the refined
+    and unrefined values identical keeps these assertions unchanged from
+    Phase 11.
+    """
     _video_id, job_id, transcript_id = _seed_translatable_video(tmp_path)
-    provider = FakeTranslationProvider(batch_result=("សួសតី", "ពិភពវាតេលាក"))
+    provider = FakeTranslationProvider(
+        batch_result=("សួសតី", "ពិភពវាតេលាក"),
+        refine_result=("សួសតី", "ពិភពវាតេលាក"),
+    )
 
     result, progress_calls = _run_translation_worker(provider, job_id)
 
@@ -1040,7 +1065,66 @@ def test_translation_worker_persists_one_translation_per_segment(
         assert translation.reviewed is False
     assert result.metadata_json is not None
     metadata = json.loads(result.metadata_json)
-    assert metadata == {"translated_count": 2}
+    assert metadata == {"translated_count": 2, "refined": True}
+
+
+def test_translation_worker_persists_refined_text_not_raw_translation(
+    tmp_path: Path,
+) -> None:
+    """When refinement succeeds, the *refined* text is what gets persisted.
+
+    ``batch_result`` and ``refine_result`` are deliberately distinct so
+    the test can tell which one actually landed in the database
+    (ADR-0014: only the final, refined text is ever persisted).
+    """
+    _video_id, job_id, transcript_id = _seed_translatable_video(tmp_path)
+    provider = FakeTranslationProvider(
+        batch_result=("raw-1", "raw-2"),
+        refine_result=("refined-1", "refined-2"),
+    )
+
+    result, _progress_calls = _run_translation_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        translations = SqliteTranslationRepository(session).list_for_transcript(
+            transcript_id
+        )
+    assert {t.translated_text for t in translations} == {"refined-1", "refined-2"}
+    assert result.metadata_json is not None
+    metadata = json.loads(result.metadata_json)
+    assert metadata == {"translated_count": 2, "refined": True}
+
+
+def test_translation_worker_degrades_to_unrefined_when_refinement_fails(
+    tmp_path: Path,
+) -> None:
+    """A refinement failure persists the unrefined translation, still COMPLETED.
+
+    ADR-0014's graceful-degrade: unlike a translation failure, a
+    refinement failure never fails the stage. The unrefined text
+    (``batch_result``) is what should land in the database, not
+    whatever ``refine_batch`` would have returned had it succeeded.
+    """
+    _video_id, job_id, transcript_id = _seed_translatable_video(tmp_path)
+    provider = FakeTranslationProvider(
+        batch_result=("raw-1", "raw-2"),
+        refine_error=TranslationUnavailableError("ollama unreachable"),
+    )
+
+    result, _progress_calls = _run_translation_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert result.error_code is None
+    with session_scope() as session:
+        translations = SqliteTranslationRepository(session).list_for_transcript(
+            transcript_id
+        )
+    assert len(translations) == 2
+    assert {t.translated_text for t in translations} == {"raw-1", "raw-2"}
+    assert result.metadata_json is not None
+    metadata = json.loads(result.metadata_json)
+    assert metadata == {"translated_count": 2, "refined": False}
 
 
 def test_translation_worker_rerun_replaces_prior_translations(
@@ -1048,8 +1132,14 @@ def test_translation_worker_rerun_replaces_prior_translations(
 ) -> None:
     """A re-run deletes the prior translations; only the new set survives."""
     _video_id, job_id, transcript_id = _seed_translatable_video(tmp_path)
-    first_provider = FakeTranslationProvider(batch_result=("first-1", "first-2"))
-    second_provider = FakeTranslationProvider(batch_result=("second-1", "second-2"))
+    first_provider = FakeTranslationProvider(
+        batch_result=("first-1", "first-2"),
+        refine_result=("first-refined-1", "first-refined-2"),
+    )
+    second_provider = FakeTranslationProvider(
+        batch_result=("second-1", "second-2"),
+        refine_result=("second-refined-1", "second-refined-2"),
+    )
 
     first_result, _calls = _run_translation_worker(first_provider, job_id)
     assert first_result.outcome is StageOutcome.COMPLETED
@@ -1057,7 +1147,10 @@ def test_translation_worker_rerun_replaces_prior_translations(
         first_translations = SqliteTranslationRepository(
             session
         ).list_for_transcript(transcript_id)
-    assert {t.translated_text for t in first_translations} == {"first-1", "first-2"}
+    assert {t.translated_text for t in first_translations} == {
+        "first-refined-1",
+        "first-refined-2",
+    }
 
     second_result, _calls = _run_translation_worker(second_provider, job_id)
 
@@ -1067,7 +1160,10 @@ def test_translation_worker_rerun_replaces_prior_translations(
             transcript_id
         )
     assert len(translations) == 2
-    assert {t.translated_text for t in translations} == {"second-1", "second-2"}
+    assert {t.translated_text for t in translations} == {
+        "second-refined-1",
+        "second-refined-2",
+    }
     assert {t.id for t in translations}.isdisjoint(
         {t.id for t in first_translations}
     )
@@ -1076,7 +1172,13 @@ def test_translation_worker_rerun_replaces_prior_translations(
 def test_translation_worker_provider_failure_is_a_real_stage_failure(
     tmp_path: Path,
 ) -> None:
-    """A provider failure fails the stage; nothing partially persists (ADR-0013)."""
+    """A provider failure fails the stage; nothing partially persists (ADR-0013).
+
+    Also asserts refinement is never attempted when translation itself
+    fails (ADR-0014): ``refine_batch_calls`` staying at zero proves the
+    worker never even reached the refinement call, not just that the
+    end state happens to look right.
+    """
     _video_id, job_id, transcript_id = _seed_translatable_video(tmp_path)
     provider = FakeTranslationProvider(
         error=TranslationUnavailableError("ollama unreachable")
@@ -1086,6 +1188,7 @@ def test_translation_worker_provider_failure_is_a_real_stage_failure(
 
     assert result.outcome is StageOutcome.FAILED
     assert result.error_code == "PROVIDER_UNAVAILABLE"
+    assert provider.refine_batch_calls == 0
     with session_scope() as session:
         translations = SqliteTranslationRepository(session).list_for_transcript(
             transcript_id

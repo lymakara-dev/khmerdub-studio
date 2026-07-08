@@ -1,28 +1,43 @@
-"""Real ``translation`` stage worker (ADR-0013, Phase 11 WP-2).
+"""Real ``translation`` stage worker (ADR-0013, ADR-0014, Phase 11 WP-2 /
+Phase 12 WP-2).
 
 Batch-translates the video's canonical transcript (Phase 9's "first is
 canonical" posture, reused verbatim by ``SpeakerDetectionWorker``) into
-Khmer through the injected ``TranslationProvider`` and persists one
-``Translation`` row per segment — the first writes to the Phase 4
-``translations`` table. A video with no transcript (silent video, Phase
-9's own skip) or a transcript with zero segments (VAD found no speech)
-both complete the stage normally with nothing to translate, continuing
-the established skip chain.
+Khmer through the injected ``TranslationProvider``, then runs a second,
+in-stage refinement pass (ADR-0014: grammar correction, consistent
+terminology, more natural phrasing, brand-name preservation) over the
+translated text before persisting one ``Translation`` row per segment —
+the first writes to the Phase 4 ``translations`` table. A video with no
+transcript (silent video, Phase 9's own skip) or a transcript with zero
+segments (VAD found no speech) both complete the stage normally with
+nothing to translate, continuing the established skip chain.
 
 Unlike ``SpeakerDetectionWorker``'s diarization-unavailable fallback,
-translation draws no such graceful-degrade line (ADR-0013): a
-``TranslationUnavailableError`` maps to a real, retryable stage failure
-(``PROVIDER_UNAVAILABLE``) with nothing persisted from the run — an
-untranslated job cannot usefully proceed, so the existing retry
-mechanism, not a same-run degrade, is how the user recovers.
+translation itself draws no graceful-degrade line (ADR-0013): a
+``TranslationUnavailableError`` from ``translate_batch`` maps to a real,
+retryable stage failure (``PROVIDER_UNAVAILABLE``) with nothing
+persisted from the run — an untranslated job cannot usefully proceed, so
+the existing retry mechanism, not a same-run degrade, is how the user
+recovers. Refinement never runs at all when translation itself fails.
+
+Refinement, by contrast, degrades gracefully (ADR-0014, a deliberate
+divergence from ADR-0013's own posture): when ``refine_batch`` raises
+``TranslationUnavailableError``, the stage logs a warning and persists
+the unrefined machine translation instead, still completing normally —
+a refinement failure still leaves a usable translation on the table,
+unlike a translation failure which leaves nothing. Only the final
+(refined, or unrefined on degrade) text is ever persisted as
+``Translation.translated_text``; the pre-refinement text is not
+separately stored anywhere (ADR-0014).
 
 A re-run deletes the transcript's existing ``Translation`` rows before
 inserting the new set, in the same transaction — a simple
 delete-then-insert, not the RESTRICT-ordering dance ADR-0012 needed for
 speakers (nothing yet references ``translations.id`` except
 ``tts_outputs``, which has no writer until Phase 13). DB work is bridged
-through ``asyncio.to_thread`` like the other real workers; the provider's
-``translate_batch`` is already async and bridges its own I/O.
+through ``asyncio.to_thread`` like the other real workers; the
+provider's ``translate_batch``/``refine_batch`` are already async and
+bridge their own I/O.
 """
 
 import asyncio
@@ -176,26 +191,44 @@ class TranslationWorker(StageWorker):
                 error_code=_PROVIDER_UNAVAILABLE,
                 error_message=exc.reason,
             )
-        context.report_progress(0.8)
+        context.report_progress(0.7)
+
+        refined = True
+        try:
+            final_texts = await self._provider.refine_batch(translated_texts)
+        except TranslationUnavailableError as exc:
+            LOGGER.warning(
+                "Translation stage refinement pass failed for job %s, "
+                "falling back to the unrefined translation: %s",
+                context.job_id,
+                exc.reason,
+            )
+            refined = False
+            final_texts = translated_texts
+        context.report_progress(0.9)
 
         translated_count = await asyncio.to_thread(
             _replace_translations,
             transcript_id,
             segments,
-            translated_texts,
+            final_texts,
             self._provider.id,
         )
         context.report_progress(1.0)
         LOGGER.info(
-            "Translation stage completed for job %s: %d segments translated",
+            "Translation stage completed for job %s: %d segments translated, "
+            "refined=%s",
             context.job_id,
             translated_count,
+            refined,
         )
         return StageResult(
             outcome=StageOutcome.COMPLETED,
             duration_ms=_elapsed_ms(start),
             provider=self._provider.id,
-            metadata_json=json.dumps({"translated_count": translated_count}),
+            metadata_json=json.dumps(
+                {"translated_count": translated_count, "refined": refined}
+            ),
         )
 
 
