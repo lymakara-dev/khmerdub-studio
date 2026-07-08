@@ -85,20 +85,20 @@ Work is split into packages assigned to sub-agents. Packages must respect
 the folder structure in handbook parts 03/05 (`providers/`, `workers/`),
 the stage/vocabulary rulings in ADR-0008, and ADR-0013's rulings.
 
-## WP-1 — Schema Migration & Translation Provider Foundation
+## WP-1 — Schema Migration & Translation Provider Foundation ✅
 
-* [ ] New Alembic migration: `translations.segment_id` (`UUID`,
+* [x] New Alembic migration: `translations.segment_id` (`UUID`,
   `NOT NULL`, `restrict_foreign_key("transcript_segments.id")`) plus a
   `uq_translations_segment_id` unique constraint; update the `Translation`
   domain entity, ORM model, and `TranslationRepository`/
   `SqliteTranslationRepository` (`save`/`get`/`list_for_transcript`, plus
   whatever a re-run-replace needs — e.g. a `delete_for_transcript` or
   reuse of the existing `delete`) accordingly
-* [ ] `backend/app/providers/`: `TranslationProvider` ABC
+* [x] `backend/app/providers/`: `TranslationProvider` ABC
   (`translate`/`translate_batch`/`supported_languages`/`health_check`),
   typed result models, `TranslationUnavailableError`, registered in the
   existing registry (`ProviderCategory.TRANSLATION`)
-* [ ] `httpx` promoted from dev-only to a main dependency (already
+* [x] `httpx` promoted from dev-only to a main dependency (already
   vetted, already in the lockfile, ships `py.typed` — no mypy override
   needed); `OllamaTranslationProvider` calling `/api/generate` with
   `format: "json"`, embedding part 07's Stage 10 prompt guidelines
@@ -107,7 +107,7 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0013's rulings.
   batch-then-per-segment-fallback on malformed/size-mismatched output;
   `Settings.ollama_host`/`ollama_translation_model` (defaults
   `http://localhost:11434`/`qwen3:14b`)
-* [ ] Tests: provider contract against an injected HTTP transport/fake
+* [x] Tests: provider contract against an injected HTTP transport/fake
   (batch success, per-segment fallback on malformed batch response,
   connection failure and missing-model both raise
   `TranslationUnavailableError`), registry resolution — no test ever
@@ -1370,6 +1370,80 @@ Phase 10 notes:
   scope, 118 files) clean, `pytest` 268 passed; frontend `npm test`
   650/650, `tsc -b` clean, oxlint clean (pre-existing `button.tsx`
   warning only).
+
+Phase 11 notes:
+
+* Scope derivation: ROADMAP v2.0 names the phase; scope comes from
+  IMPLEMENTATION_SPEC.md's "Phase 8" (its older numbering — see Risks):
+  providers Gemini/OpenAI cloud, Ollama+Qwen3/Gemma local, DoD "Natural
+  Khmer translation produced." Khmer Refinement (part 07 Stage 11) is
+  explicitly out of scope — a separate, later Phase 12. The
+  `translations` table, entity, and repository already exist from
+  Phase 4 (Translation as a sibling of Segments/Speakers under
+  Transcript in the part 19 ERD) — this phase is the first to write to
+  it, and implementation surfaced a real gap the original schema never
+  recorded: which segment a translation belongs to.
+* Lead rulings on the open design questions, recorded as ADR-0013
+  (Translation Engine: Segment-Level Schema Extension, Ollama Provider,
+  and Non-Graceful Failure Semantics):
+  * `translations.segment_id` (`NOT NULL`, unique) added via a new
+    migration on the Phase 4 baseline — the same category of
+    post-baseline schema fix as ADR-0007's `last_opened_at` addition,
+    not a departure from precedent.
+  * Ollama (genuinely running in this dev environment, confirmed before
+    writing ADR-0013 — unlike Phase 10's gated Pyannote) is the only
+    shipped provider; Gemini/OpenAI deferred to Phase 18's key storage,
+    same reasoning as every prior phase's cloud-provider deferral.
+  * Batch translation with an internal per-segment fallback on a
+    malformed/size-mismatched response — but a connection failure or
+    missing-model response raises immediately, no fallback attempted
+    (a differently-shaped prompt cannot fix an unreachable host).
+  * **Deliberate divergence from ADR-0012**: no graceful single-result
+    fallback. A translation failure maps to the existing retryable
+    `PROVIDER_UNAVAILABLE` code as a real stage failure — part 07 treats
+    translation as the pipeline's core purpose, unlike diarization's
+    explicitly soft, user-correctable framing.
+  * No auto-pull for a missing/unpulled Ollama model — a multi-gigabyte
+    download should be an explicit, visible user action, not something
+    a queued job triggers silently in the background.
+* WP-1 reviewed and accepted (`2cd0dc9`). Lead rulings:
+  * Migration uses `batch_alter_table` (SQLite can't add a `NOT NULL`
+    column with a new FK via a bare `ALTER TABLE`) — verified by the
+    implementer against a throwaway SQLite file before wiring anything
+    else, and the FK name
+    (`fk_translations_segment_id_transcript_segments`) matches the
+    project's `NAMING_CONVENTION` exactly. Accepted.
+  * `httpx.AsyncClient` with an injectable `transport` parameter
+    (`httpx.MockTransport` in tests) rather than injecting a whole
+    client or factory — accepted; keeps `host`/`model` as the only real
+    config surface and uses httpx's own first-class testing seam
+    directly, exactly as ADR-0013 recommended.
+  * `initialize()` is a true no-op for `OllamaTranslationProvider` —
+    accepted; unlike Whisper/Pyannote there is no client-side model to
+    lazily load, Ollama manages the model server-side.
+  * New `ProviderStatus.UNAVAILABLE` added to `providers/base.py`
+    (previously only `OK` existed) — accepted; the first genuinely
+    networked provider needs a health-check status distinct from a
+    local engine's own load state.
+  * No `TranslatedSegment` wrapper dataclass — `translate_batch` returns
+    a plain `tuple[str, ...]`, accepted since inputs/outputs are already
+    a same-length, same-order string sequence with no extra per-item
+    metadata to carry (unlike diarization's richer per-turn timing).
+  * `delete_for_transcript` needs no RESTRICT-ordering dance (unlike
+    Phase 10's `delete_speakers_for_transcript`) — nothing yet
+    references `translations.id` except `tts_outputs`, which has no
+    writer until Phase 13. Correctly identified and left simple.
+  * Real-Ollama sanity check used `llama3.1:latest` (already pulled)
+    rather than the shipped default `qwen3:14b` (not pulled in this
+    environment) — accepted as a reasonable substitution for a
+    verification-only check; the shipped default remains `qwen3:14b`
+    per part 23's literal recommendation, unaffected by which model
+    happened to be available for this one-off sanity check. Both a
+    successful batch call and a live-triggered per-segment fallback
+    produced correct-looking Khmer output.
+* WP-1 quality gate (lead-verified independently, not just implementer-
+  reported): `ruff` clean, `mypy` (canonical scope, 120 files) clean,
+  `pytest` 291 passed — rerun twice by the lead, no flakiness.
 
 Do not store permanent documentation here.
 
