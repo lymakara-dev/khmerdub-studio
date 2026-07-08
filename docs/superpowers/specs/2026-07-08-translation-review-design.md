@@ -1,0 +1,169 @@
+# Phase 14 Design: Translation Review
+
+Date: 2026-07-08
+Status: Approved (brainstorming), pending implementation plan
+
+## Context
+
+ROADMAP.md's Phase 14 is named "Timeline Editor." IMPLEMENTATION_SPEC.md's
+Definition of Done for this phase is narrower than that name suggests:
+"Timeline editable," with a Build list of Timeline / Waveforms / Speaker
+regions / Subtitle regions. The engineering handbook's aspirational spec
+(`docs/engineering/21-ui-component-specification.md`) describes a much
+larger system: a multi-track drag/split/merge NLE-style timeline (Video /
+Original Audio / Khmer Audio / Subtitle / Speaker Regions tracks) plus a
+separate "Transcript Editor" component (Edit/Approve/Restore/Search/
+Replace) plus a synced video-player preview panel.
+
+Every prior phase (6, 10, 11, 12, 13) deliberately scoped down from the
+handbook's aspirational spec to something concrete rather than building
+the whole vision in one shot. This phase follows the same posture.
+
+Two things already exist in the codebase that anticipate this phase:
+
+* ADR-0010 generates JSON waveform peaks (`{sampleRate, durationMs,
+  peaks: [[min, max], ...]}`, 1000 buckets) specifically because "a
+  fixed-resolution image can't redraw cleanly at arbitrary Timeline
+  (Phase 14) zoom levels, while peak data can," and explicitly defers
+  10-second preview-strip thumbnails "until Phase 14's Timeline actually
+  consumes them."
+* `translations.reviewed` and `translations.glossary_version` columns
+  (ADR-0013) and their API fields already exist, read-only. The API
+  docstring for `TranslationData.reviewed` says it "anticipates the
+  future review workflow." `video-list-item.tsx`'s component doc
+  explicitly lists "no editing, 'mark as reviewed', re-synthesis, or
+  voice-selection UI" as "later-phase concerns."
+
+## Decision: scope
+
+Phase 14 delivers a **translation review & correct workflow**, not a
+visual multi-track timeline editor:
+
+* Editable: Khmer translation text (`translations.translated_text`) and
+  the `reviewed` flag. Source English transcript text and segment
+  timing (`start_ms`/`end_ms`) are NOT editable this phase — correcting
+  ASR output/timing is a transcription-accuracy concern, distinct from
+  translation review.
+* A waveform IS rendered (ADR-0010's peak data was generated for this
+  purpose) as a visual reference with segment/speaker region overlays —
+  but with no click-to-seek, no drag-to-trim, no multi-track layout.
+  This satisfies the Build list's "Waveforms"/"Speaker regions"/
+  "Subtitle regions" items as visual markers rather than an interactive
+  NLE.
+* A full multi-track drag/split/merge timeline, synced video-player
+  preview, and Transcript Editor's Search/Replace/Restore actions are
+  explicitly deferred to a later phase.
+
+## Decision: stale TTS handling
+
+Editing a segment's `translated_text` deletes that segment's
+`TtsOutput` row (a new narrow repository method,
+`delete_tts_output_for_translation`, matching ADR-0015's
+`delete_tts_outputs_for_transcript` "don't touch unrelated rows"
+posture) in the same transaction as the text update. The UI then shows
+"not yet synthesized" for that segment. Re-synthesizing is done by
+re-running the existing `tts` queue stage — no new on-demand synthesis
+endpoint is introduced this phase.
+
+Toggling `reviewed` alone does not affect `TtsOutput`.
+
+## Backend design
+
+New endpoint: `PATCH /transcripts/translations/{translation_id}`,
+mirroring `ProjectUpdateRequest`/`update_project` (Phase 5) exactly —
+partial update via Pydantic's `model_fields_set`, not sentinel values.
+
+```
+TranslationUpdateRequest {
+  translated_text?: str   # non-empty after trim, else 400
+  reviewed?: bool
+}
+```
+
+New domain function `translation_commands.update_translation()`:
+applies the requested field changes; if `translated_text` is present in
+the request, also deletes the segment's `TtsOutput` row via the new
+repository method. Returns the updated `TranslationData` (existing
+response model already has `reviewed`/`glossary_version`, no schema
+change needed there). 404 if the translation id doesn't exist.
+
+No queue/stage involvement — this is a direct CRUD-style write, the
+same category as `update_project`, not a pipeline stage.
+
+## Frontend design
+
+New route `/videos/:videoId/review`, new page `ReviewPage`, new sidebar
+nav entry **"Review"** (not "Timeline" — the name should match what the
+page actually does this phase, not promise timeline/multi-track editing
+that isn't built yet).
+
+Page composition:
+
+* `WaveformViewer` — new component, renders ADR-0010's JSON peaks via
+  `<canvas>`, with colored region overlays per segment (`start_ms`/
+  `end_ms` scaled to canvas width, colored by speaker) sourced from a
+  new `useVideoWaveform` hook that fetches `GET /videos/{id}/assets`
+  (existing endpoint), finds the `waveform` asset, and `JSON.parse`s its
+  decoded base64 payload. No new backend endpoint needed.
+* An editable version of the existing segment list (currently read-only
+  inside `video-list-item.tsx`'s `TranscriptSegmentList`): each row's
+  Khmer translation becomes a `<textarea>` (save on blur via a new
+  `useUpdateTranslation` mutation hook) plus a "Reviewed" checkbox
+  (saves immediately on toggle). The existing inline `<audio controls>`
+  player still renders when a `TtsOutput` exists; after an edit clears
+  it, the row shows "not yet synthesized" instead.
+* `video-list-item.tsx`'s existing expandable transcript panel stays
+  read-only and gains a "Review & Edit" link into the new page, rather
+  than growing further itself — keeps that row's existing "purely
+  presentational" framing intact.
+
+Mutation behavior: `useUpdateTranslation` fires the `PATCH` optimistically
+(React Query `onMutate` updates the cache immediately, rolled back
+`onError`). On success where `translated_text` changed, it also
+invalidates the TTS-outputs query so the row's now-deleted audio
+disappears without a page reload.
+
+## Error handling
+
+* Blank `translated_text` after trim → `400`, surfaced inline on the row
+  via the existing `ErrorBanner`-style pattern (no toast/global
+  notification system exists yet in this app — matches current
+  conventions).
+* Save failure of any kind reverts the optimistic edit.
+* Concurrent multi-client edits are out of scope — single-user desktop
+  app, consistent with every prior phase's posture.
+
+## Testing
+
+* Backend: unit tests for `update_translation` (partial update via
+  `model_fields_set`; `TtsOutput` deleted when text changes; not deleted
+  when only `reviewed` toggles; 404 on unknown id; 400 on blank text)
+  plus one `TestClient` API test, following the existing per-endpoint
+  test file convention.
+* Frontend: `useUpdateTranslation` hook test (optimistic update +
+  rollback); `ReviewPage`/segment-row tests (edit text → PATCH fires
+  with correct payload; toggle reviewed; TTS player disappears after an
+  edit clears its output); `WaveformViewer` test rendering peaks +
+  segment region overlays from fixture data.
+* Live check: same CDP-driven technique used in Phases 10–13. Since the
+  synthetic test video produces zero real segments, the review
+  workflow's actual behavior is verified via the direct-component path:
+  a real `update_translation()` call against a real DB row, confirming
+  the `TtsOutput` row is actually deleted and the API response reflects
+  the edit — the same compensating technique used every phase since 8.
+
+## Explicitly out of scope (deferred to a later phase)
+
+* Editing source English transcript text or segment timing
+  (`start_ms`/`end_ms`).
+* Multi-track drag/split/merge timeline editing (Video / Original Audio
+  / Khmer Audio / Subtitle tracks as separate draggable tracks).
+* Synced video-player preview panel.
+* Click-to-seek/scrub on the waveform.
+* Search/Replace across segments, "Restore" (undo) of a translation
+  edit.
+* On-demand re-synthesis triggered directly from the review page (use
+  the existing `tts` queue stage instead).
+* Voice selection / re-synthesis with alternate voices (still blocked
+  on MMS-TTS's single-voice limitation, per ADR-0015 — unrelated to
+  this phase).
