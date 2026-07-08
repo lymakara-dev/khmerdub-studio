@@ -11,7 +11,7 @@ mocks").
 
 import asyncio
 import json
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -28,6 +28,7 @@ from backend.app.infrastructure.database.repositories import (
     SqliteJobRepository,
     SqliteProjectRepository,
     SqliteTranscriptRepository,
+    SqliteTranslationRepository,
     SqliteVideoRepository,
 )
 from backend.app.infrastructure.database.session import (
@@ -48,17 +49,20 @@ from backend.app.providers.exceptions import (
     ModelUnavailableError,
     ProviderError,
     TranscriptionError,
+    TranslationUnavailableError,
 )
 from backend.app.providers.speech import (
     SpeechProvider,
     TranscriptionResult,
     TranscriptionSegment,
 )
+from backend.app.providers.translation import TranslationProvider
 from backend.app.workers.context import StageContext
 from backend.app.workers.extract_audio_worker import ExtractAudioWorker
 from backend.app.workers.speaker_detection_worker import SpeakerDetectionWorker
 from backend.app.workers.speech_recognition_worker import SpeechRecognitionWorker
 from backend.app.workers.stage import StageOutcome, StageResult
+from backend.app.workers.translation_worker import TranslationWorker
 from backend.app.workers.validate_worker import ValidateWorker
 
 
@@ -904,6 +908,222 @@ def test_speaker_worker_fails_when_job_record_missing() -> None:
     provider = FakeDiarizationProvider()
 
     result, _progress_calls = _run_speaker_worker(provider, uuid4())
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "INVALID_MEDIA"
+
+
+# -- TranslationWorker --------------------------------------------------------
+
+
+class FakeTranslationProvider(TranslationProvider):
+    """Returns a canned ``translate_batch`` result, or raises a canned error."""
+
+    id = "fake-translation"
+    name = "Fake Translation"
+
+    def __init__(
+        self,
+        batch_result: tuple[str, ...] | None = None,
+        error: TranslationUnavailableError | None = None,
+    ) -> None:
+        self._batch_result = batch_result
+        self._error = error
+
+    async def initialize(self) -> None:
+        """No-op: the fake has nothing to prepare."""
+
+    async def health_check(self) -> ProviderHealth:
+        """Report a healthy fake engine."""
+        return ProviderHealth(
+            status=ProviderStatus.OK,
+            version="0.0",
+            model="fake",
+            model_loaded=True,
+        )
+
+    async def shutdown(self) -> None:
+        """No-op: the fake holds no resources."""
+
+    async def translate(self, text: str) -> str:
+        """Unused by the worker (it only calls ``translate_batch``)."""
+        raise NotImplementedError
+
+    async def translate_batch(self, texts: Sequence[str]) -> tuple[str, ...]:
+        """Return the canned batch result, or raise the canned error."""
+        if self._error is not None:
+            raise self._error
+        assert self._batch_result is not None
+        return self._batch_result
+
+    async def supported_languages(self) -> tuple[str, ...]:
+        """Report the fixed Khmer-only claim (ADR-0013)."""
+        return ("km",)
+
+
+def _seed_translatable_video(
+    tmp_path: Path,
+    segments: list[tuple[int, int, str]] | None = None,
+) -> tuple[UUID, UUID, UUID]:
+    """Seed a video + job + transcript+segments, return their ids."""
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec="aac")
+    job_id = _seed_job(video_id, stage=Stage.TRANSLATION)
+    transcript_id = _seed_transcript(
+        video_id,
+        _DEFAULT_SPEAKER_SEGMENTS if segments is None else segments,
+    )
+    return video_id, job_id, transcript_id
+
+
+def _run_translation_worker(
+    provider: TranslationProvider, job_id: UUID
+) -> tuple[StageResult, list[float]]:
+    """Run the worker recording every progress call."""
+    progress_calls: list[float] = []
+    context = StageContext(
+        job_id=job_id,
+        stage=Stage.TRANSLATION,
+        attempt=1,
+        report_progress=progress_calls.append,
+        is_cancelled=lambda: False,
+    )
+    result = asyncio.run(TranslationWorker(provider).run(context))
+    return result, progress_calls
+
+
+def test_translation_worker_persists_one_translation_per_segment(
+    tmp_path: Path,
+) -> None:
+    """A successful run persists one ``Translation`` row per segment, in order."""
+    _video_id, job_id, transcript_id = _seed_translatable_video(tmp_path)
+    provider = FakeTranslationProvider(batch_result=("សួសតី", "ពិភពវាតេលាក"))
+
+    result, progress_calls = _run_translation_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert progress_calls[0] == 0.0
+    assert progress_calls[-1] == 1.0
+    with session_scope() as session:
+        repository = SqliteTranscriptRepository(session)
+        segments = repository.list_segments(transcript_id)
+        translations = SqliteTranslationRepository(session).list_for_transcript(
+            transcript_id
+        )
+    assert len(translations) == 2
+    translations_by_segment = {
+        translation.segment_id: translation for translation in translations
+    }
+    assert set(translations_by_segment) == {segment.id for segment in segments}
+    hello_segment, world_segment = segments
+    assert translations_by_segment[hello_segment.id].source_text == "hello"
+    assert (
+        translations_by_segment[hello_segment.id].translated_text
+        == "សួសតី"
+    )
+    assert translations_by_segment[world_segment.id].source_text == "world"
+    assert (
+        translations_by_segment[world_segment.id].translated_text
+        == "ពិភពវាតេលាក"
+    )
+    for translation in translations:
+        assert translation.provider == "fake-translation"
+        assert translation.reviewed is False
+    assert result.metadata_json is not None
+    metadata = json.loads(result.metadata_json)
+    assert metadata == {"translated_count": 2}
+
+
+def test_translation_worker_rerun_replaces_prior_translations(
+    tmp_path: Path,
+) -> None:
+    """A re-run deletes the prior translations; only the new set survives."""
+    _video_id, job_id, transcript_id = _seed_translatable_video(tmp_path)
+    first_provider = FakeTranslationProvider(batch_result=("first-1", "first-2"))
+    second_provider = FakeTranslationProvider(batch_result=("second-1", "second-2"))
+
+    first_result, _calls = _run_translation_worker(first_provider, job_id)
+    assert first_result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        first_translations = SqliteTranslationRepository(
+            session
+        ).list_for_transcript(transcript_id)
+    assert {t.translated_text for t in first_translations} == {"first-1", "first-2"}
+
+    second_result, _calls = _run_translation_worker(second_provider, job_id)
+
+    assert second_result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        translations = SqliteTranslationRepository(session).list_for_transcript(
+            transcript_id
+        )
+    assert len(translations) == 2
+    assert {t.translated_text for t in translations} == {"second-1", "second-2"}
+    assert {t.id for t in translations}.isdisjoint(
+        {t.id for t in first_translations}
+    )
+
+
+def test_translation_worker_provider_failure_is_a_real_stage_failure(
+    tmp_path: Path,
+) -> None:
+    """A provider failure fails the stage; nothing partially persists (ADR-0013)."""
+    _video_id, job_id, transcript_id = _seed_translatable_video(tmp_path)
+    provider = FakeTranslationProvider(
+        error=TranslationUnavailableError("ollama unreachable")
+    )
+
+    result, _progress_calls = _run_translation_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "PROVIDER_UNAVAILABLE"
+    with session_scope() as session:
+        translations = SqliteTranslationRepository(session).list_for_transcript(
+            transcript_id
+        )
+    assert translations == []
+
+
+def test_translation_worker_skips_when_no_transcript(tmp_path: Path) -> None:
+    """A silent video (no ``Transcript`` row) completes with no translations."""
+    source = tmp_path / "silent.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec=None)
+    job_id = _seed_job(video_id, stage=Stage.TRANSLATION)
+    provider = FakeTranslationProvider(batch_result=())
+
+    result, progress_calls = _run_translation_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert progress_calls[-1] == 1.0
+    with session_scope() as session:
+        transcripts = SqliteTranscriptRepository(session).list_for_video(video_id)
+    assert transcripts == []
+
+
+def test_translation_worker_skips_when_transcript_has_zero_segments(
+    tmp_path: Path,
+) -> None:
+    """A transcript with no segments has nothing to translate."""
+    _video_id, job_id, transcript_id = _seed_translatable_video(tmp_path, segments=[])
+    provider = FakeTranslationProvider(batch_result=())
+
+    result, _progress_calls = _run_translation_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        translations = SqliteTranslationRepository(session).list_for_transcript(
+            transcript_id
+        )
+    assert translations == []
+
+
+def test_translation_worker_fails_when_job_record_missing() -> None:
+    """A missing job record fails non-retryably (invariant violation)."""
+    provider = FakeTranslationProvider(batch_result=())
+
+    result, _progress_calls = _run_translation_worker(provider, uuid4())
 
     assert result.outcome is StageOutcome.FAILED
     assert result.error_code == "INVALID_MEDIA"
