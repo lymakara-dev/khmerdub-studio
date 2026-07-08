@@ -128,19 +128,26 @@ Page composition:
   rather than growing further itself — keeps that row's existing
   "purely presentational" framing intact.
 
-Mutation behavior: `useUpdateTranslation` fires the `PATCH` optimistically
-(React Query `onMutate` updates the cache immediately, rolled back
-`onError`). On success where `translated_text` changed, it also
-invalidates the TTS-outputs query so the row's now-deleted audio
-disappears without a page reload.
+Mutation behavior: `useUpdateTranslation` follows the same pattern as
+every existing mutation hook in this app (`useCreateProject`,
+`useRenameProject`, `useImportVideos`, `useDeleteVideo` — all
+invalidate-on-success, none use optimistic `onMutate`/rollback, so this
+introduces no new pattern): on success it invalidates the transcript's
+translations query, and additionally the TTS-outputs query when
+`translated_text` was part of the request, so the row's now-deleted
+audio disappears once the mutation settles.
 
 ## Error handling
 
 * Blank `translated_text` after trim → `400`, surfaced inline on the row
-  via the existing `ErrorBanner`-style pattern (no toast/global
-  notification system exists yet in this app — matches current
-  conventions).
-* Save failure of any kind reverts the optimistic edit.
+  as plain text (`<p className="text-destructive">`, the same pattern
+  `TranscriptSegmentList`'s existing error state already uses — there is
+  no dedicated `ErrorBanner` component in this codebase yet despite the
+  handbook listing one; no toast/global notification system exists
+  either).
+* The mutation hook's own `isError`/`error` state (TanStack Query)
+  drives that inline message; no manual rollback is needed since nothing
+  is applied optimistically.
 * Concurrent multi-client edits are out of scope — single-user desktop
   app, consistent with every prior phase's posture.
 
@@ -151,11 +158,12 @@ disappears without a page reload.
   when only `reviewed` toggles; 404 on unknown id; 400 on blank text)
   plus one `TestClient` API test, following the existing per-endpoint
   test file convention.
-* Frontend: `useUpdateTranslation` hook test (optimistic update +
-  rollback); `ReviewPage`/segment-row tests (edit text → PATCH fires
-  with correct payload; toggle reviewed; TTS player disappears after an
-  edit clears its output); `WaveformViewer` test rendering peaks +
-  segment region overlays from fixture data.
+* Frontend: `useUpdateTranslation` hook test (fires PATCH with the
+  correct payload, invalidates translations/TTS-outputs queries on
+  success); page/segment-row tests (edit text → PATCH fires with correct
+  payload; toggle reviewed; TTS player disappears after an edit clears
+  its output); `WaveformViewer` test rendering peaks + segment region
+  overlays from fixture data.
 * Live check: same CDP-driven technique used in Phases 10–13. Since the
   synthetic test video produces zero real segments, the review
   workflow's actual behavior is verified via the direct-component path:
