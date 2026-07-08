@@ -19,6 +19,7 @@ from backend.app.domain.entities.transcript import (
     Transcript,
     TranscriptSegment,
 )
+from backend.app.domain.entities.translation import Translation
 
 router = APIRouter(prefix="/transcripts", tags=["transcripts"])
 
@@ -58,6 +59,24 @@ class SpeakerData(BaseModel):
     confidence: float | None
 
 
+class TranslationData(BaseModel):
+    """Public representation of a stored translation.
+
+    ``glossary_version`` is included (unlike ``TranscriptData``'s
+    omission of ``raw_json``): it costs nothing to expose and, per
+    ADR-0013, anticipates the future review workflow the ``reviewed``/
+    ``glossary_version`` columns already prepare for.
+    """
+
+    id: UUID
+    segment_id: UUID
+    source_text: str
+    translated_text: str
+    provider: str
+    reviewed: bool
+    glossary_version: str | None
+
+
 def _to_data(transcript: Transcript) -> TranscriptData:
     """Map a transcript entity to its API representation."""
     return TranscriptData(
@@ -89,6 +108,19 @@ def _speaker_to_data(speaker: Speaker) -> SpeakerData:
         label=speaker.label,
         estimated_gender=speaker.estimated_gender,
         confidence=speaker.confidence,
+    )
+
+
+def _translation_to_data(translation: Translation) -> TranslationData:
+    """Map a translation entity to its API representation."""
+    return TranslationData(
+        id=translation.id,
+        segment_id=translation.segment_id,
+        source_text=translation.source_text,
+        translated_text=translation.translated_text,
+        provider=translation.provider,
+        reviewed=translation.reviewed,
+        glossary_version=translation.glossary_version,
     )
 
 
@@ -188,3 +220,26 @@ def get_transcript_speakers(
     except TranscriptNotFoundError as exc:
         raise _transcript_not_found() from exc
     return SuccessResponse(data=[_speaker_to_data(speaker) for speaker in speakers])
+
+
+@router.get(
+    "/{transcript_id}/translations",
+    response_model=SuccessResponse[list[TranslationData]],
+    responses={status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}},
+    summary="Get a transcript's translations",
+)
+def get_transcript_translations(
+    transcript_id: UUID,
+) -> SuccessResponse[list[TranslationData]]:
+    """Return a transcript's translations ordered by creation time (ADR-0013).
+
+    Returns an empty list (not an error) when the transcript exists but
+    the ``translation`` stage hasn't run yet.
+    """
+    try:
+        translations = transcript_queries.list_transcript_translations(transcript_id)
+    except TranscriptNotFoundError as exc:
+        raise _transcript_not_found() from exc
+    return SuccessResponse(
+        data=[_translation_to_data(translation) for translation in translations]
+    )

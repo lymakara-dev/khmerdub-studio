@@ -8,8 +8,10 @@ from backend.app.domain.entities.transcript import (
     Transcript,
     TranscriptSegment,
 )
+from backend.app.domain.entities.translation import Translation
 from backend.app.infrastructure.database.repositories import (
     SqliteTranscriptRepository,
+    SqliteTranslationRepository,
     SqliteVideoRepository,
 )
 from backend.app.infrastructure.database.session import session_scope
@@ -77,3 +79,25 @@ def list_transcript_speakers(transcript_id: UUID) -> list[Speaker]:
     if not transcript_exists:
         raise TranscriptNotFoundError(transcript_id)
     return speakers
+
+
+def list_transcript_translations(transcript_id: UUID) -> list[Translation]:
+    """Return a transcript's translations ordered by creation time.
+
+    Backs ``GET /transcripts/{id}/translations`` (ADR-0013). Raises
+    :class:`TranscriptNotFoundError` if ``transcript_id`` does not
+    reference an existing transcript. A transcript whose job hasn't
+    reached ``translation`` yet legitimately has zero translations —
+    that is a normal empty list, not an error.
+    """
+    with session_scope() as session:
+        transcript = SqliteTranscriptRepository(session).get(transcript_id)
+        transcript_exists = transcript is not None
+        translations = (
+            SqliteTranslationRepository(session).list_for_transcript(transcript_id)
+            if transcript_exists
+            else []
+        )
+    if not transcript_exists:
+        raise TranscriptNotFoundError(transcript_id)
+    return translations

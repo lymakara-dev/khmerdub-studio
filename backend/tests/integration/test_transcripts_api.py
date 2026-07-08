@@ -16,10 +16,12 @@ from backend.app.domain.entities.transcript import (
     Transcript,
     TranscriptSegment,
 )
+from backend.app.domain.entities.translation import Translation
 from backend.app.domain.entities.video import Video
 from backend.app.infrastructure.database.repositories import (
     SqliteProjectRepository,
     SqliteTranscriptRepository,
+    SqliteTranslationRepository,
     SqliteVideoRepository,
 )
 from backend.app.infrastructure.database.session import session_scope
@@ -110,6 +112,30 @@ def _seed_speaker(
                 label=label,
                 estimated_gender=estimated_gender,
                 confidence=confidence,
+            )
+        )
+
+
+def _seed_translation(
+    transcript_id: UUID,
+    segment_id: UUID,
+    source_text: str = "hello",
+    translated_text: str = "translated",
+    provider: str = "ollama",
+    reviewed: bool = False,
+    glossary_version: str | None = None,
+) -> Translation:
+    """Persist a translation directly, linking it to ``transcript_id``."""
+    with session_scope() as session:
+        return SqliteTranslationRepository(session).save(
+            Translation(
+                transcript_id=transcript_id,
+                segment_id=segment_id,
+                source_text=source_text,
+                translated_text=translated_text,
+                provider=provider,
+                reviewed=reviewed,
+                glossary_version=glossary_version,
             )
         )
 
@@ -390,6 +416,117 @@ def test_get_transcript_speakers_unknown_transcript_returns_not_found(
     async def scenario() -> tuple[int, dict[str, Any]]:
         async with _client(settings) as client:
             response = await client.get(f"/api/v1/transcripts/{uuid4()}/speakers")
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 404
+    assert payload == {
+        "success": False,
+        "error": {
+            "code": "TRANSCRIPT_NOT_FOUND",
+            "message": "The requested transcript does not exist.",
+            "recoverable": True,
+        },
+    }
+
+
+# -- GET /transcripts/{id}/translations (ADR-0013) ------------------------
+
+
+def test_get_transcript_translations_returns_them_with_fields_intact(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """Multiple translations come back with their fields intact."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            segments = _seed_segments(transcript.id, count=2)
+            _seed_translation(
+                transcript.id,
+                segments[0].id,
+                source_text="segment 0",
+                translated_text="ការបកប្រែ 0",
+                provider="ollama",
+                reviewed=False,
+                glossary_version="v1",
+            )
+            _seed_translation(
+                transcript.id,
+                segments[1].id,
+                source_text="segment 1",
+                translated_text="ការបកប្រែ 1",
+                provider="ollama",
+                reviewed=True,
+                glossary_version=None,
+            )
+            response = await client.get(
+                f"/api/v1/transcripts/{transcript.id}/translations"
+            )
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload["success"] is True
+    data = payload["data"]
+    assert len(data) == 2
+    by_source = {item["source_text"]: item for item in data}
+    first = by_source["segment 0"]
+    assert first["translated_text"] == "ការបកប្រែ 0"
+    assert first["provider"] == "ollama"
+    assert first["reviewed"] is False
+    assert first["glossary_version"] == "v1"
+    second = by_source["segment 1"]
+    assert second["translated_text"] == "ការបកប្រែ 1"
+    assert second["reviewed"] is True
+    assert second["glossary_version"] is None
+    for item in data:
+        assert UUID(item["id"])
+        assert UUID(item["segment_id"])
+        assert set(item) == {
+            "id",
+            "segment_id",
+            "source_text",
+            "translated_text",
+            "provider",
+            "reviewed",
+            "glossary_version",
+        }
+
+
+def test_get_transcript_translations_returns_empty_list_when_stage_not_run(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """A transcript with zero translations returns an empty list, not an error."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            response = await client.get(
+                f"/api/v1/transcripts/{transcript.id}/translations"
+            )
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload == {"success": True, "data": [], "meta": {}}
+
+
+def test_get_transcript_translations_unknown_transcript_returns_not_found(
+    settings: Settings,
+) -> None:
+    """An unknown transcript id returns 404 ``TRANSCRIPT_NOT_FOUND``."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            response = await client.get(
+                f"/api/v1/transcripts/{uuid4()}/translations"
+            )
         return response.status_code, response.json()
 
     status_code, payload = asyncio.run(scenario())
