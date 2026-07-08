@@ -110,10 +110,15 @@ Instead:
 
 Page composition:
 
-* `WaveformViewer` — new component, renders ADR-0010's JSON peaks via
-  `<canvas>`, with colored region overlays per segment (`start_ms`/
-  `end_ms` scaled to canvas width, colored by speaker) sourced from a
-  new `useVideoWaveform` hook that fetches `GET /videos/{id}/assets`
+* `WaveformViewer` — new component, renders ADR-0010's JSON peaks as an
+  inline SVG (a `<rect>` per bucket plus a `<rect>` per segment region,
+  colored by speaker) rather than `<canvas>`: this codebase's frontend
+  test suite has no canvas mocking dependency (jsdom doesn't implement
+  `getContext('2d')`) and every other component here is tested with
+  React Testing Library queries against rendered elements, so SVG keeps
+  `WaveformViewer` testable the same way as the rest of the app, at a
+  scale (1000 buckets) SVG handles fine. Data comes from a new
+  `useVideoWaveform` hook that fetches `GET /videos/{id}/assets`
   (existing endpoint), finds the `waveform` asset, and `JSON.parse`s its
   decoded base64 payload. No new backend endpoint needed.
 * An editable version of the existing segment list (currently read-only
