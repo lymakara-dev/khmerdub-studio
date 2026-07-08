@@ -20,62 +20,59 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 11 — Translation Engine**
+**Phase 12 — Khmer Refinement**
 
 Status
 
-✅ Complete
+🟡 In Progress
 
 ---
 
 # Sprint Goal
 
-Give the pipeline its fifth real stage per handbook parts 07/08/19/23
-and ADR-0013: a `translations.segment_id` schema extension resolving a
-real Phase 4 gap, a `TranslationProvider` layer (part 08) with an
-Ollama implementation (genuinely available in this environment — no
-gated model, no token, unlike Phase 10's Pyannote), a real
-`translation` stage worker replacing the Phase 6 no-op, the first
-writes to the Phase 4 `translations` table, a translations read API,
-and an extension of the read-only transcript viewer to show each
-segment's Khmer translation (IMPLEMENTATION_SPEC.md's Phase 8/
-"Translation" Definition of Done: "Natural Khmer translation
-produced").
+Give the `translation` stage a second, in-stage LLM pass per handbook
+parts 07/08/23 and ADR-0014: `TranslationProvider` (ADR-0013) gains
+`refine`/`refine_batch`, `TranslationWorker` translates then refines
+before persisting only the final Khmer text, and a refinement failure
+gracefully degrades to the unrefined translation rather than failing
+the stage (a deliberate divergence from ADR-0013's own
+translation-failure posture, reasoned in ADR-0014). No new stage, no
+new provider category, no new API/IPC/frontend surface — refinement
+improves the content of the existing `Translation.translated_text`
+field the read API and viewer already expose (IMPLEMENTATION_SPEC.md's
+Phase 9/"Khmer Refinement" Definition of Done: "Readable Khmer
+output"). Phrase caching (part 07's "cache repeated phrases") is
+explicitly deferred to Phase 19 (Performance Optimization) — the
+existing `cache_entries` table has no payload column and would need
+its own migration, a materially separate scope from this phase.
 
 Definition of Done
 
-* A new migration adds `translations.segment_id` (`NOT NULL`, unique)
-  on the Phase 4 baseline — the schema gap ADR-0013 resolved (nothing
-  previously recorded which segment a translation belongs to).
-* A `TranslationProvider` ABC (`translate`/`translate_batch`/
-  `supported_languages`/`health_check`, part 08) and an
-  `OllamaTranslationProvider` using `httpx` (promoted to a main
-  dependency) against Ollama's local HTTP API, with an injectable
-  HTTP transport (tests never make a real network call).
-* `Settings.ollama_host`/`ollama_translation_model` (defaults
-  `http://localhost:11434`/`qwen3:14b`, part 23); batch translation
-  with an automatic per-segment fallback inside the provider when the
-  batched JSON response fails to parse or size-mismatches.
-* **No graceful fallback** (ADR-0013's deliberate divergence from
-  ADR-0012): any provider failure raises `TranslationUnavailableError`,
-  mapped to the existing retryable `PROVIDER_UNAVAILABLE` code —
-  translation is the pipeline's core purpose, not an optional
-  refinement, so a failure is a real stage failure.
-* Real `TranslationWorker` for `Stage.TRANSLATION`: reads the video's
-  canonical transcript+segments (Phase 9), batch-translates into
-  Khmer, persists one `Translation` row per segment (via the new
-  `segment_id` FK), re-run replaces (simple delete-then-insert — no
-  RESTRICT-ordering dance, nothing yet references `translations.id`).
-  No-transcript/zero-segments skip continues the established chain.
-* `GET /transcripts/{id}/translations` per ADR-0013 (mirrors the
-  `/segments`/`/speakers` sub-resource pattern); no write endpoints.
-* `transcript:get-translations` IPC proxy; the read-only transcript
-  viewer shows each segment's Khmer translation alongside its original
-  text (still no editing — a later-phase concern).
-* Both quality gates green; live check in Electron passes with **real**
-  local Ollama inference (genuinely available in this environment,
-  unlike Phase 10) — a real video's segments translated into Khmer,
-  persisted, and visible in the UI.
+* `TranslationProvider.refine(text) -> str` / `refine_batch(texts) ->
+  tuple[str, ...]` (part 08, same category as `translate`/
+  `translate_batch` — no new `ProviderCategory`); `OllamaTranslationProvider`
+  implements both with the identical batch-then-per-segment-fallback
+  ADR-0013 already built for translation.
+* `Settings.ollama_refinement_model` (default `qwen3:14b`, matching
+  `ollama_translation_model`'s default per part 23) — a distinct
+  setting so the two passes can be tuned independently later.
+* `TranslationWorker` (Phase 11) runs `translate_batch` then
+  `refine_batch` on the results before persisting; `Translation.
+  translated_text` holds only the final, refined text (no raw-vs-
+  refined tracking, ADR-0014).
+* **Graceful degrade** (ADR-0014's deliberate divergence from
+  ADR-0013): a refinement failure (`TranslationUnavailableError`) logs
+  a warning and persists the unrefined translation instead — the stage
+  still completes. A translation failure itself is unchanged (still a
+  hard `PROVIDER_UNAVAILABLE` stage failure, per ADR-0013).
+* No new migration, no new endpoint, no new IPC channel, no frontend
+  change — `GET /transcripts/{id}/translations` and the existing
+  transcript viewer already surface `translated_text`.
+* Both quality gates green; live check in Electron passes with real
+  local Ollama inference for both the translation and refinement
+  passes (same environmental limitation as Phase 11 — no real-speech
+  test audio, so the live check may need the same direct-component
+  supplementary verification for the primary path).
 
 ---
 
@@ -83,71 +80,43 @@ Definition of Done
 
 Work is split into packages assigned to sub-agents. Packages must respect
 the folder structure in handbook parts 03/05 (`providers/`, `workers/`),
-the stage/vocabulary rulings in ADR-0008, and ADR-0013's rulings.
+the stage/vocabulary rulings in ADR-0008, and ADR-0013/ADR-0014's
+rulings. This phase is a small, additive extension of Phase 11's
+infrastructure — no API/IPC/frontend work packages are needed (ADR-0014:
+refinement is invisible at that layer by design).
 
-## WP-1 — Schema Migration & Translation Provider Foundation ✅
+## WP-1 — Refinement Provider Methods
 
-* [x] New Alembic migration: `translations.segment_id` (`UUID`,
-  `NOT NULL`, `restrict_foreign_key("transcript_segments.id")`) plus a
-  `uq_translations_segment_id` unique constraint; update the `Translation`
-  domain entity, ORM model, and `TranslationRepository`/
-  `SqliteTranslationRepository` (`save`/`get`/`list_for_transcript`, plus
-  whatever a re-run-replace needs — e.g. a `delete_for_transcript` or
-  reuse of the existing `delete`) accordingly
-* [x] `backend/app/providers/`: `TranslationProvider` ABC
-  (`translate`/`translate_batch`/`supported_languages`/`health_check`),
-  typed result models, `TranslationUnavailableError`, registered in the
-  existing registry (`ProviderCategory.TRANSLATION`)
-* [x] `httpx` promoted from dev-only to a main dependency (already
-  vetted, already in the lockfile, ships `py.typed` — no mypy override
-  needed); `OllamaTranslationProvider` calling `/api/generate` with
-  `format: "json"`, embedding part 07's Stage 10 prompt guidelines
-  (preserve meaning/jokes/proper nouns, natural fluent Khmer, sentence
-  length close to the original, avoid unnecessary formal register);
-  batch-then-per-segment-fallback on malformed/size-mismatched output;
-  `Settings.ollama_host`/`ollama_translation_model` (defaults
-  `http://localhost:11434`/`qwen3:14b`)
-* [x] Tests: provider contract against an injected HTTP transport/fake
+* [ ] `TranslationProvider` ABC (`backend/app/providers/translation.py`)
+  gains abstract `refine(text: str) -> str` and
+  `refine_batch(texts: Sequence[str]) -> tuple[str, ...]`
+* [ ] `OllamaTranslationProvider` implements both: a refinement prompt
+  embedding part 07's Stage 11 tasks (correct grammar, normalize/keep
+  terminology consistent, improve natural phrasing, preserve brand
+  names/proper nouns), the same batch-then-per-segment-fallback
+  recovery already built for `translate_batch`, same
+  `TranslationUnavailableError` mapping on an unrecoverable failure
+* [ ] `Settings.ollama_refinement_model` (default `qwen3:14b`)
+* [ ] Tests: provider contract against an injected HTTP transport/fake
   (batch success, per-segment fallback on malformed batch response,
-  connection failure and missing-model both raise
-  `TranslationUnavailableError`), registry resolution — no test ever
-  makes a real network call
+  connection failure raises `TranslationUnavailableError`) — no test
+  ever makes a real network call
 
-## WP-2 — Translation Stage (depends on WP-1) ✅
+## WP-2 — Translation Stage Refinement Pass (depends on WP-1)
 
-* [x] Real `TranslationWorker` (`workers/`) registered in
-  `default_stage_registry()` for `Stage.TRANSLATION` only: loads the
-  job's canonical transcript+segments, calls
-  `provider.translate_batch(...)` with every segment's text, persists
-  one `Translation` per segment (`source_text`, `translated_text`,
-  `provider="ollama"`, `reviewed=False`) via the new `segment_id` FK
-* [x] No-transcript/zero-segments skip (continues the Phase 8/9/10
-  chain); re-run deletes the transcript's existing translations before
-  inserting the new set, one transaction; provider failure →
-  `PROVIDER_UNAVAILABLE` (existing code, no new one — ADR-0013: a real
-  stage failure, not a graceful degrade)
-* [x] Tests: full stage run against a fake provider (translations
-  persisted per segment, ordering, re-run replaces), no-transcript
-  skip, zero-segments skip, provider-failure error mapping
-
-## WP-3 — Translations API (depends on WP-2) ✅
-
-* [x] `GET /transcripts/{id}/translations` per ADR-0013 (mirrors the
-  existing `/segments`/`/speakers` sub-resources), `TRANSCRIPT_NOT_FOUND`
-  on an unknown id
-* [x] Integration tests: happy path (multiple translated segments),
-  unknown transcript 404, zero-translation case (transcript exists but
-  the `translation` stage hasn't run yet)
-
-## WP-4 — Translations IPC & Viewer Extension (depends on WP-3) ✅
-
-* [x] `transcript:get-translations` IPC data proxy — typed, sender-
-  validated, following the established conventions, wired through
-  `ipc-client.ts`'s route table
-* [x] Extend the read-only transcript viewer: each segment shows its
-  Khmer translation alongside the original text (still read-only — no
-  editing, a later-phase concern per ADR-0013)
-* [x] Unit and component tests
+* [ ] `TranslationWorker` (Phase 11) extended: after
+  `translate_batch`, call `refine_batch` on the translated texts;
+  persist the refined texts as `Translation.translated_text` (the
+  unrefined pass is not separately stored)
+* [ ] Graceful degrade: a `TranslationUnavailableError` from the
+  refinement pass is logged and the stage persists the unrefined
+  translation instead, still `COMPLETED` — only a *translation*
+  failure (unchanged from Phase 11) fails the stage
+* [ ] Tests: full stage run with both passes succeeding (refined text
+  persisted); refinement-pass failure (unrefined text persisted,
+  `COMPLETED`, warning logged); translation-pass failure unchanged
+  (still `FAILED`/`PROVIDER_UNAVAILABLE`, refinement never attempted);
+  re-run still replaces cleanly
 
 ---
 
@@ -251,6 +220,30 @@ None
   no-graceful-fallback failure posture, diverging from ADR-0012 because
   part 07 treats translation as non-optional; no auto-pull for missing
   Ollama models; the translations read API).
+* `IMPLEMENTATION_SPEC.md`'s "Phase 9" (its older numbering) is this
+  roadmap's Phase 12 — Khmer Refinement. `ROADMAP.md` v2.0 and this
+  file govern phase order.
+* ADR-0008's canonical `STAGE_ORDER` has no `khmer_refinement` entry —
+  refinement folds into the existing `Stage.TRANSLATION` as a second
+  in-stage LLM pass (ADR-0014), not a new stage; a completed job after
+  this phase still means "translated into Khmer" (now refined) — the
+  stage boundary is unchanged from Phase 11.
+* Part 07's "cache repeated phrases" is explicitly NOT built this
+  phase: the existing `cache_entries` table (Phase 4) has no payload
+  column, so it cannot actually cache a reusable result yet — building
+  real caching would need its own migration and format/invalidation
+  design, deferred to Phase 19 (Performance Optimization). Flagged here
+  so the gap isn't rediscovered from scratch when that phase starts.
+* Refinement quality, like translation quality, is not mechanically
+  verifiable by automated tests — flag if issues surface once real
+  content flows.
+* Design questions for Phase 12 resolved in `ADR-0014` (folding
+  refinement into `Stage.TRANSLATION` rather than reopening ADR-0008;
+  extending `TranslationProvider` rather than adding a new provider
+  category; no raw-vs-refined tracking; the deliberate graceful-degrade
+  failure posture — diverging from ADR-0013 because a refinement
+  failure still leaves a usable unrefined translation, unlike a
+  translation failure; the deferred phrase-caching schema gap).
 
 ---
 
@@ -1548,9 +1541,9 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 12 — Khmer Refinement** (per `ROADMAP.md` v2.0)
+**Phase 13 — Text-to-Speech** (per `ROADMAP.md` v2.0)
 
-Do not begin this phase until Phase 11 is complete.
+Do not begin this phase until Phase 12 is complete.
 
 ---
 

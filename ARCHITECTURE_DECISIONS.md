@@ -1787,11 +1787,245 @@ diverges from, and why)
 
 ---
 
+# ADR-0014
+
+Title
+
+Khmer Refinement: In-Stage Second Pass, Graceful Degrade, and Deferred
+Phrase Caching
+
+Date
+
+2026-07-08
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 12 covers part 07's Stage 11 (Khmer Refinement: grammar
+correction, consistent terminology, pronunciation improvements, brand
+name preservation, "cache repeated phrases"). Two real gaps surfaced
+before any code was written:
+
+* **ADR-0008's canonical `STAGE_ORDER` has no `khmer_refinement`
+  entry.** The nine canonical stages are `validate`, `extract_audio`,
+  `speech_recognition`, `speaker_detection`, `translation`, `tts`,
+  `audio_alignment`, `rendering`, `export` — refinement is simply
+  absent. This is the same situation ADR-0011 (VAD/language detection)
+  and ADR-0012 (implicitly, by not adding a stage for gender estimation
+  either) already resolved by folding a part-07 pipeline step into an
+  adjacent ADR-0008 stage rather than reopening the vocabulary.
+* **Part 19's `cache_entries` table has no payload column.** It stores
+  `cache_key`, `cache_type`, `provider`, `checksum`, `expires_at` — but
+  nothing that could hold an actual cached result. As built, this table
+  can only record that some computation happened, not reuse its
+  output. "Cache repeated phrases" cannot be implemented against this
+  schema as it stands; it would need its own migration (a payload
+  column, size/format decisions, invalidation policy) — a materially
+  separate piece of scope from grammar/terminology/style refinement
+  itself.
+* Part 08 (Provider System) never lists a distinct "refinement"
+  category, and part 23 recommends the *same* providers for
+  refinement as for translation (Gemini/OpenAI/Qwen 3) — refinement is
+  architecturally a second LLM pass over the same text, not a new kind
+  of AI capability needing its own provider abstraction.
+
+---
+
+## Decision
+
+**No new stage, no new provider category**: Khmer Refinement folds
+into the existing `Stage.TRANSLATION` as an in-stage second pass —
+`TranslationWorker` translates every segment's text, then refines the
+translated Khmer text, and persists only the final (refined) result as
+`Translation.translated_text`. This mirrors ADR-0011's VAD/language
+fold-in exactly: a part-07 pipeline step lands inside its most adjacent
+ADR-0008 stage rather than reopening the canonical vocabulary.
+`TranslationProvider` (ADR-0013) gains two new abstract methods,
+`refine(text: str) -> str` and `refine_batch(texts: Sequence[str]) ->
+tuple[str, ...]`, implemented by `OllamaTranslationProvider` alongside
+`translate`/`translate_batch` — same provider, same category, a second
+capability on the existing interface.
+
+**No raw-vs-refined tracking**: `Translation.translated_text` always
+holds the final, refined text; the pre-refinement machine-translation
+output is not separately persisted anywhere. Part 07 names no
+comparison/diff view, and IMPLEMENTATION_SPEC's Definition of Done is
+simply "Readable Khmer output" — a single final-text column already
+satisfies that. Adding a second column to preserve an intermediate
+value nothing currently reads would be speculative.
+
+**Refinement prompt** embodies part 07's Stage 11 tasks directly:
+correct grammar, normalize and keep terminology consistent across
+segments, improve natural pronunciation/phrasing, preserve brand names
+and proper nouns unchanged.
+
+**Failure semantics — graceful degrade, diverging again from ADR-0013's
+translation-failure posture, for a reasoned distinction**: if
+`refine_batch`/`refine` fails (the same `TranslationUnavailableError`
+category ADR-0013 already defined, reused rather than duplicated), the
+stage does **not** fail. It logs a warning and persists the
+**unrefined** machine translation as `translated_text` instead,
+completing normally. This is the opposite of ADR-0013's translation
+failure posture, and deliberately so: a translation failure leaves
+nothing usable (there is no fallback text to dub), so ADR-0013 made it
+a hard, retryable stage failure. A *refinement* failure, by contrast,
+still leaves a perfectly usable asset on the table — the raw
+translation IMPLEMENTATION_SPEC's own Phase 8 (Translation) Definition
+of Done already accepted as sufficient ("Natural Khmer translation
+produced") before refinement ever existed as a later phase. Failing the
+whole stage over a step whose entire purpose is incremental polish
+would throw away a good result to chase a better one; degrading to the
+unrefined version and moving on is the more defensible behavior. Same
+reasoning as a single speaker's gender-estimation failure degrading to
+`unknown` in ADR-0012 rather than failing the whole
+`speaker_detection` stage — a per-step enhancement failing degrades
+that step's contribution, not the whole stage's success.
+
+**Batch-then-per-segment fallback reused**: `refine_batch` gets the
+identical internal recovery ADR-0013 already built for
+`translate_batch` — a malformed/size-mismatched batch response falls
+back to refining each text individually before giving up on that
+step's refinement (which, per the paragraph above, degrades to
+unrefined for the affected segment(s) rather than failing the stage).
+
+**Configuration**: `Settings.ollama_refinement_model` (default
+`"qwen3:14b"`, matching `ollama_translation_model`'s default since part
+23 recommends the same model family) — a distinct setting from the
+translation model so the two steps can be tuned independently later
+(e.g., a faster/cheaper model for translation, a stronger one for
+refinement) even though they share one default today and one
+`OllamaTranslationProvider` instance/host.
+
+**Phrase caching is explicitly deferred, not built this phase**: part
+07's "cache repeated phrases" cannot be implemented against the
+existing `cache_entries` schema (no payload column — see Context), and
+building real caching now would mean designing and migrating a payload
+column, a size/format policy, and an invalidation strategy — a
+materially separate scope from grammar/terminology/style refinement.
+This is explicitly a performance optimization (ROADMAP.md names Phase
+19, Performance Optimization, as its own later milestone) — deferred
+there, not silently dropped. Flagged as a known schema gap for whoever
+picks up that phase.
+
+**API/frontend**: no new endpoints. `Translation.translated_text`
+already carries the (now refined) Khmer text through the existing
+`GET /transcripts/{id}/translations` (ADR-0013) and the existing
+read-only transcript viewer — both already display exactly this field,
+so refinement is invisible at the API/frontend layer by design: it
+improves the content of an existing field, it does not add a new one.
+
+**Testing**: `refine`/`refine_batch` tested identically to
+`translate`/`translate_batch` (ADR-0013's injectable-transport pattern,
+no test ever makes a real network call). `TranslationWorker`'s new
+graceful-degrade branch is tested directly: a fake provider whose
+`refine_batch` raises must still result in a `COMPLETED` stage with the
+unrefined text persisted.
+
+---
+
+## Alternatives Considered
+
+Adding a `khmer_refinement` stage to ADR-0008's `STAGE_ORDER` —
+rejected: reopens a settled canonical vocabulary for a step that fits
+cleanly inside an adjacent existing stage, the same reasoning ADR-0011
+already applied.
+
+A dedicated `RefinementProvider` category — rejected: part 08 lists no
+such category, and part 23's identical provider recommendations for
+translation and refinement confirm this is the same capability
+category applied twice, not two capabilities.
+
+Persisting both the raw and refined translation (two columns, or a
+`raw_translated_text` field) — rejected: nothing in part 07 or the
+existing read API needs to compare the two; the single final-text
+column already satisfies the stated Definition of Done.
+
+Making a refinement failure a hard stage failure (matching ADR-0013) —
+rejected: see Decision — a refinement failure still leaves a usable,
+already-validated-sufficient translation on the table; failing the
+whole stage over a purely incremental improvement is a worse outcome
+than degrading gracefully.
+
+Building phrase caching now (adding a payload column and reusing
+`cache_entries`) — rejected: a materially separate scope (schema
+migration, format/size/invalidation design) from what this phase's
+actual Definition of Done requires ("Readable Khmer output"); Phase 19
+(Performance Optimization) is the roadmap's dedicated home for this
+class of work.
+
+---
+
+## Consequences
+
+Benefits
+
+Refinement lands as a small, additive extension to already-built Phase
+11 infrastructure (`TranslationWorker`, `OllamaTranslationProvider`) —
+no new stage, no new provider category, no new API surface.
+
+The graceful-degrade posture means a flaky or temporarily unavailable
+refinement pass never regresses a job that would otherwise complete
+with a perfectly usable (if less polished) translation.
+
+Risks
+
+`cache_entries` cannot yet cache anything (no payload column) — this
+gap will surface again whenever any phase actually tries to use it
+(Phase 19 at the latest); flagged here so it isn't rediscovered from
+scratch.
+
+Refinement quality, like translation quality (ADR-0013's own Risk), is
+not mechanically verifiable by automated tests — flag if quality
+issues surface once real content flows.
+
+Sharing one `OllamaTranslationProvider` instance for both translation
+and refinement means both steps compete for the same local model
+server's throughput within one stage run; acceptable at today's scale,
+revisit only if measured as a real bottleneck.
+
+---
+
+## Migration Strategy
+
+None. `Translation.translated_text` already exists (Phase 4/ADR-0013)
+and requires no schema change — refinement changes what value is
+written to it, not the schema. `Settings.ollama_refinement_model` has a
+default, so no environment change is required.
+
+---
+
+## Related Documents
+
+07 AI Pipeline
+
+08 Provider System
+
+19 Database ERD & Schema Specification
+
+23 AI Model Benchmark Guide
+
+ADR-0011 (the VAD/language-detection fold-in precedent this ADR
+follows for the stage-vocabulary question)
+
+ADR-0012 (the per-step-degrade-without-failing-the-stage precedent
+this ADR follows for gender estimation, now applied to refinement)
+
+ADR-0013 (the sibling provider this ADR extends, and the
+translation-failure posture this ADR deliberately diverges from, with
+reasoning)
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0014
+ADR-0015
 
 ...
 
