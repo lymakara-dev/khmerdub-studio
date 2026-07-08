@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -102,17 +102,17 @@ refinement is invisible at that layer by design).
   connection failure raises `TranslationUnavailableError`) — no test
   ever makes a real network call
 
-## WP-2 — Translation Stage Refinement Pass (depends on WP-1)
+## WP-2 — Translation Stage Refinement Pass (depends on WP-1) ✅
 
-* [ ] `TranslationWorker` (Phase 11) extended: after
+* [x] `TranslationWorker` (Phase 11) extended: after
   `translate_batch`, call `refine_batch` on the translated texts;
   persist the refined texts as `Translation.translated_text` (the
   unrefined pass is not separately stored)
-* [ ] Graceful degrade: a `TranslationUnavailableError` from the
+* [x] Graceful degrade: a `TranslationUnavailableError` from the
   refinement pass is logged and the stage persists the unrefined
   translation instead, still `COMPLETED` — only a *translation*
   failure (unchanged from Phase 11) fails the stage
-* [ ] Tests: full stage run with both passes succeeding (refined text
+* [x] Tests: full stage run with both passes succeeding (refined text
   persisted); refinement-pass failure (unrefined text persisted,
   `COMPLETED`, warning logged); translation-pass failure unchanged
   (still `FAILED`/`PROVIDER_UNAVAILABLE`, refinement never attempted);
@@ -274,6 +274,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 9 — Speech Recognition (WP-1 → WP-4: speech provider foundation & Faster-Whisper, speech recognition stage, transcript read API, transcript IPC & read-only viewer; ADR-0011; 240 backend + 630 frontend tests; CDP-driven live check passed with a real Whisper model)
 * [x] Phase 10 — Speaker Analysis (WP-1 → WP-4: diarization provider foundation & Pyannote, speaker detection stage, speakers API, speakers IPC & viewer extension; ADR-0012; 268 backend + 650 frontend tests; CDP-driven live check passed the real pipeline end to end, real-component fallback verified directly)
 * [x] Phase 11 — Translation Engine (WP-1 → WP-4: schema migration & Ollama provider foundation, translation stage, translations API, translations IPC & viewer extension; ADR-0013; 300 backend + 669 frontend tests; CDP-driven live check passed the real pipeline end to end plus a real-component direct check producing genuine Khmer translations)
+* [x] Phase 12 — Khmer Refinement (WP-1 → WP-2: refinement provider methods, translation stage refinement pass; ADR-0014; 314 backend tests, no frontend changes needed; CDP-driven live check passed the real pipeline end to end plus a real-component direct check producing a genuinely refined Khmer translation with a live-triggered fallback on both passes)
 
 ---
 
@@ -1588,6 +1589,62 @@ Phase 12 notes:
 * WP-1 quality gate (lead-verified independently, not just implementer-
   reported): `ruff` clean, `mypy` (canonical scope, 121 files) clean,
   `pytest` 312 passed — rerun twice by the lead, no flakiness.
+* WP-2 reviewed and accepted (`e0f331d`). Lead rulings:
+  * `metadata_json` gains `"refined": true/false` alongside the
+    existing `"translated_count"`, mirroring `SpeakerDetectionWorker`'s
+    `"fallback"` flag pattern from Phase 10 — accepted, consistent
+    naming/shape convention for a graceful-degrade indicator across
+    stage workers.
+  * Progress checkpoints changed from `0.0/0.2/0.8/1.0` to
+    `0.0/0.2/0.7/0.9/1.0` to fit the new refinement checkpoint between
+    the two LLM calls — still coarse, still monotonic, accepted.
+  * The "translation fails → refinement never attempted" test asserts
+    a call counter on the fake provider stays at zero, not just that
+    the end state looks right — accepted as the correct standard,
+    consistent with Phase 10 WP-2's precedent of proving a regression
+    test actually catches what it claims to.
+  * Pre-existing Phase 11 tests: one kept its original assertions by
+    supplying a matching `refine_result` (its intent was persistence
+    mechanics, not refinement behavor); the re-run test's assertions
+    were updated to expect refined values, since re-run replacement is
+    exactly the behavior that should be checked against final
+    (refined) persisted state per ADR-0014's "only the final text is
+    ever persisted" rule. Both choices accepted as correctly reasoned
+    per-test, not a blanket policy.
+* WP-2 quality gate (lead-verified independently): `ruff` clean, `mypy`
+  (canonical scope, 121 files) clean, `pytest` 314 passed (implementer
+  2×, lead 1×, no flakiness).
+* Phase 12 closure live check (CDP-driven, `live-check.mjs` pattern):
+  launched a real Vite dev server + Electron with remote debugging,
+  `KHMERDUB_OLLAMA_TRANSLATION_MODEL`/`KHMERDUB_OLLAMA_REFINEMENT_MODEL`
+  both overridden to `llama3.1:latest` (same substitution posture as
+  every prior phase's real-model check; `qwen3:14b` still not pulled in
+  this environment). Imported a real ffmpeg-generated video, started
+  its job, and watched it progress through all five real stages to
+  `completed` in under 5 seconds. Same environmental limitation as
+  every prior phase since Phase 8 (no real-speech test audio available
+  — see Risks): the pure-tone test video produced zero transcript
+  segments, so the `translation` stage's refinement pass never had
+  anything to run on. **Supplementary direct verification** (same
+  technique as Phase 10/11's closures): ran the actual production
+  `TranslationWorker` + registry-resolved real `OllamaTranslationProvider`
+  + real database against one real English segment — both the
+  translation call AND the refinement call independently triggered
+  their real per-segment fallback live (the batch responses didn't
+  parse cleanly for either pass), confirming the recovery mechanism
+  works for both LLM passes against a real, non-mocked model, not just
+  in unit tests. Final result: `metadata_json` reported
+  `{"translated_count": 1, "refined": true}` and a plausible Khmer
+  translation was persisted — end-to-end proof that the refinement
+  pass this phase added actually runs and its output (not the raw MT
+  pass) is what gets persisted.
+* Phase 12 closure: both work packages reviewed, gate-checked, and
+  committed. Combined final gate: backend `ruff`/`mypy` (canonical
+  scope, 121 files) clean, `pytest` 314 passed. No frontend changes
+  were needed this phase (ADR-0014: refinement improves the content of
+  an existing field, it does not add a new one) — the Phase 11
+  frontend gate (669/669, `tsc -b` clean, oxlint clean) is unchanged
+  and still the current state of the frontend suite.
 
 Do not store permanent documentation here.
 

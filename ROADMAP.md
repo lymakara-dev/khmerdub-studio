@@ -36,7 +36,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 9     | Speech Recognition             | ✅ Complete    |
 | 10    | Speaker Analysis               | ✅ Complete    |
 | 11    | Translation Engine             | ✅ Complete    |
-| 12    | Khmer Refinement               | ⬜ Not Started |
+| 12    | Khmer Refinement               | ✅ Complete    |
 | 13    | Text-to-Speech                 | ⬜ Not Started |
 | 14    | Timeline Editor                | ⬜ Not Started |
 | 15    | Audio Synchronization          | ⬜ Not Started |
@@ -56,11 +56,11 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 12 — Khmer Refinement**
+**Phase 13 — Text-to-Speech**
 
 Status
 
-🟡 In Progress
+⬜ Not Started
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 
@@ -270,6 +270,23 @@ Deliverables
 * Live check in Electron (CDP-driven): a real ffmpeg-generated video progressed through all five real stages to `completed` in under 5 seconds; because the test video has no real speech (the same unresolved environmental limitation noted at every prior phase — no TTS tool available to synthesize a real speech sample), `translation` correctly took its zero-segments skip path, not its primary translation path. Supplementary direct verification (mirroring Phase 10's technique) ran the actual production `TranslationWorker` + registry-resolved real `OllamaTranslationProvider` + real database against two real English segments — genuine batch-then-per-segment-fallback behavior triggered live, both segments translated into fluent-reading Khmer and persisted correctly. Unlike Phase 10, this verified the phase's PRIMARY path (not a fallback), the strongest verification posture of any phase since Phase 8
 * A job completed this phase runs five real stages (`validate`/`extract_audio`/`speech_recognition`/`speaker_detection`/`translation`); the remaining four are still Phase 6 no-op placeholders until Phases 12+ replace them one at a time — "completed" means "translated into Khmer," not "fully processed"
 
+## Phase 12 — Khmer Refinement
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* ADR-0014: two real gaps identified before any code was written — ADR-0008's canonical `STAGE_ORDER` has no `khmer_refinement` entry (resolved by folding refinement into the existing `Stage.TRANSLATION` as a second in-stage LLM pass, the same fold-in precedent ADR-0011 set for VAD/language detection), and the Phase 4 `cache_entries` table has no payload column so part 07's "cache repeated phrases" cannot be built against it as-is (explicitly deferred to Phase 19, Performance Optimization, rather than silently dropped); `TranslationProvider` (ADR-0013) extended with `refine`/`refine_batch` rather than a new provider category, since part 08 lists none for refinement and part 23 recommends identical providers for both tasks
+* **Deliberate divergence from ADR-0013**: a refinement failure gracefully degrades to the unrefined translation (the stage still completes) rather than failing the stage — unlike a translation failure, which has no usable fallback, a refinement failure still leaves a perfectly usable translation on the table
+* `OllamaTranslationProvider` gains `refine`/`refine_batch` sharing the same batch-then-per-segment-fallback recovery already built for translation, via an extracted shared control-flow helper (not duplicated); an independently configurable `Settings.ollama_refinement_model` (default `qwen3:14b`, distinct from `ollama_translation_model` even though both share that default today)
+* `TranslationWorker` (Phase 11) runs `translate_batch` then `refine_batch` before persisting; only the final (refined, or unrefined on graceful degrade) text is ever persisted as `Translation.translated_text` — no raw-vs-refined tracking added
+* No new migration, endpoint, IPC channel, or frontend change — refinement improves the content of the existing `Translation.translated_text` field the Phase 11 read API and viewer already expose
+* Quality gates: backend `ruff`/`mypy` (canonical scope, 121 files) clean, `pytest` 314 passed; no frontend changes this phase (Phase 11's 669/669 frontend gate is unaffected)
+* Live check in Electron (CDP-driven): a real ffmpeg-generated video progressed through all five real stages to `completed`; because the test video has no real speech (the same unresolved environmental limitation noted at every prior phase since Phase 8), the refinement pass had nothing to run on through the live UI. Supplementary direct verification ran the actual production `TranslationWorker` + real `OllamaTranslationProvider` + real database against a real English segment — both the translation call AND the refinement call independently triggered their real per-segment fallback live against a genuinely running model, confirming the recovery mechanism works for both LLM passes; the final persisted text was the refined output (`metadata_json`: `{"translated_count": 1, "refined": true}`), proving the phase's actual contribution (the refinement pass, not just translation) works end to end
+* A job completed this phase still runs five real stages — the stage boundary is unchanged from Phase 11 (refinement runs inside `translation`, not as a new stage); the remaining four stages are still Phase 6 no-op placeholders until Phases 13+ replace them one at a time
+
 ---
 
 # Phase Completion Rules
@@ -300,7 +317,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 12 — Khmer Refinement**
+**Phase 13 — Text-to-Speech**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 
