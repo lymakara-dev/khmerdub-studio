@@ -96,19 +96,19 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0011's rulings.
   confidence mapping), lazy-load/initialize-idempotence, CUDA-fallback
   path, registry resolution, health check
 
-## WP-2 — Speech Recognition Stage (depends on WP-1)
+## WP-2 — Speech Recognition Stage (depends on WP-1) ✅
 
-* [ ] Real `SpeechRecognitionWorker` (`workers/`) registered in
+* [x] Real `SpeechRecognitionWorker` (`workers/`) registered in
   `default_stage_registry()` for `Stage.SPEECH_RECOGNITION` only: loads
   the job's video, finds its `audio` asset, transcribes via the registry-
   resolved `SpeechProvider`, persists `Transcript`+`TranscriptSegment`
-  rows (first writes to those Phase 4 tables), reports segment progress
-  (segment end-time over audio duration)
-* [ ] Silent-video skip (no `audio` asset → stage completes, no
+  rows (first writes to those Phase 4 tables), reports coarse checkpoint
+  progress (see sprint-note ruling on the segment-progress deviation)
+* [x] Silent-video skip (no `audio` asset → stage completes, no
   transcript); prior-transcript deletion on re-run (ADR-0011); error
   mapping `PROVIDER_UNAVAILABLE`/`INVALID_MEDIA` (both already
   classified by `retry_policy.py` — no new codes)
-* [ ] Tests: full stage run against a fake provider (transcript+segments
+* [x] Tests: full stage run against a fake provider (transcript+segments
   persisted, ordering, progress calls), silent-video skip, re-run
   replaces prior transcript, provider-failure error mapping
 
@@ -1018,6 +1018,33 @@ Phase 9 notes:
 * WP-1 quality gate (lead-verified independently): `ruff` clean, `mypy`
   (canonical scope, 112 files) clean, `pytest` 223 passed (implementer
   ran 3×, lead 1×, no flakiness).
+* WP-2 reviewed and accepted (`2537e12`). Lead rulings:
+  * Progress-reporting deviation from ADR-0011's "segment end-time over
+    audio duration" accepted: the WP-1 provider interface is one awaited
+    `transcribe()` with no streaming seam, so per-segment progress is
+    unreachable; coarse checkpoints (0.0 start / 0.1 asset located / 0.9
+    transcription returned / 1.0 persisted) instead of a fake smooth
+    bar. Revisit when a later phase adds `transcribe_stream` (part 18
+    names it; deliberately unbuilt in WP-1).
+  * Prior-transcript deletion, the new `Transcript` insert, and the
+    batch segment insert share one `session_scope()` transaction — a
+    re-run can never leave the old transcript deleted without the new
+    one landing, nor two transcripts coexisting.
+  * Mean confidence averages only segments that report one (`None`s
+    ignored, not treated as 0); zero-segment or all-`None` results give
+    `Transcript.confidence = None`. An empty-segments result (VAD found
+    no speech) still persists the transcript — "no speech found" is a
+    result, not an error.
+  * First use of `StageResult.metadata_json` (existing checkpoint
+    column, unused by the Phase 8 workers): small
+    `{transcript_id, segments, language}` payload; `StageResult.provider`
+    also set to the provider id.
+  * No pre-existing test needed adapting: scheduler/queue-API fixtures
+    seed `audio_codec=None`, so no `audio` asset exists and the real
+    worker takes its silent-skip path in the full-pipeline tests.
+* WP-2 quality gate (lead-verified independently): `ruff` clean, `mypy`
+  (canonical scope, 113 files) clean, `pytest` 231 passed (implementer
+  2×, lead 1×, no flakiness).
 
 Do not store permanent documentation here.
 
