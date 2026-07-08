@@ -130,12 +130,12 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0013's rulings.
   persisted per segment, ordering, re-run replaces), no-transcript
   skip, zero-segments skip, provider-failure error mapping
 
-## WP-3 — Translations API (depends on WP-2)
+## WP-3 — Translations API (depends on WP-2) ✅
 
-* [ ] `GET /transcripts/{id}/translations` per ADR-0013 (mirrors the
+* [x] `GET /transcripts/{id}/translations` per ADR-0013 (mirrors the
   existing `/segments`/`/speakers` sub-resources), `TRANSCRIPT_NOT_FOUND`
   on an unknown id
-* [ ] Integration tests: happy path (multiple translated segments),
+* [x] Integration tests: happy path (multiple translated segments),
   unknown transcript 404, zero-translation case (transcript exists but
   the `translation` stage hasn't run yet)
 
@@ -1472,6 +1472,16 @@ Phase 11 notes:
 * WP-2 quality gate (lead-verified independently): `ruff` clean, `mypy`
   (canonical scope, 121 files) clean, `pytest` 297 passed (implementer
   2×, lead 1× after the `__init__.py` fix, no flakiness).
+* WP-3 reviewed and accepted (`f86ef59`). A small, mechanical work
+  package mirroring the existing `/speakers` sub-resource almost
+  exactly. One judgment call: `glossary_version` included in
+  `TranslationData` (unlike `TranscriptData`'s deliberate omission of
+  `raw_json`) — accepted; it costs nothing to expose and anticipates
+  the future review workflow the `reviewed`/`glossary_version` columns
+  already prepare for.
+* WP-3 quality gate (lead-verified independently): `ruff` clean, `mypy`
+  (canonical scope, 121 files) clean, `pytest` 300 passed (implementer
+  2×, lead 1×, no flakiness).
 
 Do not store permanent documentation here.
 
