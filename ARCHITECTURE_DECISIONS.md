@@ -1522,11 +1522,276 @@ reuses for testability and lazy loading)
 
 ---
 
+# ADR-0013
+
+Title
+
+Translation Engine: Segment-Level Schema Extension, Ollama Provider, and
+Non-Graceful Failure Semantics
+
+Date
+
+2026-07-08
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 11 gives `Stage.TRANSLATION` (already named in ADR-0008's
+canonical `STAGE_ORDER` — one stage, no fold-in ambiguity like Phases
+9/10 faced) a real implementation. Unlike Speech Recognition and
+Speaker Analysis, `ROADMAP.md` v2.0 splits this from Khmer Refinement
+(part 07's Stage 11) into its own later phase (Phase 12) — this ADR's
+scope is Stage 10 (Khmer Translation) only.
+
+Three things needed resolving before writing any code:
+
+* **A real schema gap.** Part 19's `translations` table (Phase 4)
+  carries `transcript_id`, `source_text`, `translated_text`, `provider`,
+  `reviewed`, `glossary_version` — but no `segment_id`. The ERD tree
+  shows `Translation` as a sibling of `Segments` under `Transcript`, and
+  `TtsOutput` links 1:1 to one `Translation` row, strongly implying one
+  `Translation` per segment (a segment's text, translated) — but
+  nothing on the table records *which* segment. Without that link, a
+  later phase (Audio Alignment, Rendering) has no way to place a
+  translated/dubbed line back at its original segment's timing.
+* **Provider availability differs completely from Phase 10.** Ollama is
+  installed and already running in this environment (`ollama --version`
+  responds, several models already pulled) — no gated model, no token,
+  no manual precondition. This phase can genuinely exercise a **real**
+  local translation call in its live check, unlike Phase 10's
+  fallback-only verification.
+* **Translation is not an optional refinement.** Part 07 explicitly
+  treats diarization/gender estimation as soft and user-correctable
+  ("users may override incorrect predictions") — ADR-0012's graceful
+  single-speaker fallback followed directly from that framing.
+  Translation carries no such language in part 07; it is the pipeline's
+  core value proposition (a job that cannot translate cannot proceed
+  toward dubbing). A missing/failed translation provider must be a real,
+  retryable stage failure, not a silent degrade.
+
+---
+
+## Decision
+
+**Schema extension**: add `translations.segment_id` (`UUID`, `NOT NULL`,
+`restrict_foreign_key("transcript_segments.id")`) via a new Alembic
+migration, plus a unique constraint (`uq_translations_segment_id`) — one
+active translation per segment, consistent with Phase 4's naming
+convention for uniqueness constraints elsewhere in this schema. `NOT
+NULL` rather than nullable: every `Translation` this phase's stage
+worker creates always has a segment (no known future need for a
+segment-less translation), so the stricter constraint is the more
+defensible schema, not a hedge against a use case that doesn't exist.
+This is the same category of schema change as ADR-0007's
+`last_opened_at` addition — a migration on top of the Phase 4 baseline
+when implementation surfaces a real gap the original design didn't
+anticipate, not a departure from precedent.
+
+**Provider**: `TranslationProvider` ABC (part 08: `translate`,
+`translate_batch`, `supported_languages`, `health_check`) and
+`OllamaTranslationProvider` using `httpx` directly against Ollama's
+local HTTP API (`/api/generate`, `format: "json"` structured output) —
+promoted from a dev-only to a main dependency (already vetted, already
+in the lockfile, ships `py.typed`, no new mypy override needed, unlike
+`faster-whisper`/`pyannote.audio`). `supported_languages()` returns a
+fixed claim (`("km",)` as the only guaranteed target — Khmer dubbing is
+this app's entire purpose) rather than a real capability query: a
+general-purpose local LLM has no genuine language-capability-discovery
+mechanism the way a dedicated MT model would, so a hardcoded claim is
+an honest simplification, not a shortcut around real functionality.
+
+**Shipped providers**: Ollama (local) only. Gemini/OpenAI (cloud) are
+deferred to Phase 18's secure key storage, the identical reasoning
+ADR-0011 already established for Whisper API/Google Speech — not
+reopened here, simply repeated.
+
+**Batch translation with per-segment fallback**: `translate_batch`
+sends every segment's text in one prompt (JSON array in, JSON array
+out) for efficiency — far fewer round trips than one call per segment.
+If the model's response fails to parse as valid JSON or the returned
+array's length doesn't match the input, the **provider itself** retries
+by translating each segment individually (`translate` per text) before
+giving up — a single stochastic LLM response failing to format
+correctly is exactly the kind of transient issue a differently-shaped
+(simpler, one-item) prompt can plausibly recover from, not necessarily a
+sign the whole provider is unavailable. Only if even the per-segment
+fallback fails does the provider raise.
+
+**Translation prompt** embodies part 07's Stage 10 guidelines directly:
+preserve meaning, avoid literal translation, sound natural to Cambodian
+listeners, preserve jokes/emotion and proper nouns, respect cultural
+context, keep sentence length close to the original, avoid unnecessary
+formal register.
+
+**Failure semantics — no graceful fallback**: any provider failure
+(Ollama unreachable, model not pulled, malformed output even after the
+per-segment retry) raises `TranslationUnavailableError`, which the stage
+worker maps to the **existing** `PROVIDER_UNAVAILABLE` code (already
+retryable) — the identical mapping ADR-0011 used for Whisper. No new
+error code, and — unlike ADR-0012's diarization fallback — **no silent
+degrade**: a translation failure is a real stage failure the queue's
+retry policy handles, because an untranslated job cannot usefully
+proceed. This is a deliberate, explicit divergence from Phase 10's
+graceful-fallback posture, justified by part 07's own differing
+treatment of the two stages (see Context).
+
+**Model pull is not automatic**: unlike Faster-Whisper's small
+first-run Hugging Face download (ADR-0011, deemed fine to happen
+silently), an Ollama model can be many gigabytes; the provider does
+**not** trigger a pull on a cache miss. A missing model surfaces as
+`PROVIDER_UNAVAILABLE` (retryable — a retry succeeds once a human pulls
+it, e.g. `ollama pull qwen3:14b`), not a background multi-gigabyte
+download a queued job silently triggers.
+
+**Stage semantics**: `TranslationWorker` for `Stage.TRANSLATION` reads
+the video's canonical transcript and its segments (Phase 9's "first is
+canonical" posture). No transcript (silent video) or zero segments
+(VAD found no speech) → stage completes with nothing to do, continuing
+the established skip chain — translation has nothing to translate
+either way. Otherwise: batch-translate every segment's text into Khmer,
+persist one `Translation` row per segment (`source_text` = the
+segment's text, `translated_text` = the Khmer result, `provider` =
+`"ollama"`, `reviewed=False`). A re-run deletes the transcript's
+existing `Translation` rows before inserting the new set — a simple
+delete-then-insert in one transaction, **not** the RESTRICT-ordering
+dance ADR-0012 needed for speakers: no rows can yet reference
+`translations.id` (its only dependent, `tts_outputs`, has no writer
+until Phase 13), so there is nothing to unlink first.
+
+**Configuration**: `Settings.ollama_host` (default
+`"http://localhost:11434"`) and `Settings.ollama_translation_model`
+(default `"qwen3:14b"`, part 23's literal recommendation) — overridable
+per environment exactly like Whisper's model/device settings.
+
+**API/frontend**: `GET /transcripts/{id}/translations` (part 20
+extension, mirroring the existing `/segments`/`/speakers` sub-resource
+pattern) — read-only, no write endpoints (the pipeline is the only
+writer, same posture as transcripts/segments/speakers).
+`transcript:get-translations` IPC proxy; the existing read-only
+transcript viewer (ADR-0011/ADR-0012) shows each segment's Khmer
+translation alongside its original text — still no editing (the
+`reviewed`/`glossary_version` columns already anticipate a review
+workflow, but building it is a later phase's concern, consistent with
+every prior phase's "read-only view now, editing later" posture).
+
+**Testing**: the provider's HTTP calls are made through an injectable
+HTTP client/transport (mirroring `httpx`'s own testing seams — e.g. an
+injected `httpx.Client`/`httpx.MockTransport` or an injectable request
+function, whichever is cleanest — so no test ever makes a real network
+call to Ollama). Real end-to-end translation happens in this phase's
+live check, using the Ollama instance genuinely available in this
+environment (overriding `ollama_translation_model` to a smaller,
+already-pulled model rather than requiring a fresh multi-gigabyte pull
+for the check, the same override-for-the-live-check-only posture
+Phase 9 used for `whisper_model=tiny`).
+
+---
+
+## Alternatives Considered
+
+Inferring segment linkage from `Translation` list order matching
+segment order (no schema change) — rejected: implicit, fragile if
+counts ever diverge (a provider that merges or splits segments would
+silently corrupt the mapping with no way to detect it), and this
+project has an established, precedented path (a migration) for exactly
+this situation.
+
+A graceful "leave segments untranslated" fallback mirroring ADR-0012 —
+rejected: part 07 draws a real distinction between diarization (soft,
+correctable) and translation (the pipeline's core purpose); an
+untranslated job has nothing meaningful to hand to the TTS/rendering
+phases downstream, so failing loudly and retryably is the honest
+behavior, not a silent gap the user won't notice until much later.
+
+Auto-pulling a missing Ollama model — rejected: unlike Whisper's
+few-GB-at-most download, Ollama models can be many times larger; a
+background multi-gigabyte pull triggered invisibly by a queued job is a
+worse surprise than a clear, retryable "provider unavailable" the user
+can act on (pull the model, then retry).
+
+The official `ollama` PyPI client instead of raw `httpx` — rejected:
+`httpx` is already a vetted, lockfile-present dependency (previously
+dev-only) with full type stubs; adding a second HTTP-adjacent dependency
+for a single REST endpoint isn't justified, and hand-rolling the request
+keeps full control over the structured-output prompt contract.
+
+---
+
+## Consequences
+
+Benefits
+
+The segment-level schema extension unblocks every phase downstream that
+needs to place translated/dubbed content back at its original timing —
+solving it now (with a precedented migration) is cheaper than
+discovering the same gap mid-way through a later phase.
+
+This phase's live check can, for the first time since Phase 8, verify
+real AI inference against a fully local, already-available service with
+no missing precondition — the strongest verification posture available
+in this environment.
+
+Risks
+
+`qwen3:14b` (the shipped default) is not necessarily pulled in every
+environment; first-run translation requires the user (or an operator)
+to `ollama pull` it first — the provider does not do this automatically
+(deliberately, see Decision).
+
+Translation quality against real Khmer output is unverified by
+automated tests (translation quality is not mechanically checkable);
+part 07's prompt guidelines are followed but not benchmarked here —
+flag if quality issues surface once real content flows.
+
+The batch-then-per-segment-fallback strategy adds latency on the
+(hopefully rare) path where the initial batched call doesn't parse —
+accepted, since correctness matters more than shaving a retry's latency
+for what should be an infrequent case.
+
+---
+
+## Migration Strategy
+
+A new Alembic migration adds `translations.segment_id` (`NOT NULL`) and
+its unique constraint on top of the Phase 4 baseline. No existing
+`Translation` rows exist in any real database yet (Phase 11 is the
+first phase to write to this table), so the column can be added `NOT
+NULL` directly with no backfill step required.
+
+---
+
+## Related Documents
+
+07 AI Pipeline
+
+08 Provider System
+
+19 Database ERD & Schema Specification
+
+20 API & IPC Specification
+
+23 AI Model Benchmark Guide
+
+ADR-0007 (precedent for a post-baseline schema-adding migration)
+
+ADR-0011 (the sibling provider pattern this ADR reuses for lazy
+configuration and error-code mapping)
+
+ADR-0012 (the diarization fallback posture this ADR deliberately
+diverges from, and why)
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0013
+ADR-0014
 
 ...
 

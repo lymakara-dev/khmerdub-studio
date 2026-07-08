@@ -20,58 +20,62 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 10 — Speaker Analysis**
+**Phase 11 — Translation Engine**
 
 Status
 
-✅ Complete
+🟡 In Progress
 
 ---
 
 # Sprint Goal
 
-Give the pipeline its fourth real stage per handbook parts 07/08/19/23
-and ADR-0012: a `DiarizationProvider` layer (part 08) with a Pyannote
-implementation and a graceful single-speaker fallback when Hugging
-Face model access isn't configured, a pitch-based gender-estimation
-heuristic, a real `speaker_detection` stage worker replacing the Phase
-6 no-op, the first writes to the Phase 4 `speakers` table and the first
-population of `transcript_segments.speaker_id`, a speakers read API,
-and a minimal extension of the Phase 9 read-only transcript viewer to
-show speaker/gender per segment (IMPLEMENTATION_SPEC.md's Phase 7/
-"Speaker Analysis" Definition of Done: "Speaker timeline generated" —
-language detection, also listed there, is already done via ADR-0011's
-Whisper integration and is out of scope here).
+Give the pipeline its fifth real stage per handbook parts 07/08/19/23
+and ADR-0013: a `translations.segment_id` schema extension resolving a
+real Phase 4 gap, a `TranslationProvider` layer (part 08) with an
+Ollama implementation (genuinely available in this environment — no
+gated model, no token, unlike Phase 10's Pyannote), a real
+`translation` stage worker replacing the Phase 6 no-op, the first
+writes to the Phase 4 `translations` table, a translations read API,
+and an extension of the read-only transcript viewer to show each
+segment's Khmer translation (IMPLEMENTATION_SPEC.md's Phase 8/
+"Translation" Definition of Done: "Natural Khmer translation
+produced").
 
 Definition of Done
 
-* A `DiarizationProvider` ABC (`detect_speakers`/`estimate_gender`, part
-  08 — `estimate_language` deliberately omitted, already covered by
-  Whisper) and a `PyannoteDiarizationProvider` with lazy pipeline load,
-  an injectable pipeline factory (tests never touch a real model), and a
-  `Settings.huggingface_token` (default `None`) passed to
-  `Pipeline.from_pretrained`.
-* When the token is absent or pipeline load fails for any reason, the
-  stage does not fail — it falls back to one implicit speaker
-  (`SPEAKER_00`, gender/confidence unknown) covering the whole
-  transcript, logged as a warning (ADR-0012, the user's chosen option).
-* Gender estimation via a pitch (F0) heuristic (autocorrelation, numpy)
-  over each speaker's voiced audio; `male`/`female`/`unknown` per the
-  ADR-0012 threshold.
-* `TranscriptRepository.assign_speakers` (new method, batch
-  segment→speaker update) wired into a real `SpeakerDetectionWorker` for
-  `Stage.SPEAKER_DETECTION`: reads the transcript+segments (Phase 9) and
-  audio asset (Phase 8), assigns each segment to a diarization turn (or
-  the fallback speaker) by midpoint, re-run replaces prior speakers in
-  one transaction, missing audio file → `INVALID_MEDIA` (existing code).
-* `GET /transcripts/{id}/speakers` per ADR-0012; `TranscriptSegmentData.
-  speaker_id` (already in the Phase 9 schema) starts being populated.
-* `transcript:get-speakers` IPC proxy; the read-only transcript viewer
-  shows each segment's speaker label and estimated gender.
-* Both quality gates green; live check in Electron passes (a real video
-  processed end to end through `speaker_detection`; since no Hugging
-  Face token exists in this environment, the check exercises and
-  documents the fallback path, not real diarization).
+* A new migration adds `translations.segment_id` (`NOT NULL`, unique)
+  on the Phase 4 baseline — the schema gap ADR-0013 resolved (nothing
+  previously recorded which segment a translation belongs to).
+* A `TranslationProvider` ABC (`translate`/`translate_batch`/
+  `supported_languages`/`health_check`, part 08) and an
+  `OllamaTranslationProvider` using `httpx` (promoted to a main
+  dependency) against Ollama's local HTTP API, with an injectable
+  HTTP transport (tests never make a real network call).
+* `Settings.ollama_host`/`ollama_translation_model` (defaults
+  `http://localhost:11434`/`qwen3:14b`, part 23); batch translation
+  with an automatic per-segment fallback inside the provider when the
+  batched JSON response fails to parse or size-mismatches.
+* **No graceful fallback** (ADR-0013's deliberate divergence from
+  ADR-0012): any provider failure raises `TranslationUnavailableError`,
+  mapped to the existing retryable `PROVIDER_UNAVAILABLE` code —
+  translation is the pipeline's core purpose, not an optional
+  refinement, so a failure is a real stage failure.
+* Real `TranslationWorker` for `Stage.TRANSLATION`: reads the video's
+  canonical transcript+segments (Phase 9), batch-translates into
+  Khmer, persists one `Translation` row per segment (via the new
+  `segment_id` FK), re-run replaces (simple delete-then-insert — no
+  RESTRICT-ordering dance, nothing yet references `translations.id`).
+  No-transcript/zero-segments skip continues the established chain.
+* `GET /transcripts/{id}/translations` per ADR-0013 (mirrors the
+  `/segments`/`/speakers` sub-resource pattern); no write endpoints.
+* `transcript:get-translations` IPC proxy; the read-only transcript
+  viewer shows each segment's Khmer translation alongside its original
+  text (still no editing — a later-phase concern).
+* Both quality gates green; live check in Electron passes with **real**
+  local Ollama inference (genuinely available in this environment,
+  unlike Phase 10) — a real video's segments translated into Khmer,
+  persisted, and visible in the UI.
 
 ---
 
@@ -79,76 +83,71 @@ Definition of Done
 
 Work is split into packages assigned to sub-agents. Packages must respect
 the folder structure in handbook parts 03/05 (`providers/`, `workers/`),
-the stage/vocabulary rulings in ADR-0008, and ADR-0012's rulings.
+the stage/vocabulary rulings in ADR-0008, and ADR-0013's rulings.
 
-## WP-1 — Diarization Provider Foundation & Gender Estimation ✅
+## WP-1 — Schema Migration & Translation Provider Foundation
 
-* [x] `backend/app/providers/`: `DiarizationProvider` ABC
-  (`detect_speakers`/`estimate_gender`), typed diarization-turn result
-  models, provider exceptions (mirror `ModelUnavailableError`'s shape —
-  a `DiarizationUnavailableError` the stage catches for the fallback),
-  registered in the existing registry alongside `SpeechProvider`
-  (`ProviderCategory.DIARIZATION`)
-* [x] `pyannote.audio==3.3.2` and `numpy` pinned in `pyproject.toml`;
-  `PyannoteDiarizationProvider` with lazy pipeline load (lock-guarded,
-  `asyncio.to_thread`), an injectable pipeline factory, and
-  `Settings.huggingface_token` passed to `Pipeline.from_pretrained`
-* [x] Pitch/F0 gender-estimation heuristic (autocorrelation, numpy) over
-  a speaker's voiced audio slices; `male`/`female` threshold at ~165 Hz
-  mean F0, `unknown` on insufficient voiced signal
-* [x] Tests: provider contract against a fake pipeline (diarization
-  turns, gender heuristic on synthetic tones of known frequency),
-  missing-token/pipeline-load-failure raises `DiarizationUnavailableError`,
-  registry resolution — no test ever loads a real Pyannote model
+* [ ] New Alembic migration: `translations.segment_id` (`UUID`,
+  `NOT NULL`, `restrict_foreign_key("transcript_segments.id")`) plus a
+  `uq_translations_segment_id` unique constraint; update the `Translation`
+  domain entity, ORM model, and `TranslationRepository`/
+  `SqliteTranslationRepository` (`save`/`get`/`list_for_transcript`, plus
+  whatever a re-run-replace needs — e.g. a `delete_for_transcript` or
+  reuse of the existing `delete`) accordingly
+* [ ] `backend/app/providers/`: `TranslationProvider` ABC
+  (`translate`/`translate_batch`/`supported_languages`/`health_check`),
+  typed result models, `TranslationUnavailableError`, registered in the
+  existing registry (`ProviderCategory.TRANSLATION`)
+* [ ] `httpx` promoted from dev-only to a main dependency (already
+  vetted, already in the lockfile, ships `py.typed` — no mypy override
+  needed); `OllamaTranslationProvider` calling `/api/generate` with
+  `format: "json"`, embedding part 07's Stage 10 prompt guidelines
+  (preserve meaning/jokes/proper nouns, natural fluent Khmer, sentence
+  length close to the original, avoid unnecessary formal register);
+  batch-then-per-segment-fallback on malformed/size-mismatched output;
+  `Settings.ollama_host`/`ollama_translation_model` (defaults
+  `http://localhost:11434`/`qwen3:14b`)
+* [ ] Tests: provider contract against an injected HTTP transport/fake
+  (batch success, per-segment fallback on malformed batch response,
+  connection failure and missing-model both raise
+  `TranslationUnavailableError`), registry resolution — no test ever
+  makes a real network call
 
-## WP-2 — Speaker Detection Stage (depends on WP-1) ✅
+## WP-2 — Translation Stage (depends on WP-1)
 
-* [x] `TranscriptRepository` gains two new methods: `assign_speakers`
-  (batch `(segment_id, speaker_id | None)` update of
-  `transcript_segments.speaker_id` — `add_segments` stays insert-only)
-  and `delete_speakers_for_transcript` (bulk delete of `speakers` rows
-  for a transcript). Re-run ordering matters:
-  `speakers.id <- transcript_segments.speaker_id` is `ON DELETE
-  RESTRICT` (part 19/11's RESTRICT-everywhere convention), so a re-run
-  must null every affected segment's `speaker_id` via `assign_speakers`
-  *before* `delete_speakers_for_transcript`, not after — deleting first
-  would violate the FK.
-* [x] Real `SpeakerDetectionWorker` (`workers/`) registered in
-  `default_stage_registry()` for `Stage.SPEAKER_DETECTION` only: loads
-  the job's canonical transcript+segments+audio asset, diarizes (or
-  falls back to `SPEAKER_00` on `DiarizationUnavailableError`), assigns
-  each segment to a speaker by midpoint overlap, estimates gender per
-  speaker, persists in one transaction in the RESTRICT-safe order above
-  (null segment FKs → delete stale speakers → insert new speakers →
-  reassign segment FKs)
-* [x] No-transcript/no-audio-asset skip (silent video — the Phase 9/8
-  skip chain continues); missing audio file on disk → `INVALID_MEDIA`
-  (existing code, no new one); a single speaker's gender-estimation
-  failure degrades to `estimated_gender=None`, never fails the stage
-* [x] Tests: full stage run against a fake provider (speakers+segment
-  assignments persisted, re-run replaces without an IntegrityError),
-  fallback-path run (provider raises `DiarizationUnavailableError` →
-  single `SPEAKER_00` covering every segment), no-transcript skip,
-  missing-audio-file failure
+* [ ] Real `TranslationWorker` (`workers/`) registered in
+  `default_stage_registry()` for `Stage.TRANSLATION` only: loads the
+  job's canonical transcript+segments, calls
+  `provider.translate_batch(...)` with every segment's text, persists
+  one `Translation` per segment (`source_text`, `translated_text`,
+  `provider="ollama"`, `reviewed=False`) via the new `segment_id` FK
+* [ ] No-transcript/zero-segments skip (continues the Phase 8/9/10
+  chain); re-run deletes the transcript's existing translations before
+  inserting the new set, one transaction; provider failure →
+  `PROVIDER_UNAVAILABLE` (existing code, no new one — ADR-0013: a real
+  stage failure, not a graceful degrade)
+* [ ] Tests: full stage run against a fake provider (translations
+  persisted per segment, ordering, re-run replaces), no-transcript
+  skip, zero-segments skip, provider-failure error mapping
 
-## WP-3 — Speakers API (depends on WP-2) ✅
+## WP-3 — Translations API (depends on WP-2)
 
-* [x] `GET /transcripts/{id}/speakers` per ADR-0012 (mirrors the
-  existing `/segments` sub-resource), `TRANSCRIPT_NOT_FOUND` on an
-  unknown id
-* [x] Integration tests: happy path (multiple speakers), a
-  fallback-produced single-speaker transcript, unknown transcript 404,
-  zero-speaker case (transcript exists but stage hasn't run yet)
+* [ ] `GET /transcripts/{id}/translations` per ADR-0013 (mirrors the
+  existing `/segments`/`/speakers` sub-resources), `TRANSCRIPT_NOT_FOUND`
+  on an unknown id
+* [ ] Integration tests: happy path (multiple translated segments),
+  unknown transcript 404, zero-translation case (transcript exists but
+  the `translation` stage hasn't run yet)
 
-## WP-4 — Speakers IPC & Viewer Extension (depends on WP-3) ✅
+## WP-4 — Translations IPC & Viewer Extension (depends on WP-3)
 
-* [x] `transcript:get-speakers` IPC data proxy — typed, sender-
+* [ ] `transcript:get-translations` IPC data proxy — typed, sender-
   validated, following the established conventions, wired through
   `ipc-client.ts`'s route table
-* [x] Extend the Phase 9 read-only transcript viewer: each segment shows
-  its speaker's label and estimated gender (still read-only — no
-  correction UI, a later-phase concern per ADR-0012)
-* [x] Unit and component tests
+* [ ] Extend the read-only transcript viewer: each segment shows its
+  Khmer translation alongside the original text (still read-only — no
+  editing, a later-phase concern per ADR-0013)
+* [ ] Unit and component tests
 
 ---
 
@@ -228,6 +227,30 @@ None
   pitch-based gender heuristic; the `assign_speakers` repository
   extension; stage semantics incl. re-run replacement and the
   fallback-never-fails posture; the speakers read API).
+* `IMPLEMENTATION_SPEC.md`'s "Phase 8" (its older numbering) is this
+  roadmap's Phase 11 — Translation Engine; Khmer Refinement (its
+  Stage 11) is a separate, later phase (Phase 12) per `ROADMAP.md` v2.0,
+  not in scope here.
+* A completed job after this phase means "translated into Khmer," not
+  "fully processed" — stages after `translation` are still the Phase 6
+  `NoOpStageWorker` until Phases 12+ replace them one at a time.
+* `qwen3:14b` (the shipped default Ollama model) is not necessarily
+  pulled in every environment; unlike Whisper's automatic first-run
+  download, the provider does NOT auto-pull a missing Ollama model
+  (ADR-0013: multi-gigabyte pulls should be an explicit, visible user
+  action) — a missing model surfaces as a retryable
+  `PROVIDER_UNAVAILABLE` failure, not a silent background download.
+* Translation quality is not mechanically verifiable by automated
+  tests; part 07's prompt guidelines are followed but not benchmarked —
+  flag if quality issues surface once real content flows.
+* Design questions for Phase 11 resolved in `ADR-0013` (the
+  `translations.segment_id` schema extension resolving a real Phase 4
+  gap; Ollama as the sole shipped provider — genuinely available in
+  this environment, no token/gating issue unlike Phase 10; the
+  batch-then-per-segment-fallback translation strategy; the deliberate
+  no-graceful-fallback failure posture, diverging from ADR-0012 because
+  part 07 treats translation as non-optional; no auto-pull for missing
+  Ollama models; the translations read API).
 
 ---
 
@@ -1354,9 +1377,9 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 11 — Translation Engine** (per `ROADMAP.md` v2.0)
+**Phase 12 — Khmer Refinement** (per `ROADMAP.md` v2.0)
 
-Do not begin this phase until Phase 10 is complete.
+Do not begin this phase until Phase 11 is complete.
 
 ---
 
