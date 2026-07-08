@@ -113,20 +113,20 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0013's rulings.
   `TranslationUnavailableError`), registry resolution — no test ever
   makes a real network call
 
-## WP-2 — Translation Stage (depends on WP-1)
+## WP-2 — Translation Stage (depends on WP-1) ✅
 
-* [ ] Real `TranslationWorker` (`workers/`) registered in
+* [x] Real `TranslationWorker` (`workers/`) registered in
   `default_stage_registry()` for `Stage.TRANSLATION` only: loads the
   job's canonical transcript+segments, calls
   `provider.translate_batch(...)` with every segment's text, persists
   one `Translation` per segment (`source_text`, `translated_text`,
   `provider="ollama"`, `reviewed=False`) via the new `segment_id` FK
-* [ ] No-transcript/zero-segments skip (continues the Phase 8/9/10
+* [x] No-transcript/zero-segments skip (continues the Phase 8/9/10
   chain); re-run deletes the transcript's existing translations before
   inserting the new set, one transaction; provider failure →
   `PROVIDER_UNAVAILABLE` (existing code, no new one — ADR-0013: a real
   stage failure, not a graceful degrade)
-* [ ] Tests: full stage run against a fake provider (translations
+* [x] Tests: full stage run against a fake provider (translations
   persisted per segment, ordering, re-run replaces), no-transcript
   skip, zero-segments skip, provider-failure error mapping
 
@@ -1444,6 +1444,34 @@ Phase 11 notes:
 * WP-1 quality gate (lead-verified independently, not just implementer-
   reported): `ruff` clean, `mypy` (canonical scope, 120 files) clean,
   `pytest` 291 passed — rerun twice by the lead, no flakiness.
+* WP-2 reviewed and accepted (`3815092`). Lead rulings:
+  * `workers/__init__.py` was again missing the new worker's export
+    (`TranslationWorker`) — the same gap the lead already fixed at
+    Phase 8's WP-1 and Phase 10's WP-2. Fixed before merging; noting the
+    recurrence so future WP-1/2 briefs for a new stage worker explicitly
+    call out updating `workers/__init__.py`'s `__all__`, not just
+    `registry.py`'s import.
+  * `zip(segments, translated_texts, strict=True)` inside
+    `_replace_translations` — accepted as written (no defensive
+    `FAILED` mapping added): a provider violating its own documented
+    same-length/same-order `translate_batch` contract is a programming
+    error, not a runtime condition a `StageResult` should model
+    (`StageWorker`'s own docstring: "Raising is reserved for
+    programming errors"). Verified the raised `ValueError` correctly
+    rolls back the whole `session_scope()` transaction (including the
+    `delete_for_transcript` that ran first) rather than leaving a
+    half-deleted state — `session_scope()` rolls back on any exception,
+    confirmed by reading its implementation.
+  * No `audio` asset dependency for this worker (unlike
+    `SpeechRecognitionWorker`/`SpeakerDetectionWorker`) — correct;
+    translation only needs segment text, never the audio file.
+  * Progress checkpoints (0.0/0.2/0.8/1.0) mirror
+    `SpeechRecognitionWorker`'s cadence (one midpoint before the
+    provider call, one after) since translation has no secondary
+    post-call step unlike `SpeakerDetectionWorker`'s gender estimation.
+* WP-2 quality gate (lead-verified independently): `ruff` clean, `mypy`
+  (canonical scope, 121 files) clean, `pytest` 297 passed (implementer
+  2×, lead 1× after the `__init__.py` fix, no flakiness).
 
 Do not store permanent documentation here.
 
