@@ -38,6 +38,23 @@ class TranscriptionError(ProviderError):
     """
 
 
+class TranslationUnavailableError(ProviderError):
+    """Raised when the translation provider cannot produce a result.
+
+    Covers every failure mode uniformly (ADR-0013): Ollama unreachable,
+    the configured model not pulled, and a malformed/size-mismatched
+    response that even the per-segment fallback could not recover. This
+    is the *only* exception ``OllamaTranslationProvider`` raises on
+    failure, never a raw engine exception. Unlike
+    ``DiarizationUnavailableError``, the WP-2 stage worker does **not**
+    catch this to trigger a graceful degrade (ADR-0013's deliberate
+    divergence from ADR-0012): it maps to the existing retryable
+    ``PROVIDER_UNAVAILABLE`` code as a real, retryable stage failure —
+    translation is the pipeline's core purpose, not an optional
+    refinement.
+    """
+
+
 class DiarizationUnavailableError(ProviderError):
     """Raised when the diarization pipeline cannot be loaded or run.
 

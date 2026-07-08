@@ -115,7 +115,7 @@ def _seed_project_tree() -> UUID:
         speaker = transcripts.save_speaker(
             Speaker(transcript_id=transcript.id, label="SPEAKER_00")
         )
-        transcripts.add_segments(
+        segments = transcripts.add_segments(
             [
                 TranscriptSegment(
                     transcript_id=transcript.id,
@@ -131,6 +131,7 @@ def _seed_project_tree() -> UUID:
         translation = translations.save(
             Translation(
                 transcript_id=transcript.id,
+                segment_id=segments[0].id,
                 source_text="hello",
                 translated_text="សួស្តី",
                 provider="ollama",

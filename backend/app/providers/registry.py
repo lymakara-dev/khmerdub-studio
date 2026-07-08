@@ -13,20 +13,25 @@ from backend.app.config import get_settings
 from backend.app.providers.base import BaseProvider
 from backend.app.providers.diarization import DiarizationProvider
 from backend.app.providers.faster_whisper_provider import FasterWhisperProvider
+from backend.app.providers.ollama_translation_provider import (
+    OllamaTranslationProvider,
+)
 from backend.app.providers.pyannote_diarization_provider import (
     PyannoteDiarizationProvider,
 )
 from backend.app.providers.speech import SpeechProvider
+from backend.app.providers.translation import TranslationProvider
 
 
 class ProviderCategory(StrEnum):
-    """Provider category vocabulary (part 08); two categories so far.
+    """Provider category vocabulary (part 08); three categories so far.
 
-    Later phases add ``TRANSLATION``, ``TTS``, ... here.
+    Later phases add ``TTS``, ... here.
     """
 
     SPEECH = "speech"
     DIARIZATION = "diarization"
+    TRANSLATION = "translation"
 
 
 class ProviderNotRegisteredError(Exception):
@@ -72,6 +77,13 @@ class ProviderRegistry:
             raise ProviderNotRegisteredError(ProviderCategory.DIARIZATION)
         return provider
 
+    def get_translation(self) -> TranslationProvider:
+        """Return the translation provider as its category interface."""
+        provider = self.get(ProviderCategory.TRANSLATION)
+        if not isinstance(provider, TranslationProvider):
+            raise ProviderNotRegisteredError(ProviderCategory.TRANSLATION)
+        return provider
+
 
 def default_provider_registry() -> ProviderRegistry:
     """Build the registry with the configured providers (ADR-0011/ADR-0012).
@@ -80,7 +92,10 @@ def default_provider_registry() -> ProviderRegistry:
     providers are drop-ins once Phase 18 builds secure key storage.
     Pyannote is the only shipped diarization provider; it gracefully
     falls back to a single speaker when no Hugging Face token is
-    configured (ADR-0012) rather than failing to construct.
+    configured (ADR-0012) rather than failing to construct. Ollama is the
+    only shipped translation provider (ADR-0013); cloud translation
+    providers (Gemini/OpenAI) are deferred to Phase 18 for the identical
+    secure-key-storage reason as the other categories' cloud providers.
     """
     settings = get_settings()
     registry = ProviderRegistry()
@@ -95,5 +110,12 @@ def default_provider_registry() -> ProviderRegistry:
     registry.register(
         ProviderCategory.DIARIZATION,
         PyannoteDiarizationProvider(huggingface_token=settings.huggingface_token),
+    )
+    registry.register(
+        ProviderCategory.TRANSLATION,
+        OllamaTranslationProvider(
+            host=settings.ollama_host,
+            model=settings.ollama_translation_model,
+        ),
     )
     return registry

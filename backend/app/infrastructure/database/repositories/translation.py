@@ -18,6 +18,7 @@ def _to_domain(model: models.Translation) -> Translation:
     """Map a translation row to its domain entity."""
     return Translation(
         transcript_id=model.transcript_id,
+        segment_id=model.segment_id,
         source_text=model.source_text,
         translated_text=model.translated_text,
         provider=model.provider,
@@ -66,6 +67,7 @@ class SqliteTranslationRepository(SqliteRepository, TranslationRepository):
             model = models.Translation(id=translation.id)
             self._session.add(model)
         model.transcript_id = translation.transcript_id
+        model.segment_id = translation.segment_id
         model.source_text = translation.source_text
         model.translated_text = translation.translated_text
         model.provider = translation.provider
@@ -87,6 +89,21 @@ class SqliteTranslationRepository(SqliteRepository, TranslationRepository):
             .order_by(models.Translation.created_at, models.Translation.id)
         )
         return [_to_domain(model) for model in self._session.scalars(statement)]
+
+    def delete_for_transcript(self, transcript_id: UUID) -> None:
+        """Bulk-delete every translation row for a transcript (ADR-0013).
+
+        No RESTRICT-ordering dance is needed (unlike
+        ``delete_speakers_for_transcript``): nothing yet references
+        ``translations.id`` except ``tts_outputs``, which has no writer
+        until Phase 13. A no-op when the transcript has no translations.
+        """
+        self._session.execute(
+            delete(models.Translation).where(
+                models.Translation.transcript_id == transcript_id
+            )
+        )
+        self._session.flush()
 
     def delete(self, translation_id: UUID) -> None:
         """Delete a translation and its TTS outputs in dependency order."""

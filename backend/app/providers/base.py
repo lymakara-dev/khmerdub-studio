@@ -13,9 +13,18 @@ from enum import StrEnum
 
 
 class ProviderStatus(StrEnum):
-    """Health-check status vocabulary (part 18, Health Checks)."""
+    """Health-check status vocabulary (part 18, Health Checks).
+
+    ``UNAVAILABLE`` is added in Phase 11 (ADR-0013): every provider
+    before ``OllamaTranslationProvider`` is a local, in-process engine
+    whose health check only ever reports its own load state (never
+    "down" independent of that) — ``OllamaTranslationProvider`` is the
+    first genuinely networked provider, so its health check needs a
+    status distinct from ``OK`` to report an unreachable host.
+    """
 
     OK = "ok"
+    UNAVAILABLE = "unavailable"
 
 
 @dataclass(frozen=True, slots=True)

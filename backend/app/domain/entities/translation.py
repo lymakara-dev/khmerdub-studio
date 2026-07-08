@@ -7,9 +7,15 @@ from uuid import UUID, uuid4
 
 @dataclass(frozen=True, slots=True)
 class Translation:
-    """Translated text produced for a transcript (part 19 ERD)."""
+    """Translated text produced for one transcript segment (part 19 ERD).
+
+    ``segment_id`` (ADR-0013) is the segment this translation belongs to
+    — required, no default, since Phase 11 is the first phase to ever
+    write a ``Translation`` row, so no existing data needs a default.
+    """
 
     transcript_id: UUID
+    segment_id: UUID
     source_text: str
     translated_text: str
     provider: str

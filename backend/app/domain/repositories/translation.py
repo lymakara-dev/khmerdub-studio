@@ -30,6 +30,18 @@ class TranslationRepository(ABC):
         """Return a transcript's translations ordered by creation time."""
 
     @abstractmethod
+    def delete_for_transcript(self, transcript_id: UUID) -> None:
+        """Bulk-delete every translation row for a transcript.
+
+        Used by the WP-2 stage worker's re-run-replace (ADR-0013): a
+        simple delete-then-insert in one transaction, unlike Phase 10's
+        RESTRICT-ordering dance for speakers — nothing yet references
+        ``translations.id`` except ``tts_outputs``, which has no writer
+        until Phase 13, so there is nothing to unlink first. A no-op
+        when the transcript has no translations.
+        """
+
+    @abstractmethod
     def delete(self, translation_id: UUID) -> None:
         """Delete a translation and its TTS outputs in dependency order.
 

@@ -107,7 +107,7 @@ def _seed_full_tree() -> dict[str, UUID]:
         speaker = transcripts.save_speaker(
             Speaker(transcript_id=transcript.id, label="SPEAKER_00")
         )
-        transcripts.add_segments(
+        segments = transcripts.add_segments(
             [
                 TranscriptSegment(
                     transcript_id=transcript.id,
@@ -124,6 +124,7 @@ def _seed_full_tree() -> dict[str, UUID]:
         translation = translations.save(
             Translation(
                 transcript_id=transcript.id,
+                segment_id=segments[0].id,
                 source_text="hello",
                 translated_text="សួស្តី",
                 provider="ollama",
@@ -288,6 +289,109 @@ def test_transcript_segment_bulk_insert_preserves_sequence() -> None:
         segments = transcripts.list_segments(transcript.id)
         assert len(segments) == 52
         assert [segment.sequence for segment in segments] == list(range(52))
+
+
+def test_translation_segment_id_round_trips() -> None:
+    """A translation's segment_id round-trips through save/get/list (ADR-0013)."""
+    identifiers = _seed_full_tree()
+    with session_scope() as session:
+        transcripts = SqliteTranscriptRepository(session)
+        transcript = transcripts.list_for_video(identifiers["video"])[0]
+        segments = transcripts.list_segments(transcript.id)
+        translations = SqliteTranslationRepository(session)
+
+        existing = translations.list_for_transcript(transcript.id)
+        assert len(existing) == 1
+        assert existing[0].segment_id == segments[0].id
+
+        translation = translations.save(
+            Translation(
+                transcript_id=transcript.id,
+                segment_id=segments[1].id,
+                source_text="world",
+                translated_text="ពិភពលោក",
+                provider="ollama",
+            )
+        )
+        transcript_id, translation_id = transcript.id, translation.id
+        second_segment_id = segments[1].id
+
+    with session_scope() as session:
+        translations = SqliteTranslationRepository(session)
+        fetched = translations.get(translation_id)
+        assert fetched is not None
+        assert fetched.segment_id == second_segment_id
+        assert len(translations.list_for_transcript(transcript_id)) == 2
+
+
+def test_translation_duplicate_segment_id_rejected() -> None:
+    """Two translations for one segment violate ``uq_translations_segment_id``."""
+    identifiers = _seed_full_tree()
+    with pytest.raises(IntegrityError), session_scope() as session:
+        transcripts = SqliteTranscriptRepository(session)
+        transcript = transcripts.list_for_video(identifiers["video"])[0]
+        segments = transcripts.list_segments(transcript.id)
+        translations = SqliteTranslationRepository(session)
+        translations.save(
+            Translation(
+                transcript_id=transcript.id,
+                segment_id=segments[0].id,  # already used by the seeded translation
+                source_text="duplicate",
+                translated_text="ស្ទួន",
+                provider="ollama",
+            )
+        )
+
+
+def test_translation_delete_for_transcript_removes_all_and_is_idempotent() -> None:
+    """delete_for_transcript clears every translation; a no-op when there are none."""
+    with session_scope() as session:
+        project = SqliteProjectRepository(session).save(_project())
+        video = SqliteVideoRepository(session).save(_video(project.id))
+        transcripts = SqliteTranscriptRepository(session)
+        transcript = transcripts.save(
+            Transcript(
+                video_id=video.id,
+                provider="faster-whisper",
+                language="en",
+                raw_json="{}",
+            )
+        )
+        segments = transcripts.add_segments(
+            [
+                TranscriptSegment(
+                    transcript_id=transcript.id,
+                    sequence=index,
+                    start_ms=index * 1_000,
+                    end_ms=index * 1_000 + 900,
+                    text=f"segment {index}",
+                )
+                for index in range(2)
+            ]
+        )
+        translations = SqliteTranslationRepository(session)
+        for segment in segments:
+            translations.save(
+                Translation(
+                    transcript_id=transcript.id,
+                    segment_id=segment.id,
+                    source_text=segment.text,
+                    translated_text="បកប្រែ",
+                    provider="ollama",
+                )
+            )
+        transcript_id = transcript.id
+
+    with session_scope() as session:
+        translations = SqliteTranslationRepository(session)
+        assert len(translations.list_for_transcript(transcript_id)) == 2
+        translations.delete_for_transcript(transcript_id)
+        assert translations.list_for_transcript(transcript_id) == []
+
+    with session_scope() as session:
+        translations = SqliteTranslationRepository(session)
+        translations.delete_for_transcript(transcript_id)  # no-op, nothing left
+        assert translations.list_for_transcript(transcript_id) == []
 
 
 def test_speaker_duplicate_label_rejected() -> None:

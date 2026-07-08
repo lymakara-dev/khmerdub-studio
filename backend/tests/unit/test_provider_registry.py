@@ -1,9 +1,10 @@
-"""Provider registry tests (part 08; ADR-0011, ADR-0012)."""
+"""Provider registry tests (part 08; ADR-0011, ADR-0012, ADR-0013)."""
 
 import pytest
 
 from backend.app.providers import (
     FasterWhisperProvider,
+    OllamaTranslationProvider,
     ProviderCategory,
     ProviderNotRegisteredError,
     ProviderRegistry,
@@ -30,6 +31,16 @@ def test_default_registry_resolves_the_diarization_category() -> None:
 
     assert isinstance(provider, PyannoteDiarizationProvider)
     assert registry.get_diarization() is provider
+
+
+def test_default_registry_resolves_the_translation_category() -> None:
+    """The configured translation provider is Ollama (ADR-0013)."""
+    registry = default_provider_registry()
+
+    provider = registry.get(ProviderCategory.TRANSLATION)
+
+    assert isinstance(provider, OllamaTranslationProvider)
+    assert registry.get_translation() is provider
 
 
 def test_missing_category_raises_a_clear_error() -> None:

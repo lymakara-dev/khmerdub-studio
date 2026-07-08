@@ -52,6 +52,16 @@ class Settings(BaseSettings):
     # back to a single implicit speaker rather than fail the stage.
     huggingface_token: str | None = None
 
+    # Translation provider (ADR-0013; part 23 recommends ``qwen3:14b`` on
+    # the target hardware). Ollama is genuinely available in this
+    # environment (unlike Phase 10's gated Pyannote pipeline), so these
+    # settings are plain overridable defaults, not a precondition gate.
+    # A missing/unpulled model is not auto-pulled (ADR-0013: a multi-
+    # gigabyte download should be an explicit, visible user action) — it
+    # surfaces as a retryable ``PROVIDER_UNAVAILABLE`` stage failure.
+    ollama_host: str = "http://localhost:11434"
+    ollama_translation_model: str = "qwen3:14b"
+
     @model_validator(mode="after")
     def resolve_database_url(self) -> Self:
         """Derive the default SQLite URL from the configured data directory."""

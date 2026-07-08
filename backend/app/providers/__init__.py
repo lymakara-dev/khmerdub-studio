@@ -18,8 +18,12 @@ from backend.app.providers.exceptions import (
     ModelUnavailableError,
     ProviderError,
     TranscriptionError,
+    TranslationUnavailableError,
 )
 from backend.app.providers.faster_whisper_provider import FasterWhisperProvider
+from backend.app.providers.ollama_translation_provider import (
+    OllamaTranslationProvider,
+)
 from backend.app.providers.pyannote_diarization_provider import (
     PyannoteDiarizationProvider,
 )
@@ -34,6 +38,7 @@ from backend.app.providers.speech import (
     TranscriptionResult,
     TranscriptionSegment,
 )
+from backend.app.providers.translation import TranslationProvider
 
 __all__ = [
     "BaseProvider",
@@ -44,6 +49,7 @@ __all__ = [
     "Gender",
     "GenderEstimate",
     "ModelUnavailableError",
+    "OllamaTranslationProvider",
     "ProviderCategory",
     "ProviderError",
     "ProviderHealth",
@@ -55,5 +61,7 @@ __all__ = [
     "TranscriptionError",
     "TranscriptionResult",
     "TranscriptionSegment",
+    "TranslationProvider",
+    "TranslationUnavailableError",
     "default_provider_registry",
 ]
