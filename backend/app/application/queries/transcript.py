@@ -1,9 +1,13 @@
-"""Transcript read use cases (part 20 accepted extension; ADR-0011)."""
+"""Transcript read use cases (part 20 accepted extension; ADR-0011/ADR-0012)."""
 
 from uuid import UUID
 
 from backend.app.application.errors import TranscriptNotFoundError, VideoNotFoundError
-from backend.app.domain.entities.transcript import Transcript, TranscriptSegment
+from backend.app.domain.entities.transcript import (
+    Speaker,
+    Transcript,
+    TranscriptSegment,
+)
 from backend.app.infrastructure.database.repositories import (
     SqliteTranscriptRepository,
     SqliteVideoRepository,
@@ -55,3 +59,21 @@ def list_transcript_segments(transcript_id: UUID) -> list[TranscriptSegment]:
     if not transcript_exists:
         raise TranscriptNotFoundError(transcript_id)
     return segments
+
+
+def list_transcript_speakers(transcript_id: UUID) -> list[Speaker]:
+    """Return a transcript's speakers ordered by label.
+
+    Backs ``GET /transcripts/{id}/speakers`` (ADR-0012). Raises
+    :class:`TranscriptNotFoundError` if ``transcript_id`` does not
+    reference an existing transcript. A transcript whose job hasn't
+    reached ``speaker_detection`` yet legitimately has zero speakers —
+    that is a normal empty list, not an error.
+    """
+    with session_scope() as session:
+        repository = SqliteTranscriptRepository(session)
+        transcript_exists = repository.get(transcript_id) is not None
+        speakers = repository.list_speakers(transcript_id) if transcript_exists else []
+    if not transcript_exists:
+        raise TranscriptNotFoundError(transcript_id)
+    return speakers

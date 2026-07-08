@@ -1,4 +1,4 @@
-"""Transcript read endpoints (part 20 accepted extension; ADR-0011).
+"""Transcript read endpoints (part 20 accepted extension; ADR-0011/ADR-0012).
 
 Routes are thin wrappers around ``backend.app.application.queries.transcript``
 — no persistence or business logic lives here (part 05, Application Layer).
@@ -14,7 +14,11 @@ from pydantic import BaseModel
 from backend.app.api.schemas import ErrorResponse, SuccessResponse
 from backend.app.application.errors import TranscriptNotFoundError, VideoNotFoundError
 from backend.app.application.queries import transcript as transcript_queries
-from backend.app.domain.entities.transcript import Transcript, TranscriptSegment
+from backend.app.domain.entities.transcript import (
+    Speaker,
+    Transcript,
+    TranscriptSegment,
+)
 
 router = APIRouter(prefix="/transcripts", tags=["transcripts"])
 
@@ -45,6 +49,15 @@ class TranscriptSegmentData(BaseModel):
     confidence: float | None
 
 
+class SpeakerData(BaseModel):
+    """Public representation of a stored speaker."""
+
+    id: UUID
+    label: str
+    estimated_gender: str | None
+    confidence: float | None
+
+
 def _to_data(transcript: Transcript) -> TranscriptData:
     """Map a transcript entity to its API representation."""
     return TranscriptData(
@@ -66,6 +79,16 @@ def _segment_to_data(segment: TranscriptSegment) -> TranscriptSegmentData:
         text=segment.text,
         speaker_id=segment.speaker_id,
         confidence=segment.confidence,
+    )
+
+
+def _speaker_to_data(speaker: Speaker) -> SpeakerData:
+    """Map a speaker entity to its API representation."""
+    return SpeakerData(
+        id=speaker.id,
+        label=speaker.label,
+        estimated_gender=speaker.estimated_gender,
+        confidence=speaker.confidence,
     )
 
 
@@ -144,3 +167,24 @@ def get_transcript_segments(
     except TranscriptNotFoundError as exc:
         raise _transcript_not_found() from exc
     return SuccessResponse(data=[_segment_to_data(segment) for segment in segments])
+
+
+@router.get(
+    "/{transcript_id}/speakers",
+    response_model=SuccessResponse[list[SpeakerData]],
+    responses={status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}},
+    summary="Get a transcript's speakers",
+)
+def get_transcript_speakers(
+    transcript_id: UUID,
+) -> SuccessResponse[list[SpeakerData]]:
+    """Return a transcript's speakers ordered by label (ADR-0012).
+
+    Returns an empty list (not an error) when the transcript exists but
+    the ``speaker_detection`` stage hasn't run yet.
+    """
+    try:
+        speakers = transcript_queries.list_transcript_speakers(transcript_id)
+    except TranscriptNotFoundError as exc:
+        raise _transcript_not_found() from exc
+    return SuccessResponse(data=[_speaker_to_data(speaker) for speaker in speakers])
