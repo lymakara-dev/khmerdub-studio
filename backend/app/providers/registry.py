@@ -11,17 +11,22 @@ from enum import StrEnum
 
 from backend.app.config import get_settings
 from backend.app.providers.base import BaseProvider
+from backend.app.providers.diarization import DiarizationProvider
 from backend.app.providers.faster_whisper_provider import FasterWhisperProvider
+from backend.app.providers.pyannote_diarization_provider import (
+    PyannoteDiarizationProvider,
+)
 from backend.app.providers.speech import SpeechProvider
 
 
 class ProviderCategory(StrEnum):
-    """Provider category vocabulary (part 08); one category so far.
+    """Provider category vocabulary (part 08); two categories so far.
 
-    Later phases add ``TRANSLATION``, ``TTS``, ``DIARIZATION``, ... here.
+    Later phases add ``TRANSLATION``, ``TTS``, ... here.
     """
 
     SPEECH = "speech"
+    DIARIZATION = "diarization"
 
 
 class ProviderNotRegisteredError(Exception):
@@ -60,12 +65,22 @@ class ProviderRegistry:
             raise ProviderNotRegisteredError(ProviderCategory.SPEECH)
         return provider
 
+    def get_diarization(self) -> DiarizationProvider:
+        """Return the diarization provider as its category interface."""
+        provider = self.get(ProviderCategory.DIARIZATION)
+        if not isinstance(provider, DiarizationProvider):
+            raise ProviderNotRegisteredError(ProviderCategory.DIARIZATION)
+        return provider
+
 
 def default_provider_registry() -> ProviderRegistry:
-    """Build the registry with the configured providers (ADR-0011).
+    """Build the registry with the configured providers (ADR-0011/ADR-0012).
 
-    Faster-Whisper is the only shipped provider; cloud speech providers
-    are drop-ins once Phase 18 builds secure key storage.
+    Faster-Whisper is the only shipped speech provider; cloud speech
+    providers are drop-ins once Phase 18 builds secure key storage.
+    Pyannote is the only shipped diarization provider; it gracefully
+    falls back to a single speaker when no Hugging Face token is
+    configured (ADR-0012) rather than failing to construct.
     """
     settings = get_settings()
     registry = ProviderRegistry()
@@ -76,5 +91,9 @@ def default_provider_registry() -> ProviderRegistry:
             device=settings.whisper_device,
             compute_type=settings.whisper_compute_type,
         ),
+    )
+    registry.register(
+        ProviderCategory.DIARIZATION,
+        PyannoteDiarizationProvider(huggingface_token=settings.huggingface_token),
     )
     return registry

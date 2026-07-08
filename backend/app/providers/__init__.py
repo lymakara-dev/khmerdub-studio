@@ -7,12 +7,22 @@ capability filtering are deferred to Phases 18/21 (ADR-0011).
 """
 
 from backend.app.providers.base import BaseProvider, ProviderHealth, ProviderStatus
+from backend.app.providers.diarization import (
+    DiarizationProvider,
+    DiarizationTurn,
+    Gender,
+    GenderEstimate,
+)
 from backend.app.providers.exceptions import (
+    DiarizationUnavailableError,
     ModelUnavailableError,
     ProviderError,
     TranscriptionError,
 )
 from backend.app.providers.faster_whisper_provider import FasterWhisperProvider
+from backend.app.providers.pyannote_diarization_provider import (
+    PyannoteDiarizationProvider,
+)
 from backend.app.providers.registry import (
     ProviderCategory,
     ProviderNotRegisteredError,
@@ -27,7 +37,12 @@ from backend.app.providers.speech import (
 
 __all__ = [
     "BaseProvider",
+    "DiarizationProvider",
+    "DiarizationTurn",
+    "DiarizationUnavailableError",
     "FasterWhisperProvider",
+    "Gender",
+    "GenderEstimate",
     "ModelUnavailableError",
     "ProviderCategory",
     "ProviderError",
@@ -35,6 +50,7 @@ __all__ = [
     "ProviderNotRegisteredError",
     "ProviderRegistry",
     "ProviderStatus",
+    "PyannoteDiarizationProvider",
     "SpeechProvider",
     "TranscriptionError",
     "TranscriptionResult",

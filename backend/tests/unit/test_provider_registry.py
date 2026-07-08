@@ -1,4 +1,4 @@
-"""Provider registry tests (part 08; ADR-0011)."""
+"""Provider registry tests (part 08; ADR-0011, ADR-0012)."""
 
 import pytest
 
@@ -7,6 +7,7 @@ from backend.app.providers import (
     ProviderCategory,
     ProviderNotRegisteredError,
     ProviderRegistry,
+    PyannoteDiarizationProvider,
     default_provider_registry,
 )
 
@@ -19,6 +20,16 @@ def test_default_registry_resolves_the_speech_category() -> None:
 
     assert isinstance(provider, FasterWhisperProvider)
     assert registry.get_speech() is provider
+
+
+def test_default_registry_resolves_the_diarization_category() -> None:
+    """The configured diarization provider is Pyannote (ADR-0012)."""
+    registry = default_provider_registry()
+
+    provider = registry.get(ProviderCategory.DIARIZATION)
+
+    assert isinstance(provider, PyannoteDiarizationProvider)
+    assert registry.get_diarization() is provider
 
 
 def test_missing_category_raises_a_clear_error() -> None:

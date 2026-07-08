@@ -36,3 +36,20 @@ class TranscriptionError(ProviderError):
     error code (ADR-0011): the model was loaded and running, so the
     failure lies with the input.
     """
+
+
+class DiarizationUnavailableError(ProviderError):
+    """Raised when the diarization pipeline cannot be loaded or run.
+
+    Covers every failure mode uniformly (ADR-0012): no Hugging Face
+    token configured, an invalid token, an unaccepted model license, a
+    network failure, or an incompatible environment — and, per
+    ``PyannoteDiarizationProvider``'s own documented choice, inference
+    failures too. This is the *only* exception
+    ``PyannoteDiarizationProvider.detect_speakers``/``initialize`` raise
+    on failure, never a raw engine exception (whose message could
+    otherwise embed error text mentioning the token). The WP-2 stage
+    worker catches this specific exception to trigger the graceful
+    single-speaker fallback (``SPEAKER_00``) rather than failing the
+    stage.
+    """

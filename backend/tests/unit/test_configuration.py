@@ -24,6 +24,13 @@ def test_settings_default_whisper_configuration() -> None:
     assert settings.whisper_compute_type == "auto"
 
 
+def test_settings_default_huggingface_token_is_none() -> None:
+    """No token is required for the fallback path to work (ADR-0012)."""
+    settings = Settings()
+
+    assert settings.huggingface_token is None
+
+
 def test_settings_reject_invalid_port() -> None:
     """Invalid network ports fail configuration validation."""
     with pytest.raises(ValidationError):

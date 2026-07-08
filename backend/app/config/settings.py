@@ -42,6 +42,16 @@ class Settings(BaseSettings):
     whisper_device: str = "auto"
     whisper_compute_type: str = "auto"
 
+    # Diarization provider (ADR-0012). Gates a one-time local model
+    # download from Hugging Face Hub for the gated pretrained
+    # ``pyannote/speaker-diarization-3.1`` pipeline — NOT the same risk
+    # category as Phase 18's deferred cloud-provider API key storage
+    # (that guards a recurring billed cloud call; this guards a one-time
+    # local model fetch), so a plain settings field is the right weight.
+    # ``None`` (the default) makes ``PyannoteDiarizationProvider`` fall
+    # back to a single implicit speaker rather than fail the stage.
+    huggingface_token: str | None = None
+
     @model_validator(mode="after")
     def resolve_database_url(self) -> Self:
         """Derive the default SQLite URL from the configured data directory."""
