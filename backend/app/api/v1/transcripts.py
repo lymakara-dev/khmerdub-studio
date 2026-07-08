@@ -1,0 +1,146 @@
+"""Transcript read endpoints (part 20 accepted extension; ADR-0011).
+
+Routes are thin wrappers around ``backend.app.application.queries.transcript``
+— no persistence or business logic lives here (part 05, Application Layer).
+There are no write endpoints: transcripts are produced by the pipeline only.
+"""
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Query, status
+from pydantic import BaseModel
+
+from backend.app.api.schemas import ErrorResponse, SuccessResponse
+from backend.app.application.errors import TranscriptNotFoundError, VideoNotFoundError
+from backend.app.application.queries import transcript as transcript_queries
+from backend.app.domain.entities.transcript import Transcript, TranscriptSegment
+
+router = APIRouter(prefix="/transcripts", tags=["transcripts"])
+
+
+class TranscriptData(BaseModel):
+    """Public representation of a stored transcript.
+
+    ``raw_json`` is deliberately omitted (ADR-0011: "the API returns
+    typed fields only" — it stays server-side).
+    """
+
+    id: UUID
+    video_id: UUID
+    provider: str
+    language: str
+    confidence: float | None
+
+
+class TranscriptSegmentData(BaseModel):
+    """Public representation of one transcript segment."""
+
+    id: UUID
+    sequence: int
+    start_ms: int
+    end_ms: int
+    text: str
+    speaker_id: UUID | None
+    confidence: float | None
+
+
+def _to_data(transcript: Transcript) -> TranscriptData:
+    """Map a transcript entity to its API representation."""
+    return TranscriptData(
+        id=transcript.id,
+        video_id=transcript.video_id,
+        provider=transcript.provider,
+        language=transcript.language,
+        confidence=transcript.confidence,
+    )
+
+
+def _segment_to_data(segment: TranscriptSegment) -> TranscriptSegmentData:
+    """Map a transcript-segment entity to its API representation."""
+    return TranscriptSegmentData(
+        id=segment.id,
+        sequence=segment.sequence,
+        start_ms=segment.start_ms,
+        end_ms=segment.end_ms,
+        text=segment.text,
+        speaker_id=segment.speaker_id,
+        confidence=segment.confidence,
+    )
+
+
+def _video_not_found() -> HTTPException:
+    """Build the structured 404 error for a missing video."""
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail={
+            "code": "VIDEO_NOT_FOUND",
+            "message": "The requested video does not exist.",
+            "recoverable": True,
+        },
+    )
+
+
+def _transcript_not_found() -> HTTPException:
+    """Build the structured 404 error for a missing transcript."""
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail={
+            "code": "TRANSCRIPT_NOT_FOUND",
+            "message": "The requested transcript does not exist.",
+            "recoverable": True,
+        },
+    )
+
+
+@router.get(
+    "",
+    response_model=SuccessResponse[list[TranscriptData]],
+    responses={status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}},
+    summary="List a video's transcripts",
+)
+def list_transcripts(
+    video_id: Annotated[UUID, Query()],
+) -> SuccessResponse[list[TranscriptData]]:
+    """Return a video's transcripts ordered by creation time (ADR-0011).
+
+    Returns an empty list (not an error) when the video exists but has
+    no transcripts yet.
+    """
+    try:
+        transcripts = transcript_queries.list_transcripts(video_id)
+    except VideoNotFoundError as exc:
+        raise _video_not_found() from exc
+    return SuccessResponse(data=[_to_data(transcript) for transcript in transcripts])
+
+
+@router.get(
+    "/{transcript_id}",
+    response_model=SuccessResponse[TranscriptData],
+    responses={status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}},
+    summary="Get a transcript",
+)
+def get_transcript(transcript_id: UUID) -> SuccessResponse[TranscriptData]:
+    """Return the transcript with the supplied identifier."""
+    try:
+        transcript = transcript_queries.get_transcript(transcript_id)
+    except TranscriptNotFoundError as exc:
+        raise _transcript_not_found() from exc
+    return SuccessResponse(data=_to_data(transcript))
+
+
+@router.get(
+    "/{transcript_id}/segments",
+    response_model=SuccessResponse[list[TranscriptSegmentData]],
+    responses={status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}},
+    summary="Get a transcript's segments",
+)
+def get_transcript_segments(
+    transcript_id: UUID,
+) -> SuccessResponse[list[TranscriptSegmentData]]:
+    """Return a transcript's segments ordered by sequence."""
+    try:
+        segments = transcript_queries.list_transcript_segments(transcript_id)
+    except TranscriptNotFoundError as exc:
+        raise _transcript_not_found() from exc
+    return SuccessResponse(data=[_segment_to_data(segment) for segment in segments])

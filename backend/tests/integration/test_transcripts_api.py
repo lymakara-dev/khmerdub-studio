@@ -1,0 +1,302 @@
+"""Transcript endpoint integration tests (part 20 accepted extension; ADR-0011)."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+from httpx import ASGITransport, AsyncClient
+
+from backend.app.config import Settings
+from backend.app.domain.entities.project import Project
+from backend.app.domain.entities.transcript import Transcript, TranscriptSegment
+from backend.app.domain.entities.video import Video
+from backend.app.infrastructure.database.repositories import (
+    SqliteProjectRepository,
+    SqliteTranscriptRepository,
+    SqliteVideoRepository,
+)
+from backend.app.infrastructure.database.session import session_scope
+from backend.app.main import create_app
+
+
+@asynccontextmanager
+async def _client(settings: Settings) -> AsyncIterator[AsyncClient]:
+    """Serve the application over an in-process transport."""
+    app = create_app(settings)
+    transport = ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=transport, base_url="http://testserver") as client,
+    ):
+        yield client
+
+
+def _seed_video(tmp_path: Path) -> UUID:
+    """Persist a project and one video directly, returning the video's id."""
+    source_path = tmp_path / "episode.mp4"
+    source_path.write_bytes(b"not-real-media")
+    with session_scope() as session:
+        project = SqliteProjectRepository(session).save(
+            Project(name="Demo", root_path="/projects/demo")
+        )
+        video = SqliteVideoRepository(session).save(
+            Video(
+                project_id=project.id,
+                filename="episode.mp4",
+                source_path=str(source_path),
+                width=1920,
+                height=1080,
+                fps=29.97,
+                duration_ms=90_000,
+                video_codec="h264",
+                checksum="abc123",
+            )
+        )
+        return video.id
+
+
+def _seed_transcript(
+    video_id: UUID, provider: str = "faster-whisper", language: str = "en"
+) -> Transcript:
+    """Persist a transcript directly, linking it to ``video_id``."""
+    with session_scope() as session:
+        return SqliteTranscriptRepository(session).save(
+            Transcript(
+                video_id=video_id,
+                provider=provider,
+                language=language,
+                raw_json='{"segments": []}',
+                confidence=0.92,
+            )
+        )
+
+
+def _seed_segments(transcript_id: UUID, count: int) -> list[TranscriptSegment]:
+    """Persist ``count`` ordered segments for ``transcript_id``."""
+    with session_scope() as session:
+        return SqliteTranscriptRepository(session).add_segments(
+            [
+                TranscriptSegment(
+                    transcript_id=transcript_id,
+                    sequence=index,
+                    start_ms=index * 1_000,
+                    end_ms=index * 1_000 + 900,
+                    text=f"segment {index}",
+                    confidence=0.9,
+                )
+                for index in range(count)
+            ]
+        )
+
+
+# -- GET /transcripts?video_id= (ADR-0011) -------------------------------
+
+
+def test_list_transcripts_returns_videos_transcripts(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """A video with one transcript returns it."""
+
+    async def scenario() -> tuple[int, dict[str, Any], str, str]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            response = await client.get(
+                "/api/v1/transcripts", params={"video_id": str(video_id)}
+            )
+        return (
+            response.status_code,
+            response.json(),
+            str(transcript.id),
+            str(transcript.video_id),
+        )
+
+    status_code, payload, transcript_id, video_id_str = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload["success"] is True
+    assert len(payload["data"]) == 1
+    data = payload["data"][0]
+    assert data["id"] == transcript_id
+    assert data["video_id"] == video_id_str
+    assert data["provider"] == "faster-whisper"
+    assert data["language"] == "en"
+    assert data["confidence"] == 0.92
+    assert "raw_json" not in data
+
+
+def test_list_transcripts_returns_empty_list_when_none_generated(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """A video with zero transcripts returns an empty list, not an error."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            response = await client.get(
+                "/api/v1/transcripts", params={"video_id": str(video_id)}
+            )
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload == {"success": True, "data": [], "meta": {}}
+
+
+def test_list_transcripts_unknown_video_returns_not_found(
+    settings: Settings,
+) -> None:
+    """Listing transcripts for an unknown video returns 404 ``VIDEO_NOT_FOUND``."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            response = await client.get(
+                "/api/v1/transcripts", params={"video_id": str(uuid4())}
+            )
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 404
+    assert payload == {
+        "success": False,
+        "error": {
+            "code": "VIDEO_NOT_FOUND",
+            "message": "The requested video does not exist.",
+            "recoverable": True,
+        },
+    }
+
+
+def test_list_transcripts_requires_video_id_query_param(settings: Settings) -> None:
+    """Omitting ``video_id`` fails request validation."""
+
+    async def scenario() -> int:
+        async with _client(settings) as client:
+            response = await client.get("/api/v1/transcripts")
+        return response.status_code
+
+    status_code = asyncio.run(scenario())
+
+    assert status_code == 422
+
+
+# -- GET /transcripts/{id} (ADR-0011) -------------------------------------
+
+
+def test_get_transcript_returns_stored_transcript_without_raw_json(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """A stored transcript is retrievable by id, and omits ``raw_json``."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            response = await client.get(f"/api/v1/transcripts/{transcript.id}")
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload["success"] is True
+    data = payload["data"]
+    assert set(data) == {"id", "video_id", "provider", "language", "confidence"}
+    assert "raw_json" not in data
+    assert data["provider"] == "faster-whisper"
+    assert data["language"] == "en"
+    assert data["confidence"] == 0.92
+
+
+def test_get_missing_transcript_returns_not_found(settings: Settings) -> None:
+    """Requesting an unknown transcript id returns 404 ``TRANSCRIPT_NOT_FOUND``."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            response = await client.get(f"/api/v1/transcripts/{uuid4()}")
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 404
+    assert payload == {
+        "success": False,
+        "error": {
+            "code": "TRANSCRIPT_NOT_FOUND",
+            "message": "The requested transcript does not exist.",
+            "recoverable": True,
+        },
+    }
+
+
+# -- GET /transcripts/{id}/segments (ADR-0011) ----------------------------
+
+
+def test_get_transcript_segments_returns_them_in_sequence_order(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """Segments come back ordered by sequence with their fields intact."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            _seed_segments(transcript.id, count=3)
+            response = await client.get(
+                f"/api/v1/transcripts/{transcript.id}/segments"
+            )
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload["success"] is True
+    data = payload["data"]
+    assert [segment["sequence"] for segment in data] == [0, 1, 2]
+    assert data[1]["start_ms"] == 1_000
+    assert data[1]["end_ms"] == 1_900
+    assert data[1]["text"] == "segment 1"
+    assert data[1]["confidence"] == 0.9
+    assert data[1]["speaker_id"] is None
+    for segment in data:
+        assert UUID(segment["id"])
+
+
+def test_get_transcript_segments_returns_empty_list_when_none_generated(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """A transcript with zero segments returns an empty list, not an error."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            response = await client.get(
+                f"/api/v1/transcripts/{transcript.id}/segments"
+            )
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload == {"success": True, "data": [], "meta": {}}
+
+
+def test_get_transcript_segments_unknown_transcript_returns_not_found(
+    settings: Settings,
+) -> None:
+    """An unknown transcript id returns 404 ``TRANSCRIPT_NOT_FOUND``."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            response = await client.get(f"/api/v1/transcripts/{uuid4()}/segments")
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 404
+    assert payload["error"]["code"] == "TRANSCRIPT_NOT_FOUND"

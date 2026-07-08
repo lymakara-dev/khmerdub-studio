@@ -25,3 +25,11 @@ class VideoNotFoundError(Exception):
     def __init__(self, video_id: UUID) -> None:
         super().__init__(f"Video {video_id} does not exist")
         self.video_id = video_id
+
+
+class TranscriptNotFoundError(Exception):
+    """Raised when a use case references a transcript that does not exist."""
+
+    def __init__(self, transcript_id: UUID) -> None:
+        super().__init__(f"Transcript {transcript_id} does not exist")
+        self.transcript_id = transcript_id
