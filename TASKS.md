@@ -131,12 +131,12 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0012's rulings.
   single `SPEAKER_00` covering every segment), no-transcript skip,
   missing-audio-file failure
 
-## WP-3 — Speakers API (depends on WP-2)
+## WP-3 — Speakers API (depends on WP-2) ✅
 
-* [ ] `GET /transcripts/{id}/speakers` per ADR-0012 (mirrors the
+* [x] `GET /transcripts/{id}/speakers` per ADR-0012 (mirrors the
   existing `/segments` sub-resource), `TRANSCRIPT_NOT_FOUND` on an
   unknown id
-* [ ] Integration tests: happy path (multiple speakers), a
+* [x] Integration tests: happy path (multiple speakers), a
   fallback-produced single-speaker transcript, unknown transcript 404,
   zero-speaker case (transcript exists but stage hasn't run yet)
 
@@ -1276,6 +1276,12 @@ Phase 10 notes:
 * WP-2 quality gate (lead-verified independently): `ruff` clean, `mypy`
   (canonical scope, 118 files) clean, `pytest` 265 passed (implementer
   2×, lead 1× after the `__init__.py` fix, no flakiness).
+* WP-3 reviewed and accepted (`284f248`). A small, mechanical work
+  package mirroring the existing `/segments` sub-resource route almost
+  exactly — no judgment calls of substance.
+* WP-3 quality gate (lead-verified independently): `ruff` clean, `mypy`
+  (canonical scope, 118 files) clean, `pytest` 268 passed (implementer
+  2×, lead 1×, no flakiness).
 
 Do not store permanent documentation here.
 
