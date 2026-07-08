@@ -112,13 +112,13 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0011's rulings.
   persisted, ordering, progress calls), silent-video skip, re-run
   replaces prior transcript, provider-failure error mapping
 
-## WP-3 — Transcript API (depends on WP-2)
+## WP-3 — Transcript API (depends on WP-2) ✅
 
-* [ ] `GET /transcripts?video_id=` (unknown video → `VIDEO_NOT_FOUND`),
+* [x] `GET /transcripts?video_id=` (unknown video → `VIDEO_NOT_FOUND`),
   `GET /transcripts/{id}`, `GET /transcripts/{id}/segments`
   (`TRANSCRIPT_NOT_FOUND`) per ADR-0011, existing envelopes; `raw_json`
   never exposed
-* [ ] Integration tests: list/get/segments happy paths, both 404 codes,
+* [x] Integration tests: list/get/segments happy paths, both 404 codes,
   a video with zero transcripts returns an empty list
 
 ## WP-4 — Transcript IPC & Read-Only Viewer (depends on WP-3)
@@ -1044,6 +1044,23 @@ Phase 9 notes:
     worker takes its silent-skip path in the full-pipeline tests.
 * WP-2 quality gate (lead-verified independently): `ruff` clean, `mypy`
   (canonical scope, 113 files) clean, `pytest` 231 passed (implementer
+  2×, lead 1×, no flakiness).
+* WP-3 reviewed and accepted (`196d62a`). Lead rulings:
+  * `_video_not_found()` duplicated locally in `transcripts.py` rather
+    than importing `videos.py`'s private helper — accepted; the body
+    shape is copied verbatim and byte-for-byte asserted in tests, and
+    every router in this codebase (`jobs.py`, `videos.py`) already keeps
+    its own private not-found helpers rather than sharing one, so this
+    is the established pattern, not a new one.
+  * `raw_json` is structurally absent from `TranscriptData` (no field to
+    accidentally serialize), not merely excluded — the stronger of the
+    two ways to guarantee it never leaks. Accepted.
+  * `list_transcript_segments` re-checks transcript existence via
+    `.get()` rather than a dedicated `.exists()` repository method —
+    accepted, mirrors `list_asset_content`'s identical pattern from
+    Phase 8 WP-2; no new repository method needed for one call site.
+* WP-3 quality gate (lead-verified independently): `ruff` clean, `mypy`
+  (canonical scope, 115 files) clean, `pytest` 240 passed (implementer
   2×, lead 1×, no flakiness).
 
 Do not store permanent documentation here.
