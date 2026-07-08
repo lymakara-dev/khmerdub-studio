@@ -86,6 +86,9 @@ describe("exposed surface", () => {
         "getVideo",
         "deleteVideo",
         "getVideoAssets",
+        "listTranscripts",
+        "getTranscript",
+        "getTranscriptSegments",
         "resolveDroppedFiles",
         "showOpenProjectDialog",
         "showSaveProjectDialog",
@@ -114,6 +117,7 @@ describe("request methods invoke their contract channels", () => {
   const PROJECT_ID = "0b6f39c4-8a9e-4a8c-9c1e-2f7d4b1a5e3d";
   const JOB_ID = "7f1c2d3e-4b5a-4c6d-8e9f-0a1b2c3d4e5f";
   const VIDEO_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+  const TRANSCRIPT_ID = "9c8b7a6f-5e4d-4c3b-8a1f-0e2d3c4b5a6f";
   const createPayload = {
     name: "Demo Project",
     root_path: "/media/demo",
@@ -204,6 +208,21 @@ describe("request methods invoke their contract channels", () => {
       IPC_CHANNELS.videoGetAssets,
       [VIDEO_ID],
       () => api.getVideoAssets(VIDEO_ID),
+    ],
+    [
+      IPC_CHANNELS.transcriptList,
+      [VIDEO_ID],
+      () => api.listTranscripts(VIDEO_ID),
+    ],
+    [
+      IPC_CHANNELS.transcriptGet,
+      [TRANSCRIPT_ID],
+      () => api.getTranscript(TRANSCRIPT_ID),
+    ],
+    [
+      IPC_CHANNELS.transcriptGetSegments,
+      [TRANSCRIPT_ID],
+      () => api.getTranscriptSegments(TRANSCRIPT_ID),
     ],
     [IPC_CHANNELS.dialogOpenProject, [], () => api.showOpenProjectDialog()],
     [IPC_CHANNELS.dialogSaveProject, [], () => api.showSaveProjectDialog()],

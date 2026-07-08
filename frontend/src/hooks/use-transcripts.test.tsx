@@ -1,0 +1,181 @@
+/**
+ * Transcript state hook tests (ADR-0006: jsdom + React Testing Library;
+ * ADR-0011). Covers the part 06 state split (transcript/segment data is
+ * TanStack Query server state, read-only) mirroring the relevant parts of
+ * `use-videos.test.tsx`.
+ */
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  TRANSCRIPTS_QUERY_KEY_PREFIX,
+  transcriptSegmentsQueryKey,
+  transcriptsQueryKey,
+  useTranscriptSegments,
+  useTranscripts,
+} from "@/hooks/use-transcripts";
+import { ApiError } from "@/services/api-error";
+import { getTranscriptSegments, listTranscripts } from "@/services/transcript-service";
+import type { Transcript, TranscriptSegment } from "@/types/transcript";
+
+vi.mock("@/services/transcript-service", () => ({
+  getTranscriptSegments: vi.fn(),
+  listTranscripts: vi.fn(),
+}));
+
+const listTranscriptsMock = vi.mocked(listTranscripts);
+const getTranscriptSegmentsMock = vi.mocked(getTranscriptSegments);
+
+const transcript: Transcript = {
+  id: "transcript-1",
+  videoId: "video-1",
+  provider: "faster-whisper",
+  language: "en",
+  confidence: 0.92,
+};
+
+const segment: TranscriptSegment = {
+  id: "segment-1",
+  sequence: 0,
+  startMs: 0,
+  endMs: 1500,
+  text: "Hello there.",
+  speakerId: null,
+  confidence: 0.88,
+};
+
+function createWrapper(): {
+  wrapper: ({ children }: { readonly children: ReactNode }) => ReactNode;
+} {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  function Wrapper({ children }: { readonly children: ReactNode }) {
+    return (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+  }
+  return { wrapper: Wrapper };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("useTranscripts", () => {
+  it("fetches a video's transcripts through the service layer", async () => {
+    listTranscriptsMock.mockResolvedValue([transcript]);
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useTranscripts("video-1"), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.data).toEqual([transcript]);
+    expect(listTranscriptsMock).toHaveBeenCalledExactlyOnceWith(
+      "video-1",
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("does not fetch when videoId is empty", () => {
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useTranscripts(""), { wrapper });
+
+    expect(result.current.fetchStatus).toBe("idle");
+    expect(listTranscriptsMock).not.toHaveBeenCalled();
+  });
+
+  it("surfaces structured ApiError failures", async () => {
+    listTranscriptsMock.mockRejectedValue(
+      new ApiError({
+        code: "VIDEO_NOT_FOUND",
+        message: "The requested video does not exist.",
+        recoverable: true,
+      }),
+    );
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useTranscripts("video-1"), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+    expect((result.current.error as ApiError).code).toBe("VIDEO_NOT_FOUND");
+  });
+});
+
+describe("useTranscriptSegments", () => {
+  it("fetches a transcript's segments through the service layer", async () => {
+    getTranscriptSegmentsMock.mockResolvedValue([segment]);
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useTranscriptSegments("transcript-1"), {
+      wrapper,
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.data).toEqual([segment]);
+    expect(getTranscriptSegmentsMock).toHaveBeenCalledExactlyOnceWith(
+      "transcript-1",
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("does not fetch when transcriptId is null", () => {
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useTranscriptSegments(null), { wrapper });
+
+    expect(result.current.fetchStatus).toBe("idle");
+    expect(getTranscriptSegmentsMock).not.toHaveBeenCalled();
+  });
+
+  it("surfaces structured ApiError failures", async () => {
+    getTranscriptSegmentsMock.mockRejectedValue(
+      new ApiError({
+        code: "TRANSCRIPT_NOT_FOUND",
+        message: "The requested transcript does not exist.",
+        recoverable: true,
+      }),
+    );
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useTranscriptSegments("transcript-1"), {
+      wrapper,
+    });
+
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+    expect((result.current.error as ApiError).code).toBe("TRANSCRIPT_NOT_FOUND");
+  });
+});
+
+describe("query key helpers", () => {
+  it("transcriptsQueryKey scopes the key to the video id", () => {
+    expect(transcriptsQueryKey("video-1")).toEqual([
+      ...TRANSCRIPTS_QUERY_KEY_PREFIX,
+      "video-1",
+    ]);
+  });
+
+  it("transcriptSegmentsQueryKey scopes the key to the transcript id", () => {
+    expect(transcriptSegmentsQueryKey("transcript-1")).toEqual([
+      ...TRANSCRIPTS_QUERY_KEY_PREFIX,
+      "transcript-1",
+      "segments",
+    ]);
+  });
+});

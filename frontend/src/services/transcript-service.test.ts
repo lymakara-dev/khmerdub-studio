@@ -1,0 +1,282 @@
+/**
+ * Transcript read data-plane service tests (handbook part 20,
+ * /transcripts; ADR-0011). Covers both REST transports — the IPC data
+ * proxies used inside Electron and the HTTP fallback for plain-browser
+ * development — wire-format mapping (snake_case payloads, camelCase
+ * results) and error mapping onto structured ApiError codes. Mirrors
+ * `video-service.test.ts`.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ApiError } from "@/services/api-error";
+import {
+  getTranscript,
+  getTranscriptSegments,
+  listTranscripts,
+} from "@/services/transcript-service";
+
+import type {
+  BackendHttpResponse,
+  IpcResult,
+  KhmerDubApi,
+} from "../../electron/ipc/contract";
+
+const wireTranscript = {
+  id: "11111111-1111-4111-8111-111111111111",
+  video_id: "22222222-2222-4222-8222-222222222222",
+  provider: "faster-whisper",
+  language: "en",
+  confidence: 0.92,
+};
+
+const camelTranscript = {
+  id: wireTranscript.id,
+  videoId: wireTranscript.video_id,
+  provider: "faster-whisper",
+  language: "en",
+  confidence: 0.92,
+};
+
+const wireSegment = {
+  id: "33333333-3333-4333-8333-333333333333",
+  sequence: 0,
+  start_ms: 0,
+  end_ms: 1500,
+  text: "Hello there.",
+  speaker_id: null,
+  confidence: 0.88,
+};
+
+const camelSegment = {
+  id: wireSegment.id,
+  sequence: 0,
+  startMs: 0,
+  endMs: 1500,
+  text: "Hello there.",
+  speakerId: null,
+  confidence: 0.88,
+};
+
+const transcriptNotFoundEnvelope = {
+  success: false,
+  error: {
+    code: "TRANSCRIPT_NOT_FOUND",
+    message: "The requested transcript does not exist.",
+    recoverable: true,
+  },
+};
+
+const videoNotFoundEnvelope = {
+  success: false,
+  error: {
+    code: "VIDEO_NOT_FOUND",
+    message: "The requested video does not exist.",
+    recoverable: true,
+  },
+};
+
+function envelope(data: unknown): unknown {
+  return { success: true, data, meta: {} };
+}
+
+function ipcOk(
+  payload: unknown,
+  init: { status?: number; requestId?: string } = {},
+): IpcResult<BackendHttpResponse> {
+  return {
+    ok: true,
+    data: {
+      status: init.status ?? 200,
+      requestId: init.requestId ?? "req-ipc",
+      payload,
+    },
+  };
+}
+
+function stubIpcApi(overrides: Partial<KhmerDubApi>): Partial<KhmerDubApi> {
+  vi.stubGlobal("khmerdub", overrides);
+  return overrides;
+}
+
+function jsonResponse(body: unknown, init: { status?: number } = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status: init.status ?? 200,
+    headers: new Headers({ "Content-Type": "application/json" }),
+  });
+}
+
+function stubFetch(implementation: typeof fetch): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn(implementation);
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+async function captureRejection(promise: Promise<unknown>): Promise<ApiError> {
+  const outcome = await promise.then(
+    () => undefined,
+    (cause: unknown) => cause,
+  );
+  expect(outcome).toBeInstanceOf(ApiError);
+  return outcome as ApiError;
+}
+
+beforeEach(() => {
+  vi.spyOn(console, "debug").mockImplementation(() => undefined);
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("IPC transport (preload API present)", () => {
+  it("lists a video's transcripts and maps to camelCase", async () => {
+    const api = stubIpcApi({
+      listTranscripts: vi
+        .fn()
+        .mockResolvedValue(ipcOk(envelope([wireTranscript]))),
+    });
+
+    const transcripts = await listTranscripts(wireTranscript.video_id);
+
+    expect(transcripts).toEqual([camelTranscript]);
+    expect(api.listTranscripts).toHaveBeenCalledExactlyOnceWith(
+      wireTranscript.video_id,
+    );
+  });
+
+  it("returns an empty list when a video has no transcript yet", async () => {
+    const api = stubIpcApi({
+      listTranscripts: vi.fn().mockResolvedValue(ipcOk(envelope([]))),
+    });
+
+    await expect(listTranscripts(wireTranscript.video_id)).resolves.toEqual([]);
+    expect(api.listTranscripts).toHaveBeenCalledExactlyOnceWith(
+      wireTranscript.video_id,
+    );
+  });
+
+  it("fetches a single transcript through transcript:get", async () => {
+    const api = stubIpcApi({
+      getTranscript: vi.fn().mockResolvedValue(ipcOk(envelope(wireTranscript))),
+    });
+
+    const transcript = await getTranscript(wireTranscript.id);
+
+    expect(transcript).toEqual(camelTranscript);
+    expect(api.getTranscript).toHaveBeenCalledExactlyOnceWith(wireTranscript.id);
+  });
+
+  it("fetches ordered segments through transcript:get-segments and maps to camelCase", async () => {
+    const api = stubIpcApi({
+      getTranscriptSegments: vi
+        .fn()
+        .mockResolvedValue(ipcOk(envelope([wireSegment]))),
+    });
+
+    const segments = await getTranscriptSegments(wireTranscript.id);
+
+    expect(segments).toEqual([camelSegment]);
+    expect(api.getTranscriptSegments).toHaveBeenCalledExactlyOnceWith(
+      wireTranscript.id,
+    );
+  });
+
+  it("maps the TRANSCRIPT_NOT_FOUND error envelope onto ApiError", async () => {
+    stubIpcApi({
+      getTranscript: vi
+        .fn()
+        .mockResolvedValue(ipcOk(transcriptNotFoundEnvelope, { status: 404 })),
+    });
+
+    const error = await captureRejection(getTranscript("missing"));
+
+    expect(error.code).toBe("TRANSCRIPT_NOT_FOUND");
+    expect(error.recoverable).toBe(true);
+    expect(error.status).toBe(404);
+  });
+
+  it("maps the VIDEO_NOT_FOUND error envelope onto ApiError for an unknown video", async () => {
+    stubIpcApi({
+      listTranscripts: vi
+        .fn()
+        .mockResolvedValue(ipcOk(videoNotFoundEnvelope, { status: 404 })),
+    });
+
+    const error = await captureRejection(listTranscripts("missing"));
+
+    expect(error.code).toBe("VIDEO_NOT_FOUND");
+    expect(error.recoverable).toBe(true);
+  });
+
+  it("rejects a payload that fails schema validation with INVALID_RESPONSE", async () => {
+    stubIpcApi({
+      listTranscripts: vi.fn().mockResolvedValue(
+        ipcOk(envelope([{ ...wireTranscript, confidence: "high" }])),
+      ),
+    });
+
+    const error = await captureRejection(listTranscripts(wireTranscript.video_id));
+
+    expect(error.code).toBe("INVALID_RESPONSE");
+    expect(error.recoverable).toBe(false);
+  });
+});
+
+describe("HTTP fallback transport (no preload API)", () => {
+  it("lists transcripts from GET /api/v1/transcripts?video_id=", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(envelope([wireTranscript]))),
+    );
+
+    const transcripts = await listTranscripts(wireTranscript.video_id);
+
+    expect(transcripts).toEqual([camelTranscript]);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      `http://127.0.0.1:8000/api/v1/transcripts?video_id=${wireTranscript.video_id}`,
+    );
+    expect(init.method).toBe("GET");
+  });
+
+  it("fetches a single transcript from GET /api/v1/transcripts/{id}", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(envelope(wireTranscript))),
+    );
+
+    const transcript = await getTranscript(wireTranscript.id);
+
+    expect(transcript).toEqual(camelTranscript);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      `http://127.0.0.1:8000/api/v1/transcripts/${wireTranscript.id}`,
+    );
+    expect(init.method).toBe("GET");
+  });
+
+  it("fetches segments from GET /api/v1/transcripts/{id}/segments", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(envelope([wireSegment]))),
+    );
+
+    const segments = await getTranscriptSegments(wireTranscript.id);
+
+    expect(segments).toEqual([camelSegment]);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      `http://127.0.0.1:8000/api/v1/transcripts/${wireTranscript.id}/segments`,
+    );
+    expect(init.method).toBe("GET");
+  });
+
+  it("maps connection failures to BACKEND_UNREACHABLE", async () => {
+    stubFetch(() => Promise.reject(new TypeError("fetch failed")));
+
+    const error = await captureRejection(listTranscripts(wireTranscript.video_id));
+
+    expect(error.code).toBe("BACKEND_UNREACHABLE");
+    expect(error.recoverable).toBe(true);
+  });
+});

@@ -40,6 +40,10 @@ import {
 } from "./project-payloads";
 import { checkJobIdArgs, checkListJobsArgs } from "./queue-payloads";
 import {
+  checkListTranscriptsArgs,
+  checkTranscriptIdArgs,
+} from "./transcript-payloads";
+import {
   checkListVideosArgs,
   checkVideoFolderImportArgs,
   checkVideoIdArgs,
@@ -481,6 +485,37 @@ export function registerIpcHandlers(
     client.get(`/videos/${videoId}/assets`, apiTimeoutMs),
   );
 
+  // Phase 9 WP-4 transcript data proxies (part 20, /transcripts;
+  // ADR-0011): typed, sender-validated proxies following the project/
+  // job/video data-proxy conventions. `transcript:list` needs a
+  // `video_id` query parameter rather than a path id, so it follows
+  // `video:list`'s shape instead of `registerVideoIdHandler`'s.
+  ipcMain.handle(
+    IPC_CHANNELS.transcriptList,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkListTranscriptsArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(
+          malformedPayloadResult(IPC_CHANNELS.transcriptList, check.reason),
+        );
+      }
+      return client.get(`/transcripts?video_id=${check.value}`, apiTimeoutMs);
+    },
+  );
+
+  registerTranscriptIdHandler(config, IPC_CHANNELS.transcriptGet, (transcriptId) =>
+    client.get(`/transcripts/${transcriptId}`, apiTimeoutMs),
+  );
+
+  registerTranscriptIdHandler(
+    config,
+    IPC_CHANNELS.transcriptGetSegments,
+    (transcriptId) => client.get(`/transcripts/${transcriptId}/segments`, apiTimeoutMs),
+  );
+
   // WP-1 native file dialogs (part 12, File Dialogs). Each handler
   // validates the sender, rejects unexpected payloads (the channels are
   // zero-argument), and parents the dialog to the focused window when
@@ -629,6 +664,31 @@ function registerVideoIdHandler(
 }
 
 /**
+ * Register one channel whose single argument is a transcript id (part 20,
+ * `/transcripts/{id}` family; ADR-0011): the shared sender and payload
+ * guards, then the caller-supplied request.
+ */
+function registerTranscriptIdHandler(
+  config: ShellConfig,
+  channel: string,
+  handle: (transcriptId: string) => Promise<IpcResult<BackendHttpResponse>>,
+): void {
+  ipcMain.handle(
+    channel,
+    (event: IpcMainInvokeEvent, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkTranscriptIdArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(malformedPayloadResult(channel, check.reason));
+      }
+      return handle(check.value);
+    },
+  );
+}
+
+/**
  * Register one create-project channel. `backend:create-project` (data
  * proxy) and `project:create` (part 20 shell command) share the exact
  * POST /projects semantics under ADR-0007: creating never opens, so
@@ -704,6 +764,9 @@ export function unregisterIpcHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.videoGet);
   ipcMain.removeHandler(IPC_CHANNELS.videoDelete);
   ipcMain.removeHandler(IPC_CHANNELS.videoGetAssets);
+  ipcMain.removeHandler(IPC_CHANNELS.transcriptList);
+  ipcMain.removeHandler(IPC_CHANNELS.transcriptGet);
+  ipcMain.removeHandler(IPC_CHANNELS.transcriptGetSegments);
   ipcMain.removeHandler(IPC_CHANNELS.dialogOpenProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogSaveProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogImportVideos);

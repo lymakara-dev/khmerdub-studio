@@ -66,6 +66,9 @@ import type {
   QueueUpdatedEvent,
   StageCompletedEvent,
   StageStartedEvent,
+  TranscriptGetChannel,
+  TranscriptGetSegmentsChannel,
+  TranscriptListChannel,
   Unsubscribe,
   VideoDeleteChannel,
   VideoFolderImportPayload,
@@ -106,6 +109,10 @@ const VIDEO_LIST: VideoListChannel = "video:list";
 const VIDEO_GET: VideoGetChannel = "video:get";
 const VIDEO_DELETE: VideoDeleteChannel = "video:delete";
 const VIDEO_GET_ASSETS: VideoGetAssetsChannel = "video:get-assets";
+const TRANSCRIPT_LIST: TranscriptListChannel = "transcript:list";
+const TRANSCRIPT_GET: TranscriptGetChannel = "transcript:get";
+const TRANSCRIPT_GET_SEGMENTS: TranscriptGetSegmentsChannel =
+  "transcript:get-segments";
 const DIALOG_OPEN_PROJECT: DialogOpenProjectChannel = "dialog:open-project";
 const DIALOG_SAVE_PROJECT: DialogSaveProjectChannel = "dialog:save-project";
 const DIALOG_IMPORT_VIDEOS: DialogImportVideosChannel = "dialog:import-videos";
@@ -322,6 +329,24 @@ const api: KhmerDubApi = {
   },
   getVideoAssets(videoId: string): Promise<IpcResult<BackendHttpResponse>> {
     return ipcRenderer.invoke(VIDEO_GET_ASSETS, videoId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  // Transcript data proxies (part 20, /transcripts; ADR-0011; WP-4).
+  listTranscripts(videoId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(TRANSCRIPT_LIST, videoId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  getTranscript(transcriptId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(TRANSCRIPT_GET, transcriptId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  getTranscriptSegments(
+    transcriptId: string,
+  ): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(TRANSCRIPT_GET_SEGMENTS, transcriptId) as Promise<
       IpcResult<BackendHttpResponse>
     >;
   },

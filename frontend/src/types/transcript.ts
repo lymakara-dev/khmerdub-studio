@@ -1,0 +1,73 @@
+import { z } from "zod";
+
+/**
+ * Payload/response schemas for the transcript read endpoints
+ * (`/api/v1/transcripts`, handbook part 20; ADR-0011 "Transcript read
+ * API"). Wire fields use the backend's snake_case names; the schemas map
+ * them to camelCase for the frontend, following the `videoSchema`
+ * convention in `types/video.ts`. There are no write schemas here — the
+ * pipeline is the transcript's only writer (ADR-0011), so the frontend
+ * is read-only.
+ */
+
+/**
+ * A stored transcript as reported by `GET /transcripts` and
+ * `/transcripts/{id}` (part 19). `confidence` is the mean segment
+ * confidence and is nullable (ADR-0011 stage semantics: absent when the
+ * provider reports none).
+ */
+export const transcriptSchema = z
+  .object({
+    id: z.string(),
+    video_id: z.string(),
+    provider: z.string(),
+    language: z.string(),
+    confidence: z.number().nullable(),
+  })
+  .transform((raw) => ({
+    id: raw.id,
+    videoId: raw.video_id,
+    provider: raw.provider,
+    language: raw.language,
+    confidence: raw.confidence,
+  }));
+
+export type Transcript = z.output<typeof transcriptSchema>;
+
+/**
+ * Transcript list payload of `GET /api/v1/transcripts?video_id=`. Empty
+ * when the video has no transcript yet (its job hasn't reached
+ * `speech_recognition`, or the video is silent — ADR-0011).
+ */
+export const transcriptListSchema = z.array(transcriptSchema);
+
+/**
+ * One ordered transcript segment as reported by
+ * `GET /transcripts/{id}/segments` (part 19). `speaker_id` is always
+ * `null` until Phase 10 (Speaker Analysis) runs; `confidence` is
+ * nullable, mirroring `transcriptSchema`.
+ */
+export const transcriptSegmentSchema = z
+  .object({
+    id: z.string(),
+    sequence: z.number().int(),
+    start_ms: z.number().int(),
+    end_ms: z.number().int(),
+    text: z.string(),
+    speaker_id: z.string().nullable(),
+    confidence: z.number().nullable(),
+  })
+  .transform((raw) => ({
+    id: raw.id,
+    sequence: raw.sequence,
+    startMs: raw.start_ms,
+    endMs: raw.end_ms,
+    text: raw.text,
+    speakerId: raw.speaker_id,
+    confidence: raw.confidence,
+  }));
+
+export type TranscriptSegment = z.output<typeof transcriptSegmentSchema>;
+
+/** Segment list payload of `GET /transcripts/{id}/segments`, ordered by sequence. */
+export const transcriptSegmentListSchema = z.array(transcriptSegmentSchema);

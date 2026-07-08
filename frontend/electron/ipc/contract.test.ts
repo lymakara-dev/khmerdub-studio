@@ -111,6 +111,12 @@ describe("IPC command channels", () => {
     expect(IPC_CHANNELS.videoGetAssets).toBe("video:get-assets");
   });
 
+  it("includes the transcript data proxy channels (Phase 9 WP-4; ADR-0011)", () => {
+    expect(IPC_CHANNELS.transcriptList).toBe("transcript:list");
+    expect(IPC_CHANNELS.transcriptGet).toBe("transcript:get");
+    expect(IPC_CHANNELS.transcriptGetSegments).toBe("transcript:get-segments");
+  });
+
   it("includes the import folder picker dialog channel (Phase 7 WP-3)", () => {
     expect(IPC_CHANNELS.dialogSelectImportFolder).toBe(
       "dialog:select-import-folder",

@@ -245,6 +245,9 @@ const IMPLEMENTED_CHANNELS = [
   IPC_CHANNELS.videoGet,
   IPC_CHANNELS.videoDelete,
   IPC_CHANNELS.videoGetAssets,
+  IPC_CHANNELS.transcriptList,
+  IPC_CHANNELS.transcriptGet,
+  IPC_CHANNELS.transcriptGetSegments,
   IPC_CHANNELS.dialogOpenProject,
   IPC_CHANNELS.dialogSaveProject,
   IPC_CHANNELS.dialogImportVideos,
@@ -1390,6 +1393,112 @@ describe("video import channels (Phase 7 WP-3)", () => {
     mocks.clientGet.mockResolvedValue(notFound);
 
     const result = await invoke(IPC_CHANNELS.videoGet, trustedEvent(), VIDEO_ID);
+    expect(result).toEqual(notFound);
+  });
+});
+
+describe("transcript data proxy channels (Phase 9 WP-4; ADR-0011)", () => {
+  const TRANSCRIPT_ID = "9c8b7a6f-5e4d-4c3b-8a1f-0e2d3c4b5a6f";
+  const VIDEO_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+
+  it("transcript:list proxies GET /transcripts?video_id= with the API timeout", async () => {
+    register();
+    const proxied = {
+      ok: true,
+      data: { status: 200, payload: { success: true, data: [] } },
+    };
+    mocks.clientGet.mockResolvedValue(proxied);
+
+    const result = await invoke(IPC_CHANNELS.transcriptList, trustedEvent(), VIDEO_ID);
+
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      `/transcripts?video_id=${VIDEO_ID}`,
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxied);
+  });
+
+  it("transcript:get proxies GET /transcripts/{id} with the API timeout", async () => {
+    register();
+    await invoke(IPC_CHANNELS.transcriptGet, trustedEvent(), TRANSCRIPT_ID);
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      `/transcripts/${TRANSCRIPT_ID}`,
+      API_TIMEOUT_MS,
+    );
+  });
+
+  it("transcript:get-segments proxies GET /transcripts/{id}/segments with the API timeout", async () => {
+    register();
+    await invoke(IPC_CHANNELS.transcriptGetSegments, trustedEvent(), TRANSCRIPT_ID);
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      `/transcripts/${TRANSCRIPT_ID}/segments`,
+      API_TIMEOUT_MS,
+    );
+  });
+
+  const MALFORMED_TRANSCRIPT_ID_CASES = [
+    [IPC_CHANNELS.transcriptList, ["not-a-uuid"]],
+    [IPC_CHANNELS.transcriptList, []],
+    [IPC_CHANNELS.transcriptGet, ["not-a-uuid"]],
+    [IPC_CHANNELS.transcriptGet, []],
+    [IPC_CHANNELS.transcriptGetSegments, ["not-a-uuid"]],
+    [IPC_CHANNELS.transcriptGetSegments, []],
+  ] as const;
+
+  it.each(MALFORMED_TRANSCRIPT_ID_CASES)(
+    "%s rejects a malformed id with IPC_INVALID_PAYLOAD",
+    async (channel, args) => {
+      register();
+      const result = await invoke(channel, trustedEvent(), ...args);
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "IPC_INVALID_PAYLOAD" },
+      });
+      expect(mocks.clientGet).not.toHaveBeenCalled();
+    },
+  );
+
+  it("transcript:get forwards a TRANSCRIPT_NOT_FOUND envelope untouched", async () => {
+    register();
+    const notFound = {
+      ok: true,
+      data: {
+        status: 404,
+        payload: {
+          success: false,
+          error: {
+            code: "TRANSCRIPT_NOT_FOUND",
+            message: "The requested transcript does not exist.",
+            recoverable: true,
+          },
+        },
+      },
+    };
+    mocks.clientGet.mockResolvedValue(notFound);
+
+    const result = await invoke(IPC_CHANNELS.transcriptGet, trustedEvent(), TRANSCRIPT_ID);
+    expect(result).toEqual(notFound);
+  });
+
+  it("transcript:list forwards a VIDEO_NOT_FOUND envelope untouched", async () => {
+    register();
+    const notFound = {
+      ok: true,
+      data: {
+        status: 404,
+        payload: {
+          success: false,
+          error: {
+            code: "VIDEO_NOT_FOUND",
+            message: "The requested video does not exist.",
+            recoverable: true,
+          },
+        },
+      },
+    };
+    mocks.clientGet.mockResolvedValue(notFound);
+
+    const result = await invoke(IPC_CHANNELS.transcriptList, trustedEvent(), VIDEO_ID);
     expect(result).toEqual(notFound);
   });
 });

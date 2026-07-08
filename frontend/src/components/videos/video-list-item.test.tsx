@@ -12,7 +12,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,7 +20,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VideoListItem } from "@/components/videos/video-list-item";
 import { getVideoAssets } from "@/services/video-service";
 import { getJobRecord } from "@/services/queue-service";
+import { getTranscriptSegments, listTranscripts } from "@/services/transcript-service";
 import type { Job } from "@/types/queue";
+import type { Transcript, TranscriptSegment } from "@/types/transcript";
 import type { Video, VideoAsset } from "@/types/video";
 
 vi.mock("@/services/video-service", () => ({
@@ -31,8 +33,15 @@ vi.mock("@/services/queue-service", () => ({
   getJobRecord: vi.fn(),
 }));
 
+vi.mock("@/services/transcript-service", () => ({
+  getTranscriptSegments: vi.fn(),
+  listTranscripts: vi.fn(),
+}));
+
 const getVideoAssetsMock = vi.mocked(getVideoAssets);
 const getJobRecordMock = vi.mocked(getJobRecord);
+const listTranscriptsMock = vi.mocked(listTranscripts);
+const getTranscriptSegmentsMock = vi.mocked(getTranscriptSegments);
 
 function makeVideo(overrides: Partial<Video> = {}): Video {
   return {
@@ -77,6 +86,30 @@ function makeAsset(overrides: Partial<VideoAsset> = {}): VideoAsset {
   };
 }
 
+function makeTranscript(overrides: Partial<Transcript> = {}): Transcript {
+  return {
+    id: "transcript-1",
+    videoId: "video-1",
+    provider: "faster-whisper",
+    language: "en",
+    confidence: 0.92,
+    ...overrides,
+  };
+}
+
+function makeSegment(overrides: Partial<TranscriptSegment> = {}): TranscriptSegment {
+  return {
+    id: "segment-1",
+    sequence: 0,
+    startMs: 0,
+    endMs: 1500,
+    text: "Hello there.",
+    speakerId: null,
+    confidence: 0.88,
+    ...overrides,
+  };
+}
+
 function renderItem(video: Video, onDelete: (video: Video) => void = vi.fn()) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -99,6 +132,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   getVideoAssetsMock.mockResolvedValue([]);
   getJobRecordMock.mockResolvedValue(makeJob());
+  listTranscriptsMock.mockResolvedValue([]);
+  getTranscriptSegmentsMock.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -180,5 +215,78 @@ describe("job status badge", () => {
 
     const badge = await screen.findByText("Failed");
     expect(badge.className).toContain("text-destructive");
+  });
+});
+
+describe("transcript disclosure (Phase 9 WP-4; ADR-0011)", () => {
+  it("renders no disclosure when the video has no transcript yet", async () => {
+    listTranscriptsMock.mockResolvedValue([]);
+
+    renderItem(makeVideo());
+
+    await waitFor(() => {
+      expect(listTranscriptsMock).toHaveBeenCalled();
+    });
+    expect(screen.queryByRole("button", { name: /Transcript/ })).toBeNull();
+  });
+
+  it("shows the detected language on the disclosure button once a transcript exists", async () => {
+    listTranscriptsMock.mockResolvedValue([makeTranscript({ language: "km" })]);
+
+    renderItem(makeVideo());
+
+    expect(await screen.findByRole("button", { name: "Transcript (km)" })).toBeDefined();
+    expect(getTranscriptSegmentsMock).not.toHaveBeenCalled();
+  });
+
+  it("fetches and renders segments in order with timestamps, text, and confidence when expanded", async () => {
+    listTranscriptsMock.mockResolvedValue([makeTranscript()]);
+    getTranscriptSegmentsMock.mockResolvedValue([
+      makeSegment({ id: "segment-1", sequence: 0, startMs: 0, endMs: 1500, text: "Hello there." }),
+      makeSegment({
+        id: "segment-2",
+        sequence: 1,
+        startMs: 1500,
+        endMs: 3200,
+        text: "How are you?",
+        confidence: null,
+      }),
+    ]);
+
+    renderItem(makeVideo());
+
+    const toggle = await screen.findByRole("button", { name: "Transcript (en)" });
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(getTranscriptSegmentsMock).toHaveBeenCalledExactlyOnceWith(
+        "transcript-1",
+        expect.any(AbortSignal),
+      );
+    });
+
+    const firstSegment = await screen.findByText("Hello there.");
+    const secondSegment = await screen.findByText("How are you?");
+    expect(
+      firstSegment.compareDocumentPosition(secondSegment) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByText("88% confidence")).toBeDefined();
+    expect(screen.getByText(/^0:00/)).toBeDefined();
+  });
+
+  it("collapses the segment list when the disclosure is toggled closed", async () => {
+    listTranscriptsMock.mockResolvedValue([makeTranscript()]);
+    getTranscriptSegmentsMock.mockResolvedValue([makeSegment()]);
+
+    renderItem(makeVideo());
+
+    const toggle = await screen.findByRole("button", { name: "Transcript (en)" });
+    fireEvent.click(toggle);
+    await screen.findByText("Hello there.");
+
+    fireEvent.click(toggle);
+
+    expect(screen.queryByText("Hello there.")).toBeNull();
   });
 });

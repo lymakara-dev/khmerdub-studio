@@ -117,6 +117,12 @@ const IPC_ROUTES: Readonly<Record<string, IpcRouteInvoke>> = {
   "GET /videos/:id": (api, params) => api.getVideo(params.id),
   "DELETE /videos/:id": (api, params) => api.deleteVideo(params.id),
   "GET /videos/:id/assets": (api, params) => api.getVideoAssets(params.id),
+  // Transcript data proxies (part 20, /transcripts; ADR-0011; WP-4).
+  "GET /transcripts": (api, _params, _body, query) =>
+    api.listTranscripts(query.get("video_id") ?? ""),
+  "GET /transcripts/:id": (api, params) => api.getTranscript(params.id),
+  "GET /transcripts/:id/segments": (api, params) =>
+    api.getTranscriptSegments(params.id),
 };
 
 /** A route resolved for a concrete request path. */

@@ -256,6 +256,26 @@ export const IPC_CHANNELS = {
    * unvalidated — Zod stays in the renderer service layer (WP-4).
    */
   videoGetAssets: "video:get-assets",
+  // Transcript data proxy channels (part 20, /transcripts; ADR-0011
+  // "Transcript read API"; Phase 9 WP-4). Read-only — the pipeline is the
+  // only writer (ADR-0011) — so there is no transcript:create/update/
+  // delete channel, following the same per-endpoint proxy pattern as the
+  // project/job/video data proxies. Raw envelopes forwarded unvalidated;
+  // Zod validation lives in the renderer service layer (this same WP).
+  /**
+   * Proxies `GET /api/v1/transcripts?video_id=` (ADR-0011). Unknown video
+   * id maps to `VIDEO_NOT_FOUND`; a video with no transcript yet returns
+   * an empty list.
+   */
+  transcriptList: "transcript:list",
+  /** Proxies `GET /api/v1/transcripts/{id}`; 404 `TRANSCRIPT_NOT_FOUND`. */
+  transcriptGet: "transcript:get",
+  /**
+   * Proxies `GET /api/v1/transcripts/{id}/segments`, ordered by sequence;
+   * 404 `TRANSCRIPT_NOT_FOUND`. `speaker_id` is always `null` until Phase
+   * 10 (Speaker Analysis) runs.
+   */
+  transcriptGetSegments: "transcript:get-segments",
   // Native file dialog channels (part 12, File Dialogs). Dialogs run in
   // the main process only; each channel takes no payload and returns a
   // DialogFileResult / DialogFilesResult inside the IpcResult envelope.
@@ -344,6 +364,10 @@ export type VideoListChannel = typeof IPC_CHANNELS.videoList;
 export type VideoGetChannel = typeof IPC_CHANNELS.videoGet;
 export type VideoDeleteChannel = typeof IPC_CHANNELS.videoDelete;
 export type VideoGetAssetsChannel = typeof IPC_CHANNELS.videoGetAssets;
+export type TranscriptListChannel = typeof IPC_CHANNELS.transcriptList;
+export type TranscriptGetChannel = typeof IPC_CHANNELS.transcriptGet;
+export type TranscriptGetSegmentsChannel =
+  typeof IPC_CHANNELS.transcriptGetSegments;
 export type DialogOpenProjectChannel = typeof IPC_CHANNELS.dialogOpenProject;
 export type DialogSaveProjectChannel = typeof IPC_CHANNELS.dialogSaveProject;
 export type DialogImportVideosChannel = typeof IPC_CHANNELS.dialogImportVideos;
@@ -465,6 +489,27 @@ export interface KhmerDubApi {
    * service layer (WP-4), exactly like the other video proxies.
    */
   getVideoAssets(videoId: string): Promise<IpcResult<BackendHttpResponse>>;
+  // Transcript data proxies (part 20, /transcripts; ADR-0011; WP-4). Raw
+  // part 20 envelopes; Zod validation stays in the renderer service layer.
+  /**
+   * `transcript:list`: proxy `GET /api/v1/transcripts?video_id=`. Returns
+   * the raw envelope — an empty array when the video has no transcript
+   * yet, `VIDEO_NOT_FOUND` for an unknown video id.
+   */
+  listTranscripts(videoId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * `transcript:get`: proxy `GET /api/v1/transcripts/{id}`.
+   * `TRANSCRIPT_NOT_FOUND` for an unknown id.
+   */
+  getTranscript(transcriptId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * `transcript:get-segments`: proxy
+   * `GET /api/v1/transcripts/{id}/segments`, ordered by sequence.
+   * `TRANSCRIPT_NOT_FOUND` for an unknown id.
+   */
+  getTranscriptSegments(
+    transcriptId: string,
+  ): Promise<IpcResult<BackendHttpResponse>>;
   /**
    * Resolve dropped renderer `File` objects to real filesystem paths via
    * Electron's `webUtils.getPathForFile` (Phase 7 WP-3 drag-and-drop —

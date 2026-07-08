@@ -53,6 +53,9 @@ function createApi(overrides: Partial<KhmerDubApi> = {}): KhmerDubApi {
     getVideo: vi.fn().mockResolvedValue(okResult()),
     deleteVideo: vi.fn().mockResolvedValue(okResult()),
     getVideoAssets: vi.fn().mockResolvedValue(okResult()),
+    listTranscripts: vi.fn().mockResolvedValue(okResult()),
+    getTranscript: vi.fn().mockResolvedValue(okResult()),
+    getTranscriptSegments: vi.fn().mockResolvedValue(okResult()),
     resolveDroppedFiles: vi.fn().mockReturnValue([]),
     showOpenProjectDialog: vi.fn(),
     showSaveProjectDialog: vi.fn(),
@@ -381,6 +384,61 @@ describe("ipcRequest video data-proxy routing", () => {
 
     expect(error.code).toBe("IPC_CHANNEL_MISSING");
     expect(api.getVideo).not.toHaveBeenCalled();
+  });
+});
+
+describe("ipcRequest transcript data-proxy routing (ADR-0011)", () => {
+  it("routes GET /transcripts?video_id= to transcript:list with the parsed id", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, {
+      method: "GET",
+      path: "/transcripts?video_id=video-1",
+    });
+
+    expect(api.listTranscripts).toHaveBeenCalledExactlyOnceWith("video-1");
+  });
+
+  it("routes GET /transcripts with no video_id to transcript:list with an empty string", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/transcripts" });
+
+    expect(api.listTranscripts).toHaveBeenCalledExactlyOnceWith("");
+  });
+
+  it("routes GET /transcripts/{id} to transcript:get with the captured id", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/transcripts/transcript-1" });
+
+    expect(api.getTranscript).toHaveBeenCalledExactlyOnceWith("transcript-1");
+    expect(api.listTranscripts).not.toHaveBeenCalled();
+  });
+
+  it("routes GET /transcripts/{id}/segments to transcript:get-segments with the captured id", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, {
+      method: "GET",
+      path: "/transcripts/transcript-1/segments",
+    });
+
+    expect(api.getTranscriptSegments).toHaveBeenCalledExactlyOnceWith(
+      "transcript-1",
+    );
+    expect(api.getTranscript).not.toHaveBeenCalled();
+  });
+
+  it("does not match a transcripts id route against a trailing empty segment", async () => {
+    const api = createApi();
+
+    const error = await captureRejection(
+      ipcRequest(api, { method: "GET", path: "/transcripts/" }),
+    );
+
+    expect(error.code).toBe("IPC_CHANNEL_MISSING");
+    expect(api.getTranscript).not.toHaveBeenCalled();
   });
 });
 
