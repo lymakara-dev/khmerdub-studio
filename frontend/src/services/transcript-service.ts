@@ -4,9 +4,11 @@ import {
   transcriptListSchema,
   transcriptSchema,
   transcriptSegmentListSchema,
+  translationListSchema,
   type Speaker,
   type Transcript,
   type TranscriptSegment,
+  type Translation,
 } from "@/types/transcript";
 
 /**
@@ -74,4 +76,20 @@ export function getTranscriptSpeakers(
   return apiGet(`/transcripts/${transcriptId}/speakers`, speakerListSchema, {
     signal,
   });
+}
+
+/**
+ * Fetch a transcript's segment translations (ADR-0013 "Translation
+ * Engine"). Empty array when the `translation` stage hasn't run yet.
+ * Throws `TRANSCRIPT_NOT_FOUND` for an unknown transcript id.
+ */
+export function getTranscriptTranslations(
+  transcriptId: string,
+  signal?: AbortSignal,
+): Promise<Translation[]> {
+  return apiGet(
+    `/transcripts/${transcriptId}/translations`,
+    translationListSchema,
+    { signal },
+  );
 }

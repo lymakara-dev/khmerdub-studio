@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   getTranscriptSegments,
   getTranscriptSpeakers,
+  getTranscriptTranslations,
   listTranscripts,
 } from "@/services/transcript-service";
 
@@ -66,6 +67,25 @@ export function useTranscriptSpeakers(transcriptId: string | null) {
   return useQuery({
     queryKey: transcriptSpeakersQueryKey(transcriptId ?? "none"),
     queryFn: ({ signal }) => getTranscriptSpeakers(transcriptId as string, signal),
+    enabled: transcriptId !== null,
+  });
+}
+
+/** Query key for one transcript's translations. */
+export function transcriptTranslationsQueryKey(transcriptId: string) {
+  return [...TRANSCRIPTS_QUERY_KEY_PREFIX, transcriptId, "translations"] as const;
+}
+
+/**
+ * Query a transcript's segment translations (ADR-0013 "Translation
+ * Engine"). Disabled when `transcriptId` is `null` (no transcript to
+ * fetch translations for yet, or the disclosure is collapsed).
+ */
+export function useTranscriptTranslations(transcriptId: string | null) {
+  return useQuery({
+    queryKey: transcriptTranslationsQueryKey(transcriptId ?? "none"),
+    queryFn: ({ signal }) =>
+      getTranscriptTranslations(transcriptId as string, signal),
     enabled: transcriptId !== null,
   });
 }

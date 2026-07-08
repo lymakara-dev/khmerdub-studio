@@ -14,28 +14,38 @@ import {
   TRANSCRIPTS_QUERY_KEY_PREFIX,
   transcriptSegmentsQueryKey,
   transcriptSpeakersQueryKey,
+  transcriptTranslationsQueryKey,
   transcriptsQueryKey,
   useTranscriptSegments,
   useTranscriptSpeakers,
+  useTranscriptTranslations,
   useTranscripts,
 } from "@/hooks/use-transcripts";
 import { ApiError } from "@/services/api-error";
 import {
   getTranscriptSegments,
   getTranscriptSpeakers,
+  getTranscriptTranslations,
   listTranscripts,
 } from "@/services/transcript-service";
-import type { Speaker, Transcript, TranscriptSegment } from "@/types/transcript";
+import type {
+  Speaker,
+  Transcript,
+  TranscriptSegment,
+  Translation,
+} from "@/types/transcript";
 
 vi.mock("@/services/transcript-service", () => ({
   getTranscriptSegments: vi.fn(),
   getTranscriptSpeakers: vi.fn(),
+  getTranscriptTranslations: vi.fn(),
   listTranscripts: vi.fn(),
 }));
 
 const listTranscriptsMock = vi.mocked(listTranscripts);
 const getTranscriptSegmentsMock = vi.mocked(getTranscriptSegments);
 const getTranscriptSpeakersMock = vi.mocked(getTranscriptSpeakers);
+const getTranscriptTranslationsMock = vi.mocked(getTranscriptTranslations);
 
 const transcript: Transcript = {
   id: "transcript-1",
@@ -60,6 +70,16 @@ const speaker: Speaker = {
   label: "SPEAKER_00",
   estimatedGender: "male",
   confidence: 0.75,
+};
+
+const translation: Translation = {
+  id: "translation-1",
+  segmentId: "segment-1",
+  sourceText: "Hello there.",
+  translatedText: "សួស្តី។",
+  provider: "ollama",
+  reviewed: false,
+  glossaryVersion: null,
 };
 
 function createWrapper(): {
@@ -227,6 +247,59 @@ describe("useTranscriptSpeakers", () => {
   });
 });
 
+describe("useTranscriptTranslations", () => {
+  it("fetches a transcript's translations through the service layer", async () => {
+    getTranscriptTranslationsMock.mockResolvedValue([translation]);
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(
+      () => useTranscriptTranslations("transcript-1"),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.data).toEqual([translation]);
+    expect(getTranscriptTranslationsMock).toHaveBeenCalledExactlyOnceWith(
+      "transcript-1",
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("does not fetch when transcriptId is null", () => {
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useTranscriptTranslations(null), {
+      wrapper,
+    });
+
+    expect(result.current.fetchStatus).toBe("idle");
+    expect(getTranscriptTranslationsMock).not.toHaveBeenCalled();
+  });
+
+  it("surfaces structured ApiError failures", async () => {
+    getTranscriptTranslationsMock.mockRejectedValue(
+      new ApiError({
+        code: "TRANSCRIPT_NOT_FOUND",
+        message: "The requested transcript does not exist.",
+        recoverable: true,
+      }),
+    );
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(
+      () => useTranscriptTranslations("transcript-1"),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+    expect((result.current.error as ApiError).code).toBe("TRANSCRIPT_NOT_FOUND");
+  });
+});
+
 describe("query key helpers", () => {
   it("transcriptsQueryKey scopes the key to the video id", () => {
     expect(transcriptsQueryKey("video-1")).toEqual([
@@ -248,6 +321,14 @@ describe("query key helpers", () => {
       ...TRANSCRIPTS_QUERY_KEY_PREFIX,
       "transcript-1",
       "speakers",
+    ]);
+  });
+
+  it("transcriptTranslationsQueryKey scopes the key to the transcript id", () => {
+    expect(transcriptTranslationsQueryKey("transcript-1")).toEqual([
+      ...TRANSCRIPTS_QUERY_KEY_PREFIX,
+      "transcript-1",
+      "translations",
     ]);
   });
 });

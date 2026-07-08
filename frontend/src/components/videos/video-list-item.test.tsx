@@ -23,10 +23,16 @@ import { getJobRecord } from "@/services/queue-service";
 import {
   getTranscriptSegments,
   getTranscriptSpeakers,
+  getTranscriptTranslations,
   listTranscripts,
 } from "@/services/transcript-service";
 import type { Job } from "@/types/queue";
-import type { Speaker, Transcript, TranscriptSegment } from "@/types/transcript";
+import type {
+  Speaker,
+  Transcript,
+  TranscriptSegment,
+  Translation,
+} from "@/types/transcript";
 import type { Video, VideoAsset } from "@/types/video";
 
 vi.mock("@/services/video-service", () => ({
@@ -40,6 +46,7 @@ vi.mock("@/services/queue-service", () => ({
 vi.mock("@/services/transcript-service", () => ({
   getTranscriptSegments: vi.fn(),
   getTranscriptSpeakers: vi.fn(),
+  getTranscriptTranslations: vi.fn(),
   listTranscripts: vi.fn(),
 }));
 
@@ -48,6 +55,7 @@ const getJobRecordMock = vi.mocked(getJobRecord);
 const listTranscriptsMock = vi.mocked(listTranscripts);
 const getTranscriptSegmentsMock = vi.mocked(getTranscriptSegments);
 const getTranscriptSpeakersMock = vi.mocked(getTranscriptSpeakers);
+const getTranscriptTranslationsMock = vi.mocked(getTranscriptTranslations);
 
 function makeVideo(overrides: Partial<Video> = {}): Video {
   return {
@@ -126,6 +134,19 @@ function makeSpeaker(overrides: Partial<Speaker> = {}): Speaker {
   };
 }
 
+function makeTranslation(overrides: Partial<Translation> = {}): Translation {
+  return {
+    id: "translation-1",
+    segmentId: "segment-1",
+    sourceText: "Hello there.",
+    translatedText: "សួស្តី។",
+    provider: "ollama",
+    reviewed: false,
+    glossaryVersion: null,
+    ...overrides,
+  };
+}
+
 function renderItem(video: Video, onDelete: (video: Video) => void = vi.fn()) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -151,6 +172,7 @@ beforeEach(() => {
   listTranscriptsMock.mockResolvedValue([]);
   getTranscriptSegmentsMock.mockResolvedValue([]);
   getTranscriptSpeakersMock.mockResolvedValue([]);
+  getTranscriptTranslationsMock.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -367,5 +389,46 @@ describe("speaker labels (Phase 10 WP-4; ADR-0012)", () => {
 
     expect(await screen.findByText("SPEAKER_00")).toBeDefined();
     expect(screen.queryByText(/SPEAKER_00 ·/)).toBeNull();
+  });
+});
+
+describe("segment translations (Phase 11 WP-4; ADR-0013)", () => {
+  it("shows the segment's Khmer translation when one matches its segment id", async () => {
+    listTranscriptsMock.mockResolvedValue([makeTranscript()]);
+    getTranscriptSegmentsMock.mockResolvedValue([
+      makeSegment({ id: "segment-1", text: "Hello there." }),
+    ]);
+    getTranscriptTranslationsMock.mockResolvedValue([
+      makeTranslation({ segmentId: "segment-1", translatedText: "សួស្តី។" }),
+    ]);
+
+    renderItem(makeVideo());
+
+    const toggle = await screen.findByRole("button", { name: "Transcript (en)" });
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(getTranscriptTranslationsMock).toHaveBeenCalledExactlyOnceWith(
+        "transcript-1",
+        expect.any(AbortSignal),
+      );
+    });
+    expect(await screen.findByText("Khmer: សួស្តី។")).toBeDefined();
+  });
+
+  it("shows nothing extra for a segment with no matching translation yet", async () => {
+    listTranscriptsMock.mockResolvedValue([makeTranscript()]);
+    getTranscriptSegmentsMock.mockResolvedValue([
+      makeSegment({ id: "segment-1", text: "Hello there." }),
+    ]);
+    getTranscriptTranslationsMock.mockResolvedValue([]);
+
+    renderItem(makeVideo());
+
+    const toggle = await screen.findByRole("button", { name: "Transcript (en)" });
+    fireEvent.click(toggle);
+
+    await screen.findByText("Hello there.");
+    expect(screen.queryByText(/Khmer:/)).toBeNull();
   });
 });

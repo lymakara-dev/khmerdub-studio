@@ -14,6 +14,7 @@ import {
   getTranscript,
   getTranscriptSegments,
   getTranscriptSpeakers,
+  getTranscriptTranslations,
   listTranscripts,
 } from "@/services/transcript-service";
 
@@ -71,6 +72,26 @@ const camelSpeaker = {
   label: "SPEAKER_00",
   estimatedGender: "male",
   confidence: 0.75,
+};
+
+const wireTranslation = {
+  id: "55555555-5555-4555-8555-555555555555",
+  segment_id: wireSegment.id,
+  source_text: "Hello there.",
+  translated_text: "សួស្តី។",
+  provider: "ollama",
+  reviewed: false,
+  glossary_version: null,
+};
+
+const camelTranslation = {
+  id: wireTranslation.id,
+  segmentId: wireSegment.id,
+  sourceText: "Hello there.",
+  translatedText: "សួស្តី។",
+  provider: "ollama",
+  reviewed: false,
+  glossaryVersion: null,
 };
 
 const transcriptNotFoundEnvelope = {
@@ -225,6 +246,34 @@ describe("IPC transport (preload API present)", () => {
     );
   });
 
+  it("fetches translations through transcript:get-translations and maps to camelCase", async () => {
+    const api = stubIpcApi({
+      getTranscriptTranslations: vi
+        .fn()
+        .mockResolvedValue(ipcOk(envelope([wireTranslation]))),
+    });
+
+    const translations = await getTranscriptTranslations(wireTranscript.id);
+
+    expect(translations).toEqual([camelTranslation]);
+    expect(api.getTranscriptTranslations).toHaveBeenCalledExactlyOnceWith(
+      wireTranscript.id,
+    );
+  });
+
+  it("returns an empty translation list when the stage hasn't run yet", async () => {
+    const api = stubIpcApi({
+      getTranscriptTranslations: vi.fn().mockResolvedValue(ipcOk(envelope([]))),
+    });
+
+    await expect(getTranscriptTranslations(wireTranscript.id)).resolves.toEqual(
+      [],
+    );
+    expect(api.getTranscriptTranslations).toHaveBeenCalledExactlyOnceWith(
+      wireTranscript.id,
+    );
+  });
+
   it("maps the TRANSCRIPT_NOT_FOUND error envelope onto ApiError", async () => {
     stubIpcApi({
       getTranscript: vi
@@ -273,6 +322,20 @@ describe("IPC transport (preload API present)", () => {
     });
 
     const error = await captureRejection(getTranscriptSpeakers("missing"));
+
+    expect(error.code).toBe("TRANSCRIPT_NOT_FOUND");
+    expect(error.recoverable).toBe(true);
+    expect(error.status).toBe(404);
+  });
+
+  it("maps the TRANSCRIPT_NOT_FOUND error envelope onto ApiError for getTranscriptTranslations", async () => {
+    stubIpcApi({
+      getTranscriptTranslations: vi
+        .fn()
+        .mockResolvedValue(ipcOk(transcriptNotFoundEnvelope, { status: 404 })),
+    });
+
+    const error = await captureRejection(getTranscriptTranslations("missing"));
 
     expect(error.code).toBe("TRANSCRIPT_NOT_FOUND");
     expect(error.recoverable).toBe(true);
@@ -337,6 +400,21 @@ describe("HTTP fallback transport (no preload API)", () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe(
       `http://127.0.0.1:8000/api/v1/transcripts/${wireTranscript.id}/speakers`,
+    );
+    expect(init.method).toBe("GET");
+  });
+
+  it("fetches translations from GET /api/v1/transcripts/{id}/translations", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(envelope([wireTranslation]))),
+    );
+
+    const translations = await getTranscriptTranslations(wireTranscript.id);
+
+    expect(translations).toEqual([camelTranslation]);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      `http://127.0.0.1:8000/api/v1/transcripts/${wireTranscript.id}/translations`,
     );
     expect(init.method).toBe("GET");
   });

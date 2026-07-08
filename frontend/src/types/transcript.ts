@@ -100,3 +100,38 @@ export type Speaker = z.output<typeof speakerSchema>;
  * label. Empty array when the `speaker_detection` stage hasn't run yet.
  */
 export const speakerListSchema = z.array(speakerSchema);
+
+/**
+ * One segment's Khmer translation as reported by
+ * `GET /transcripts/{id}/translations` (ADR-0013 "Translation Engine").
+ * `segmentId` pairs the translation with one `TranscriptSegment.id`.
+ * `glossaryVersion` is nullable (no glossary applied); everything else is
+ * required — the `translation` stage always writes a complete row.
+ */
+export const translationSchema = z
+  .object({
+    id: z.string(),
+    segment_id: z.string(),
+    source_text: z.string(),
+    translated_text: z.string(),
+    provider: z.string(),
+    reviewed: z.boolean(),
+    glossary_version: z.string().nullable(),
+  })
+  .transform((raw) => ({
+    id: raw.id,
+    segmentId: raw.segment_id,
+    sourceText: raw.source_text,
+    translatedText: raw.translated_text,
+    provider: raw.provider,
+    reviewed: raw.reviewed,
+    glossaryVersion: raw.glossary_version,
+  }));
+
+export type Translation = z.output<typeof translationSchema>;
+
+/**
+ * Translation list payload of `GET /transcripts/{id}/translations`.
+ * Empty array when the `translation` stage hasn't run yet.
+ */
+export const translationListSchema = z.array(translationSchema);

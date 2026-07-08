@@ -121,6 +121,12 @@ describe("IPC command channels", () => {
     expect(IPC_CHANNELS.transcriptGetSpeakers).toBe("transcript:get-speakers");
   });
 
+  it("includes the translations data proxy channel (Phase 11 WP-4; ADR-0013)", () => {
+    expect(IPC_CHANNELS.transcriptGetTranslations).toBe(
+      "transcript:get-translations",
+    );
+  });
+
   it("includes the import folder picker dialog channel (Phase 7 WP-3)", () => {
     expect(IPC_CHANNELS.dialogSelectImportFolder).toBe(
       "dialog:select-import-folder",

@@ -69,6 +69,7 @@ import type {
   TranscriptGetChannel,
   TranscriptGetSegmentsChannel,
   TranscriptGetSpeakersChannel,
+  TranscriptGetTranslationsChannel,
   TranscriptListChannel,
   Unsubscribe,
   VideoDeleteChannel,
@@ -116,6 +117,8 @@ const TRANSCRIPT_GET_SEGMENTS: TranscriptGetSegmentsChannel =
   "transcript:get-segments";
 const TRANSCRIPT_GET_SPEAKERS: TranscriptGetSpeakersChannel =
   "transcript:get-speakers";
+const TRANSCRIPT_GET_TRANSLATIONS: TranscriptGetTranslationsChannel =
+  "transcript:get-translations";
 const DIALOG_OPEN_PROJECT: DialogOpenProjectChannel = "dialog:open-project";
 const DIALOG_SAVE_PROJECT: DialogSaveProjectChannel = "dialog:save-project";
 const DIALOG_IMPORT_VIDEOS: DialogImportVideosChannel = "dialog:import-videos";
@@ -359,6 +362,14 @@ const api: KhmerDubApi = {
     return ipcRenderer.invoke(TRANSCRIPT_GET_SPEAKERS, transcriptId) as Promise<
       IpcResult<BackendHttpResponse>
     >;
+  },
+  getTranscriptTranslations(
+    transcriptId: string,
+  ): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(
+      TRANSCRIPT_GET_TRANSLATIONS,
+      transcriptId,
+    ) as Promise<IpcResult<BackendHttpResponse>>;
   },
   /**
    * Drag-and-drop path resolution (Phase 7 WP-3): the renderer's

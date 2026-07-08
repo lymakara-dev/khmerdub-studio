@@ -7,11 +7,12 @@ import { useJob } from "@/hooks/use-queue";
 import {
   useTranscriptSegments,
   useTranscriptSpeakers,
+  useTranscriptTranslations,
   useTranscripts,
 } from "@/hooks/use-transcripts";
 import { useVideoAssets } from "@/hooks/use-videos";
 import { statusLabel } from "@/types/queue";
-import type { Speaker, TranscriptSegment } from "@/types/transcript";
+import type { Speaker, TranscriptSegment, Translation } from "@/types/transcript";
 import type { Video } from "@/types/video";
 import { cn } from "@/utils/cn";
 
@@ -27,8 +28,9 @@ import { cn } from "@/utils/cn";
  * "Frontend scope") — no empty section clutters rows whose job hasn't
  * reached `speech_recognition` yet. Each segment additionally shows its
  * speaker's label and estimated gender when the `speaker_detection`
- * stage has assigned one (ADR-0012 "Frontend") — still read-only, no
- * correction UI (a later-phase concern).
+ * stage has assigned one (ADR-0012 "Frontend"), and its Khmer translation
+ * when the `translation` stage has produced one (ADR-0013 "API/frontend")
+ * — still read-only, no correction/review UI (a later-phase concern).
  */
 
 interface VideoListItemProps {
@@ -73,6 +75,9 @@ export function VideoListItem({ video, onDelete }: VideoListItemProps) {
     transcriptExpanded && transcript !== undefined ? transcript.id : null,
   );
   const speakersQuery = useTranscriptSpeakers(
+    transcriptExpanded && transcript !== undefined ? transcript.id : null,
+  );
+  const translationsQuery = useTranscriptTranslations(
     transcriptExpanded && transcript !== undefined ? transcript.id : null,
   );
 
@@ -157,6 +162,7 @@ export function VideoListItem({ video, onDelete }: VideoListItemProps) {
             <TranscriptSegmentList
               segments={segmentsQuery.data}
               speakers={speakersQuery.data}
+              translations={translationsQuery.data}
               isLoading={segmentsQuery.isLoading}
               isError={segmentsQuery.isError}
             />
@@ -170,6 +176,7 @@ export function VideoListItem({ video, onDelete }: VideoListItemProps) {
 interface TranscriptSegmentListProps {
   readonly segments: TranscriptSegment[] | undefined;
   readonly speakers: Speaker[] | undefined;
+  readonly translations: Translation[] | undefined;
   readonly isLoading: boolean;
   readonly isError: boolean;
 }
@@ -177,14 +184,16 @@ interface TranscriptSegmentListProps {
 /**
  * Read-only transcript segment list (ADR-0011 "Frontend scope": a
  * minimal read-only view — timestamps, text, confidence only. ADR-0012
- * extends this with each segment's speaker label and estimated gender,
- * kept just as minimal — plain text, no color-coding, no avatars, no
- * interactivity — still no editing or correction UI, a later-phase
- * concern).
+ * extends this with each segment's speaker label and estimated gender;
+ * ADR-0013 further extends this with each segment's Khmer translation,
+ * kept just as minimal — plain text, no color-coding beyond a small
+ * visual distinction from the original text, no interactivity — still no
+ * editing or "mark as reviewed" UI, a later-phase concern).
  */
 function TranscriptSegmentList({
   segments,
   speakers,
+  translations,
   isLoading,
   isError,
 }: TranscriptSegmentListProps) {
@@ -208,11 +217,15 @@ function TranscriptSegmentList({
     );
   }
   const speakersById = new Map((speakers ?? []).map((speaker) => [speaker.id, speaker]));
+  const translationsBySegmentId = new Map(
+    (translations ?? []).map((translation) => [translation.segmentId, translation]),
+  );
   return (
     <ol className="flex max-h-64 flex-col gap-2 overflow-y-auto rounded-md border bg-accent/20 p-2">
       {segments.map((segment) => {
         const speaker =
           segment.speakerId === null ? undefined : speakersById.get(segment.speakerId);
+        const translation = translationsBySegmentId.get(segment.id);
         return (
           <li key={segment.id} className="flex flex-col gap-0.5 text-xs">
             <div className="flex items-center gap-2 text-muted-foreground">
@@ -232,6 +245,11 @@ function TranscriptSegmentList({
               )}
             </div>
             <p className="text-foreground">{segment.text}</p>
+            {translation !== undefined && (
+              <p className="italic text-muted-foreground">
+                Khmer: {translation.translatedText}
+              </p>
+            )}
           </li>
         );
       })}
