@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 
 from backend.app.domain.entities.transcript import (
     Speaker,
@@ -155,3 +155,36 @@ class SqliteTranscriptRepository(SqliteRepository, TranscriptRepository):
         return [
             _speaker_to_domain(model) for model in self._session.scalars(statement)
         ]
+
+    def assign_speakers(
+        self, assignments: Sequence[tuple[UUID, UUID | None]]
+    ) -> None:
+        """Batch-update segments' ``speaker_id`` to the given pairs.
+
+        See the abstract method's docstring for the re-run ordering
+        requirement (``ON DELETE RESTRICT`` onto ``speakers.id``): callers
+        must invoke this to null affected segments' ``speaker_id`` before
+        :meth:`delete_speakers_for_transcript`.
+        """
+        for segment_id, speaker_id in assignments:
+            self._session.execute(
+                update(models.TranscriptSegment)
+                .where(models.TranscriptSegment.id == segment_id)
+                .values(speaker_id=speaker_id)
+            )
+        self._session.flush()
+
+    def delete_speakers_for_transcript(self, transcript_id: UUID) -> None:
+        """Bulk-delete every speaker row for a transcript.
+
+        Caller must have already nulled every affected segment's
+        ``speaker_id`` via :meth:`assign_speakers` in the same
+        transaction — see that method's docstring; this is an
+        ``ON DELETE RESTRICT`` foreign key.
+        """
+        self._session.execute(
+            delete(models.Speaker).where(
+                models.Speaker.transcript_id == transcript_id
+            )
+        )
+        self._session.flush()

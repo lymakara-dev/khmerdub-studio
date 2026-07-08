@@ -20,6 +20,7 @@ import pytest
 from backend.app.config import Settings
 from backend.app.domain.entities.job import Job
 from backend.app.domain.entities.project import Project
+from backend.app.domain.entities.transcript import Transcript, TranscriptSegment
 from backend.app.domain.entities.video import Asset, Video
 from backend.app.domain.value_objects.job_status import JobStatus
 from backend.app.domain.value_objects.stage import Stage
@@ -36,7 +37,14 @@ from backend.app.infrastructure.database.session import (
 )
 from backend.app.infrastructure.ffmpeg.audio_extraction import AudioExtractionError
 from backend.app.providers.base import ProviderHealth, ProviderStatus
+from backend.app.providers.diarization import (
+    DiarizationProvider,
+    DiarizationTurn,
+    Gender,
+    GenderEstimate,
+)
 from backend.app.providers.exceptions import (
+    DiarizationUnavailableError,
     ModelUnavailableError,
     ProviderError,
     TranscriptionError,
@@ -48,6 +56,7 @@ from backend.app.providers.speech import (
 )
 from backend.app.workers.context import StageContext
 from backend.app.workers.extract_audio_worker import ExtractAudioWorker
+from backend.app.workers.speaker_detection_worker import SpeakerDetectionWorker
 from backend.app.workers.speech_recognition_worker import SpeechRecognitionWorker
 from backend.app.workers.stage import StageOutcome, StageResult
 from backend.app.workers.validate_worker import ValidateWorker
@@ -529,6 +538,372 @@ def test_speech_worker_fails_when_job_record_missing() -> None:
     provider = FakeSpeechProvider(results=[_canned_result()])
 
     result, _progress_calls = _run_speech_worker(provider, uuid4())
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "INVALID_MEDIA"
+
+
+# -- SpeakerDetectionWorker ----------------------------------------------------
+
+
+class FakeDiarizationProvider(DiarizationProvider):
+    """Returns canned turns/gender estimates, or raises canned errors.
+
+    ``gender_by_ranges`` keys on the exact ``voiced_ranges`` tuple a call
+    to ``estimate_gender`` receives (i.e. one label's full collected
+    ranges) so a test can assert per-label gender wiring without the fake
+    needing any notion of "which speaker is this" (mirroring the real
+    provider's own range-only contract). ``raise_gender_for`` names one
+    ranges tuple whose call raises, to exercise the per-speaker gender
+    degrade path.
+    """
+
+    id = "fake-diarization"
+    name = "Fake Diarization"
+
+    def __init__(
+        self,
+        turns: tuple[DiarizationTurn, ...] = (),
+        gender_by_ranges: dict[tuple[tuple[int, int], ...], GenderEstimate]
+        | None = None,
+        detect_error: ProviderError | None = None,
+        raise_gender_for: tuple[tuple[int, int], ...] | None = None,
+    ) -> None:
+        self._turns = turns
+        self._gender_by_ranges = gender_by_ranges or {}
+        self._detect_error = detect_error
+        self._raise_gender_for = raise_gender_for
+        self.gender_calls: list[tuple[tuple[int, int], ...]] = []
+
+    async def initialize(self) -> None:
+        """No-op: the fake has nothing to prepare."""
+
+    async def health_check(self) -> ProviderHealth:
+        """Report a healthy fake engine."""
+        return ProviderHealth(
+            status=ProviderStatus.OK,
+            version="0.0",
+            model="fake",
+            model_loaded=True,
+        )
+
+    async def shutdown(self) -> None:
+        """No-op: the fake holds no resources."""
+
+    async def detect_speakers(self, audio_path: Path) -> tuple[DiarizationTurn, ...]:
+        """Return the canned turns, or raise the canned detection error."""
+        if self._detect_error is not None:
+            raise self._detect_error
+        return self._turns
+
+    async def estimate_gender(
+        self, audio_path: Path, voiced_ranges: tuple[tuple[int, int], ...]
+    ) -> GenderEstimate:
+        """Return the canned estimate for these ranges, or raise if marked."""
+        self.gender_calls.append(voiced_ranges)
+        if (
+            self._raise_gender_for is not None
+            and voiced_ranges == self._raise_gender_for
+        ):
+            raise RuntimeError("gender estimation blew up")
+        return self._gender_by_ranges.get(
+            voiced_ranges, GenderEstimate(gender=Gender.UNKNOWN, confidence=None)
+        )
+
+
+def _seed_transcript(
+    video_id: UUID, segments: list[tuple[int, int, str]]
+) -> UUID:
+    """Persist a transcript with ordered ``(start_ms, end_ms, text)`` segments."""
+    with session_scope() as session:
+        repository = SqliteTranscriptRepository(session)
+        transcript = repository.save(
+            Transcript(
+                video_id=video_id,
+                provider="fake-speech",
+                language="en",
+                raw_json="{}",
+            )
+        )
+        repository.add_segments(
+            [
+                TranscriptSegment(
+                    transcript_id=transcript.id,
+                    sequence=sequence,
+                    start_ms=start_ms,
+                    end_ms=end_ms,
+                    text=text,
+                    speaker_id=None,
+                )
+                for sequence, (start_ms, end_ms, text) in enumerate(segments)
+            ]
+        )
+    return transcript.id
+
+
+_DEFAULT_SPEAKER_SEGMENTS: list[tuple[int, int, str]] = [
+    (0, 1_000, "hello"),
+    (1_000, 2_500, "world"),
+]
+
+
+def _seed_speaker_detectable_video(
+    tmp_path: Path,
+    segments: list[tuple[int, int, str]] | None = None,
+    *,
+    with_audio_asset: bool = True,
+) -> tuple[UUID, UUID, UUID]:
+    """Seed a video + job + (optionally) audio asset + transcript+segments."""
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec="aac")
+    job_id = _seed_job(video_id, stage=Stage.SPEAKER_DETECTION)
+    if with_audio_asset:
+        audio = tmp_path / "audio.wav"
+        audio.write_bytes(b"fake-wav-bytes")
+        _seed_audio_asset(video_id, audio)
+    transcript_id = _seed_transcript(
+        video_id,
+        _DEFAULT_SPEAKER_SEGMENTS if segments is None else segments,
+    )
+    return video_id, job_id, transcript_id
+
+
+def _run_speaker_worker(
+    provider: DiarizationProvider, job_id: UUID
+) -> tuple[StageResult, list[float]]:
+    """Run the worker recording every progress call."""
+    progress_calls: list[float] = []
+    context = StageContext(
+        job_id=job_id,
+        stage=Stage.SPEAKER_DETECTION,
+        attempt=1,
+        report_progress=progress_calls.append,
+        is_cancelled=lambda: False,
+    )
+    result = asyncio.run(SpeakerDetectionWorker(provider).run(context))
+    return result, progress_calls
+
+
+def test_speaker_worker_persists_speakers_and_assigns_segments_by_midpoint(
+    tmp_path: Path,
+) -> None:
+    """Two turns produce two speakers; segments land by midpoint overlap."""
+    _video_id, job_id, transcript_id = _seed_speaker_detectable_video(tmp_path)
+    turns = (
+        DiarizationTurn(speaker_label="SPEAKER_00", start_ms=0, end_ms=1_000),
+        DiarizationTurn(speaker_label="SPEAKER_01", start_ms=1_000, end_ms=2_500),
+    )
+    provider = FakeDiarizationProvider(
+        turns=turns,
+        gender_by_ranges={
+            ((0, 1_000),): GenderEstimate(gender=Gender.MALE, confidence=0.9),
+            ((1_000, 2_500),): GenderEstimate(gender=Gender.FEMALE, confidence=0.8),
+        },
+    )
+
+    result, progress_calls = _run_speaker_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert progress_calls[0] == 0.0
+    assert progress_calls[-1] == 1.0
+    with session_scope() as session:
+        repository = SqliteTranscriptRepository(session)
+        speakers = repository.list_speakers(transcript_id)
+        segments = repository.list_segments(transcript_id)
+    assert len(speakers) == 2
+    speakers_by_label = {speaker.label: speaker for speaker in speakers}
+    assert speakers_by_label["SPEAKER_00"].estimated_gender == "male"
+    assert speakers_by_label["SPEAKER_00"].confidence == pytest.approx(0.9)
+    assert speakers_by_label["SPEAKER_01"].estimated_gender == "female"
+    assert speakers_by_label["SPEAKER_01"].confidence == pytest.approx(0.8)
+    segments_by_text = {segment.text: segment for segment in segments}
+    assert segments_by_text["hello"].speaker_id == speakers_by_label["SPEAKER_00"].id
+    assert segments_by_text["world"].speaker_id == speakers_by_label["SPEAKER_01"].id
+    assert result.metadata_json is not None
+    metadata = json.loads(result.metadata_json)
+    assert metadata == {"speaker_count": 2, "fallback": False}
+
+
+def test_speaker_worker_rerun_replaces_speakers_without_integrity_error(
+    tmp_path: Path,
+) -> None:
+    """A re-run nulls FKs, deletes stale speakers, then reassigns — no IntegrityError.
+
+    The first run persists two speakers (SPEAKER_00, SPEAKER_01), each
+    with a segment pointing at it — real, persisted rows exercising the
+    ``ON DELETE RESTRICT`` foreign key. The second run's provider returns
+    a single differently-labelled turn covering the whole span. If the
+    worker (or the repository methods it calls) ever deleted the stale
+    ``Speaker`` rows before nulling the segments that reference them,
+    this second call would raise ``IntegrityError`` here — proving the
+    ordering, not just asserting the end state.
+    """
+    _video_id, job_id, transcript_id = _seed_speaker_detectable_video(tmp_path)
+    first_provider = FakeDiarizationProvider(
+        turns=(
+            DiarizationTurn(speaker_label="SPEAKER_00", start_ms=0, end_ms=1_000),
+            DiarizationTurn(
+                speaker_label="SPEAKER_01", start_ms=1_000, end_ms=2_500
+            ),
+        ),
+    )
+    first_result, _calls = _run_speaker_worker(first_provider, job_id)
+    assert first_result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        first_speakers = SqliteTranscriptRepository(session).list_speakers(
+            transcript_id
+        )
+    assert len(first_speakers) == 2
+
+    second_provider = FakeDiarizationProvider(
+        turns=(
+            DiarizationTurn(speaker_label="SPEAKER_X", start_ms=0, end_ms=2_500),
+        ),
+    )
+
+    second_result, _calls = _run_speaker_worker(second_provider, job_id)
+
+    assert second_result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        repository = SqliteTranscriptRepository(session)
+        speakers = repository.list_speakers(transcript_id)
+        segments = repository.list_segments(transcript_id)
+    assert len(speakers) == 1
+    assert speakers[0].label == "SPEAKER_X"
+    assert {speaker.id for speaker in speakers}.isdisjoint(
+        {speaker.id for speaker in first_speakers}
+    )
+    assert all(segment.speaker_id == speakers[0].id for segment in segments)
+
+
+def test_speaker_worker_fallback_single_speaker_when_diarization_unavailable(
+    tmp_path: Path,
+) -> None:
+    """A ``DiarizationUnavailableError`` falls back to one ``SPEAKER_00``."""
+    _video_id, job_id, transcript_id = _seed_speaker_detectable_video(tmp_path)
+    provider = FakeDiarizationProvider(
+        detect_error=DiarizationUnavailableError("no huggingface token configured")
+    )
+
+    result, _progress_calls = _run_speaker_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        repository = SqliteTranscriptRepository(session)
+        speakers = repository.list_speakers(transcript_id)
+        segments = repository.list_segments(transcript_id)
+    assert len(speakers) == 1
+    assert speakers[0].label == "SPEAKER_00"
+    assert all(segment.speaker_id == speakers[0].id for segment in segments)
+    assert result.metadata_json is not None
+    metadata = json.loads(result.metadata_json)
+    assert metadata == {"speaker_count": 1, "fallback": True}
+    # The fallback range spans the transcript's full segment extent.
+    assert provider.gender_calls == [((0, 2_500),)]
+
+
+def test_speaker_worker_skips_when_no_transcript(tmp_path: Path) -> None:
+    """A silent video (no ``Transcript`` row) completes with no speakers."""
+    source = tmp_path / "silent.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec=None)
+    job_id = _seed_job(video_id, stage=Stage.SPEAKER_DETECTION)
+    provider = FakeDiarizationProvider()
+
+    result, progress_calls = _run_speaker_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert progress_calls[-1] == 1.0
+    with session_scope() as session:
+        transcripts = SqliteTranscriptRepository(session).list_for_video(video_id)
+    assert transcripts == []
+
+
+def test_speaker_worker_skips_when_transcript_has_zero_segments(
+    tmp_path: Path,
+) -> None:
+    """A transcript with no segments has nothing to diarize."""
+    _video_id, job_id, transcript_id = _seed_speaker_detectable_video(
+        tmp_path, segments=[]
+    )
+    provider = FakeDiarizationProvider()
+
+    result, _progress_calls = _run_speaker_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        speakers = SqliteTranscriptRepository(session).list_speakers(transcript_id)
+    assert speakers == []
+
+
+def test_speaker_worker_skips_when_no_audio_asset(tmp_path: Path) -> None:
+    """Segments exist but no ``audio`` asset row: defensive skip, not a failure."""
+    _video_id, job_id, transcript_id = _seed_speaker_detectable_video(
+        tmp_path, with_audio_asset=False
+    )
+    provider = FakeDiarizationProvider()
+
+    result, _progress_calls = _run_speaker_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        speakers = SqliteTranscriptRepository(session).list_speakers(transcript_id)
+    assert speakers == []
+
+
+def test_speaker_worker_fails_when_audio_asset_file_missing(tmp_path: Path) -> None:
+    """An ``audio`` asset row whose file vanished fails non-retryably."""
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec="aac")
+    job_id = _seed_job(video_id, stage=Stage.SPEAKER_DETECTION)
+    _seed_audio_asset(video_id, tmp_path / "gone.wav")
+    transcript_id = _seed_transcript(video_id, _DEFAULT_SPEAKER_SEGMENTS)
+    provider = FakeDiarizationProvider()
+
+    result, _progress_calls = _run_speaker_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "INVALID_MEDIA"
+    with session_scope() as session:
+        speakers = SqliteTranscriptRepository(session).list_speakers(transcript_id)
+    assert speakers == []
+
+
+def test_speaker_worker_gender_estimation_failure_degrades_that_speaker_only(
+    tmp_path: Path,
+) -> None:
+    """One speaker's gender-estimation exception never fails the stage."""
+    _video_id, job_id, transcript_id = _seed_speaker_detectable_video(tmp_path)
+    turns = (
+        DiarizationTurn(speaker_label="SPEAKER_00", start_ms=0, end_ms=1_000),
+        DiarizationTurn(speaker_label="SPEAKER_01", start_ms=1_000, end_ms=2_500),
+    )
+    provider = FakeDiarizationProvider(
+        turns=turns,
+        gender_by_ranges={
+            ((1_000, 2_500),): GenderEstimate(gender=Gender.FEMALE, confidence=0.8),
+        },
+        raise_gender_for=((0, 1_000),),
+    )
+
+    result, _progress_calls = _run_speaker_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        speakers = SqliteTranscriptRepository(session).list_speakers(transcript_id)
+    speakers_by_label = {speaker.label: speaker for speaker in speakers}
+    assert speakers_by_label["SPEAKER_00"].estimated_gender is None
+    assert speakers_by_label["SPEAKER_00"].confidence is None
+    assert speakers_by_label["SPEAKER_01"].estimated_gender == "female"
+
+
+def test_speaker_worker_fails_when_job_record_missing() -> None:
+    """A missing job record fails non-retryably (invariant violation)."""
+    provider = FakeDiarizationProvider()
+
+    result, _progress_calls = _run_speaker_worker(provider, uuid4())
 
     assert result.outcome is StageOutcome.FAILED
     assert result.error_code == "INVALID_MEDIA"
