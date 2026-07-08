@@ -1270,11 +1270,263 @@ defaults, so no environment change is required.
 
 ---
 
+# ADR-0012
+
+Title
+
+Speaker Analysis: Pyannote Diarization with Graceful Fallback, Pitch-Based
+Gender Estimation, and the Segment-Speaker Assignment Path
+
+Date
+
+2026-07-08
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 10 gives `Stage.SPEAKER_DETECTION` (already named in ADR-0008's
+canonical `STAGE_ORDER`) a real implementation. IMPLEMENTATION_SPEC's
+older-numbered "Phase 7" lists this stage's scope as diarization, gender
+estimation, and language detection — but language detection is already
+done: ADR-0011's Faster-Whisper integration detects language natively
+during `speech_recognition` and persists it on `Transcript.language`.
+This ADR's scope is diarization and gender estimation only.
+
+Two real, non-speculative constraints shape the decision below (verified
+directly in this environment before writing any code):
+
+* **Part 23 recommends Pyannote for diarization, but its pretrained
+  pipelines are gated on Hugging Face.** Using them requires a human to
+  accept a model license on huggingface.co and generate an access token
+  — a manual step no agent can perform. Shipping code that hard-depends
+  on this access would mean the phase cannot reach `completed` in this
+  (or any fresh) environment without that manual step.
+* **`pyannote.audio`'s dependency footprint is categorically heavier than
+  anything added so far.** A verified dry-run install pulls in ~79
+  packages: `pytorch-lightning`, `speechbrain`, `scikit-learn`, `pandas`,
+  `optuna`, CUDA toolkit packages — a full training-framework stack, not
+  a lean inference library. It does resolve cleanly in this environment
+  (`torch==2.12.1`, `numpy==2.5.1` already present transitively via
+  Phase 9's `faster-whisper`), so installation itself is not blocked —
+  only real inference is, pending the token.
+
+Part 07's Stage 8 (Gender Estimation) says "use pitch and diarization
+metadata" but names no specific technique or library. Part 19's
+`transcript_segments.speaker_id` already exists (Phase 4) but
+`TranscriptRepository.add_segments` is insert-only — nothing anticipated
+assigning a speaker to an already-persisted segment.
+
+The lead surfaced this diarization-approach tradeoff to the user before
+committing to it (heavy dependency + a precondition an agent cannot
+satisfy). Decision: ship Pyannote per part 23's recommendation, with a
+graceful single-speaker fallback when the token/model access is
+unavailable — the option that keeps the door open for real diarization
+the moment the user supplies a token, without ever blocking the pipeline
+on that precondition.
+
+---
+
+## Decision
+
+**Provider**: a `DiarizationProvider` ABC (part 08) implementing only
+`detect_speakers()` and `estimate_gender()` — part 08 also lists
+`estimate_language()`, but Whisper's native detection (ADR-0011) already
+covers it; adding a redundant second implementation would be dead code,
+not defensible completeness. `PyannoteDiarizationProvider` wraps
+`pyannote.audio`'s pretrained `pyannote/speaker-diarization-3.1`
+pipeline, lazy-loaded exactly like `FasterWhisperProvider` (lock-guarded,
+`asyncio.to_thread`, an injectable pipeline factory so the test suite
+never touches a real model or network).
+
+**Hugging Face token**: a new `Settings.huggingface_token: str | None =
+None` (env `KHMERDUB_HUGGINGFACE_TOKEN`), passed to
+`Pipeline.from_pretrained(..., use_auth_token=token)`. This is
+**categorically different** from ADR-0011's deferred "cloud provider API
+key storage" (Phase 18): Pyannote runs entirely locally — the token
+gates a one-time gated-model *download* from Hugging Face Hub, not a
+recurring billed cloud API call. Phase 18's secure-storage concern
+(rotation, per-request credential injection, ongoing cost) does not
+apply to a one-time local model fetch, so a plain settings field is the
+right weight for this, not a preemptive build of Phase 18's real
+mechanism.
+
+**Graceful fallback (the user's chosen option)**: when the token is
+absent or pipeline construction/loading fails for any reason
+(no access, no network, license not yet accepted, incompatible
+environment), the stage does **not** fail the job. It logs a warning and
+falls back to one implicit speaker (`label="SPEAKER_00"`,
+`estimated_gender=None`, `confidence=None`) covering the transcript's
+entire segment range. Diarization is a refinement (part 07: "preserve
+speaker identity" is a goal, not a hard gate — part 07 already treats
+Gender Estimation as user-correctable, implying the whole speaker
+pipeline is soft), so a missing enhancement must never block the
+pipeline from reaching `completed`. Real diarization becomes available
+for free the moment a user supplies a valid token — no code change
+needed.
+
+**Gender estimation**: a documented-as-simple pitch (F0) heuristic —
+autocorrelation-based mean fundamental-frequency estimation over each
+detected speaker's voiced audio (sliced from the Phase 8 `audio` asset
+using the speaker's assigned segment timestamps), computed with `numpy`
+(now an explicit pinned dependency — already present transitively via
+`faster-whisper`/`torch`, so this adds no new transitive weight, only a
+direct pin for the code that imports it). Threshold: mean F0 below
+~165 Hz → `male`, at or above → `female` (the conventional male/female
+F0 crossover), `unknown` when too few voiced frames are found to
+estimate reliably. This is explicitly a v1 heuristic baseline, not a
+trained classifier — part 07 anticipates exactly this level of
+uncertainty ("users may override incorrect predictions"), and overriding
+is out of scope this phase (the read-only viewer posture continues; the
+full Transcript Editor with correction UI is a later phase, same as
+ADR-0011's deferral).
+
+**Repository extension**: `TranscriptRepository` gains
+`assign_speakers(assignments: Sequence[tuple[UUID, UUID]]) -> None` (a
+batch `(segment_id, speaker_id)` bulk update) — extending the Phase 4
+interface for a write path it didn't anticipate, the same category of
+extension as Phase 8's promotion of `create_job` out of dev-only status.
+`add_segments` stays insert-only; nothing about its contract changes.
+
+**Stage semantics**: `SpeakerDetectionWorker` loads the job's video, its
+canonical transcript (first entry from `list_for_video`, same "first is
+canonical" posture ADR-0011 established for one-transcript-per-video),
+and that transcript's segments and audio asset. No transcript (silent
+video, Phase 9's own skip) or no audio asset → stage completes with
+nothing to do — the skip chain continues rather than failing. Segments
+are assigned to whichever diarization turn (or the single fallback
+speaker) their midpoint falls within. A re-run deletes the transcript's
+existing speakers before persisting the new set, in the same transaction
+as the segment-speaker reassignment (ADR-0011's re-run-replaces posture,
+now applied to speakers). The only real failure mode is the audio
+asset's file missing on disk despite its row existing — `INVALID_MEDIA`,
+same convention as Phase 9. A gender-estimation failure for one speaker
+degrades to `estimated_gender=None` for that speaker rather than failing
+the stage — maximally resilient, matching the "diarization is a soft
+enhancement" posture throughout.
+
+**API**: `GET /transcripts/{id}/speakers` (part 20 extension, mirroring
+the existing `/segments` sub-resource) returns each speaker's `id`,
+`label`, `estimated_gender`, `confidence`. `TranscriptSegmentData.
+speaker_id` (already in the Phase 9 schema, always `null` until now)
+starts being populated — no schema change needed there.
+
+**Frontend**: extend the existing read-only transcript viewer
+(ADR-0011) to show each segment's speaker label and estimated gender —
+still no editing, still no correction UI (later phase).
+
+**Testing**: exactly Whisper's pattern (ADR-0011) — an injectable
+pipeline factory means the entire suite runs against a fake, never a
+real Pyannote model, no network, no token required to develop or test
+this phase. The live check in this environment will exercise the
+**fallback path** (no token configured here), not real diarization —
+documented plainly as an environmental limitation, not a defect; a user
+who supplies `KHMERDUB_HUGGINGFACE_TOKEN` gets real diarization with no
+code change.
+
+---
+
+## Alternatives Considered
+
+A lighter non-Pyannote heuristic (pitch/energy-based speaker-change
+detection) instead of Pyannote — considered and offered to the user;
+not chosen. Rejected in favor of shipping the part-23-recommended
+library now with a safe fallback, keeping the upgrade path to real
+diarization a pure configuration change rather than a future
+reimplementation.
+
+Deferring diarization entirely, shipping only gender estimation this
+phase — considered and offered; not chosen, for the same reason: the
+fallback-covered Pyannote path costs little extra now and avoids
+revisiting this phase later.
+
+Failing the stage (or the whole job) when diarization is unavailable —
+rejected: would make Phase 10 unable to reach `completed` in any
+environment without a manually-obtained token, contradicting "ship
+working software"; diarization is a refinement, not a hard dependency,
+per part 07's own tolerance for imperfect speaker/gender data.
+
+Building Phase 18's real secure credential storage now for the HF token
+— rejected: categorically different risk profile (one-time local model
+gate vs. recurring billed cloud credentials); a plain settings field is
+the right-sized solution, not a preemptive build of unrelated
+infrastructure.
+
+A trained gender-classification model instead of a pitch heuristic —
+rejected: no such model is in part 23's recommendations, and part 07's
+own tolerance for user-correctable predictions signals a simple
+heuristic is an acceptable v1.
+
+---
+
+## Consequences
+
+Benefits
+
+The phase ships working, testable code today, and getting real
+diarization later is a one-line settings change for the user (add a
+token), not a future re-architecture.
+
+No new dependency category is introduced beyond what Phase 9 already
+established (a lazy-loaded, injectable-factory local AI provider); the
+pattern is now proven twice.
+
+Risks
+
+`pyannote.audio`'s dependency weight (torch training-framework stack) is
+substantial; packaging/installer-size implications land in Phase 22
+(same category of risk Phase 9 already flagged for `faster-whisper`, now
+larger).
+
+The pitch-based gender heuristic is a simple baseline, not a trained
+classifier — expect misclassification on atypical voices; part 07
+already anticipates this via user override, deferred to the Transcript
+Editor phase.
+
+Real diarization is entirely unverified in this environment (no token
+available) — the live check demonstrates only the fallback path; the
+lead flags this plainly rather than claiming untested behavior works.
+
+---
+
+## Migration Strategy
+
+None for existing data — `speakers`/`transcript_segments.speaker_id`
+(Phase 4) are unchanged. `TranscriptRepository` gains one new method
+(`assign_speakers`); existing methods and their callers are untouched.
+`pyannote.audio` and `numpy` become pinned dependencies;
+`Settings.huggingface_token` defaults to `None`, so no environment
+change is required to keep the existing test suite and fallback path
+working.
+
+---
+
+## Related Documents
+
+07 AI Pipeline
+
+08 Provider System
+
+19 Database ERD & Schema Specification
+
+20 API & IPC Specification
+
+23 AI Model Benchmark Guide
+
+ADR-0011 (Speech Recognition: the sibling provider pattern this ADR
+reuses for testability and lazy loading)
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0012
+ADR-0013
 
 ...
 

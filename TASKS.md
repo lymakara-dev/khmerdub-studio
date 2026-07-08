@@ -20,55 +20,58 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 9 — Speech Recognition**
+**Phase 10 — Speaker Analysis**
 
 Status
 
-✅ Complete
+🟡 In Progress
 
 ---
 
 # Sprint Goal
 
-Give the pipeline its first AI stage per handbook parts 07/08/18/23 and
-ADR-0011: a minimal `backend/app/providers/` layer (part 08's
-`SpeechProvider` contract and a plain in-code registry — the full part
-18 SDK is Phases 18/21), a local Faster-Whisper provider (the first AI
-dependency; cloud providers are drop-ins once Phase 18 builds key
-storage), a real `speech_recognition` stage worker replacing the Phase 6
-no-op (VAD and language detection folded in, per ADR-0011), the first
-writes to the Phase 4 `transcripts`/`transcript_segments` tables, a
-transcript read API, and a minimal read-only transcript view
-(IMPLEMENTATION_SPEC.md's Phase 6/"Speech Recognition" Definition of
-Done: "Timestamped transcript generated").
+Give the pipeline its fourth real stage per handbook parts 07/08/19/23
+and ADR-0012: a `DiarizationProvider` layer (part 08) with a Pyannote
+implementation and a graceful single-speaker fallback when Hugging
+Face model access isn't configured, a pitch-based gender-estimation
+heuristic, a real `speaker_detection` stage worker replacing the Phase
+6 no-op, the first writes to the Phase 4 `speakers` table and the first
+population of `transcript_segments.speaker_id`, a speakers read API,
+and a minimal extension of the Phase 9 read-only transcript viewer to
+show speaker/gender per segment (IMPLEMENTATION_SPEC.md's Phase 7/
+"Speaker Analysis" Definition of Done: "Speaker timeline generated" —
+language detection, also listed there, is already done via ADR-0011's
+Whisper integration and is out of scope here).
 
 Definition of Done
 
-* A `SpeechProvider` ABC (initialize/health_check/transcribe/shutdown,
-  part 08) with typed results, a provider registry resolving the
-  configured speech provider, and a Faster-Whisper implementation with
-  lazy model load, built-in VAD, native language detection, CUDA→CPU
-  fallback, and an injectable model factory (tests never download a
-  model — ADR-0011).
-* `whisper_model`/`whisper_device`/`whisper_compute_type` Settings
-  (defaults `large-v3`/`auto`/`auto`, part 23); model download/load
-  failure fails the stage `PROVIDER_UNAVAILABLE` (retryable), corrupt
-  audio `INVALID_MEDIA` (non-retryable).
-* The real `speech_recognition` stage transcribes the video's `audio`
-  asset (Phase 8's mono 16 kHz WAV), persists one `Transcript` (provider,
-  detected language, mean confidence, raw_json) plus ordered
-  `TranscriptSegment` rows, reports segment progress, deletes prior
-  transcripts on re-run, and completes normally with no transcript for a
-  silent video.
-* `GET /transcripts?video_id=`, `GET /transcripts/{id}`,
-  `GET /transcripts/{id}/segments` per ADR-0011 with
-  `TRANSCRIPT_NOT_FOUND`/`VIDEO_NOT_FOUND`; no write endpoints.
-* `transcript:*` IPC data proxies per the established convention.
-* A read-only transcript view reachable from the video row (timestamps,
-  text, confidence) — part 21's full Transcript Editor is a later phase.
+* A `DiarizationProvider` ABC (`detect_speakers`/`estimate_gender`, part
+  08 — `estimate_language` deliberately omitted, already covered by
+  Whisper) and a `PyannoteDiarizationProvider` with lazy pipeline load,
+  an injectable pipeline factory (tests never touch a real model), and a
+  `Settings.huggingface_token` (default `None`) passed to
+  `Pipeline.from_pretrained`.
+* When the token is absent or pipeline load fails for any reason, the
+  stage does not fail — it falls back to one implicit speaker
+  (`SPEAKER_00`, gender/confidence unknown) covering the whole
+  transcript, logged as a warning (ADR-0012, the user's chosen option).
+* Gender estimation via a pitch (F0) heuristic (autocorrelation, numpy)
+  over each speaker's voiced audio; `male`/`female`/`unknown` per the
+  ADR-0012 threshold.
+* `TranscriptRepository.assign_speakers` (new method, batch
+  segment→speaker update) wired into a real `SpeakerDetectionWorker` for
+  `Stage.SPEAKER_DETECTION`: reads the transcript+segments (Phase 9) and
+  audio asset (Phase 8), assigns each segment to a diarization turn (or
+  the fallback speaker) by midpoint, re-run replaces prior speakers in
+  one transaction, missing audio file → `INVALID_MEDIA` (existing code).
+* `GET /transcripts/{id}/speakers` per ADR-0012; `TranscriptSegmentData.
+  speaker_id` (already in the Phase 9 schema) starts being populated.
+* `transcript:get-speakers` IPC proxy; the read-only transcript viewer
+  shows each segment's speaker label and estimated gender.
 * Both quality gates green; live check in Electron passes (a real video
-  transcribed end-to-end with a small real model, transcript rows
-  persisted and visible in the UI).
+  processed end to end through `speaker_detection`; since no Hugging
+  Face token exists in this environment, the check exercises and
+  documents the fallback path, not real diarization).
 
 ---
 
@@ -76,61 +79,67 @@ Definition of Done
 
 Work is split into packages assigned to sub-agents. Packages must respect
 the folder structure in handbook parts 03/05 (`providers/`, `workers/`),
-the stage/vocabulary rulings in ADR-0008, and ADR-0011's rulings.
+the stage/vocabulary rulings in ADR-0008, and ADR-0012's rulings.
 
-## WP-1 — Provider Foundation & Faster-Whisper Provider ✅
+## WP-1 — Diarization Provider Foundation & Gender Estimation
 
-* [x] `backend/app/providers/`: `SpeechProvider` ABC (part 08 contract),
-  typed transcription result models (segments with start/end/text/
-  confidence, detected language), provider-level exceptions, and a plain
-  in-code registry resolving the configured speech provider (ADR-0011:
-  no manifests/discovery/hot-swap — Phases 18/21)
-* [x] `faster-whisper` pinned in `pyproject.toml`;
-  `FasterWhisperProvider` with lazy model load (built-in HF hub download
-  on first run), `vad_filter=True`, native language detection, CUDA→CPU
-  fallback on init failure (logged warning, not a stage failure), and an
-  injectable model factory so no test ever loads a real model
-* [x] `Settings`: `whisper_model` (default `large-v3`), `whisper_device`
-  (default `auto`), `whisper_compute_type` (default `auto`)
-* [x] Tests: provider contract against a fake model (segments, language,
-  confidence mapping), lazy-load/initialize-idempotence, CUDA-fallback
-  path, registry resolution, health check
+* [ ] `backend/app/providers/`: `DiarizationProvider` ABC
+  (`detect_speakers`/`estimate_gender`), typed diarization-turn result
+  models, provider exceptions (mirror `ModelUnavailableError`'s shape —
+  a `DiarizationUnavailableError` the stage catches for the fallback),
+  registered in the existing registry alongside `SpeechProvider`
+  (`ProviderCategory.DIARIZATION`)
+* [ ] `pyannote.audio==3.3.2` and `numpy` pinned in `pyproject.toml`;
+  `PyannoteDiarizationProvider` with lazy pipeline load (lock-guarded,
+  `asyncio.to_thread`), an injectable pipeline factory, and
+  `Settings.huggingface_token` passed to `Pipeline.from_pretrained`
+* [ ] Pitch/F0 gender-estimation heuristic (autocorrelation, numpy) over
+  a speaker's voiced audio slices; `male`/`female` threshold at ~165 Hz
+  mean F0, `unknown` on insufficient voiced signal
+* [ ] Tests: provider contract against a fake pipeline (diarization
+  turns, gender heuristic on synthetic tones of known frequency),
+  missing-token/pipeline-load-failure raises `DiarizationUnavailableError`,
+  registry resolution — no test ever loads a real Pyannote model
 
-## WP-2 — Speech Recognition Stage (depends on WP-1) ✅
+## WP-2 — Speaker Detection Stage (depends on WP-1)
 
-* [x] Real `SpeechRecognitionWorker` (`workers/`) registered in
-  `default_stage_registry()` for `Stage.SPEECH_RECOGNITION` only: loads
-  the job's video, finds its `audio` asset, transcribes via the registry-
-  resolved `SpeechProvider`, persists `Transcript`+`TranscriptSegment`
-  rows (first writes to those Phase 4 tables), reports coarse checkpoint
-  progress (see sprint-note ruling on the segment-progress deviation)
-* [x] Silent-video skip (no `audio` asset → stage completes, no
-  transcript); prior-transcript deletion on re-run (ADR-0011); error
-  mapping `PROVIDER_UNAVAILABLE`/`INVALID_MEDIA` (both already
-  classified by `retry_policy.py` — no new codes)
-* [x] Tests: full stage run against a fake provider (transcript+segments
-  persisted, ordering, progress calls), silent-video skip, re-run
-  replaces prior transcript, provider-failure error mapping
+* [ ] `TranscriptRepository.assign_speakers` (new abstract + concrete
+  method, batch `(segment_id, speaker_id)` update) — `add_segments`
+  stays insert-only
+* [ ] Real `SpeakerDetectionWorker` (`workers/`) registered in
+  `default_stage_registry()` for `Stage.SPEAKER_DETECTION` only: loads
+  the job's canonical transcript+segments+audio asset, diarizes (or
+  falls back to `SPEAKER_00` on `DiarizationUnavailableError`), assigns
+  each segment to a speaker by midpoint overlap, estimates gender per
+  speaker, persists (re-run deletes prior speakers first, one
+  transaction)
+* [ ] No-transcript/no-audio-asset skip (silent video — the Phase 9/8
+  skip chain continues); missing audio file on disk → `INVALID_MEDIA`
+  (existing code, no new one); a single speaker's gender-estimation
+  failure degrades to `estimated_gender=None`, never fails the stage
+* [ ] Tests: full stage run against a fake provider (speakers+segment
+  assignments persisted, re-run replaces), fallback-path run (provider
+  raises `DiarizationUnavailableError` → single `SPEAKER_00` covering
+  every segment), no-transcript skip, missing-audio-file failure
 
-## WP-3 — Transcript API (depends on WP-2) ✅
+## WP-3 — Speakers API (depends on WP-2)
 
-* [x] `GET /transcripts?video_id=` (unknown video → `VIDEO_NOT_FOUND`),
-  `GET /transcripts/{id}`, `GET /transcripts/{id}/segments`
-  (`TRANSCRIPT_NOT_FOUND`) per ADR-0011, existing envelopes; `raw_json`
-  never exposed
-* [x] Integration tests: list/get/segments happy paths, both 404 codes,
-  a video with zero transcripts returns an empty list
+* [ ] `GET /transcripts/{id}/speakers` per ADR-0012 (mirrors the
+  existing `/segments` sub-resource), `TRANSCRIPT_NOT_FOUND` on an
+  unknown id
+* [ ] Integration tests: happy path (multiple speakers), a
+  fallback-produced single-speaker transcript, unknown transcript 404,
+  zero-speaker case (transcript exists but stage hasn't run yet)
 
-## WP-4 — Transcript IPC & Read-Only Viewer (depends on WP-3) ✅
+## WP-4 — Speakers IPC & Viewer Extension (depends on WP-3)
 
-* [x] `transcript:*` data proxies (list-by-video/get/segments) — typed,
-  sender-validated, following the established data-proxy conventions,
-  wired through `ipc-client.ts`'s route table
-* [x] Transcript Zod schemas + service + TanStack Query hooks
-* [x] Read-only transcript view reachable from the video row (segment
-  timestamps, text, confidence; detected language shown) — rendered only
-  when a transcript exists
-* [x] Unit and component tests
+* [ ] `transcript:get-speakers` IPC data proxy — typed, sender-
+  validated, following the established conventions, wired through
+  `ipc-client.ts`'s route table
+* [ ] Extend the Phase 9 read-only transcript viewer: each segment shows
+  its speaker's label and estimated gender (still read-only — no
+  correction UI, a later-phase concern per ADR-0012)
+* [ ] Unit and component tests
 
 ---
 
@@ -160,22 +169,32 @@ None
 
 # Risks
 
-* `IMPLEMENTATION_SPEC.md` uses an older phase numbering (its "Phase 6"
-  is this roadmap's Phase 9 — Speech Recognition). `ROADMAP.md` v2.0
-  and this file govern phase order.
-* A completed job after this phase means "transcribed," not "fully
-  processed" — stages after `speech_recognition` are still the Phase 6
-  `NoOpStageWorker` until Phases 10+ replace them one at a time.
-* The default `whisper_model=large-v3` means a ~3 GB first-run model
-  download and ~4–5 GB VRAM at float16 (ADR-0011) — fine on the part 23
-  target hardware, configurable down for constrained machines; the live
-  check uses `tiny` via environment override.
-* Cloud speech providers (Whisper API, Google Speech) are deliberately
-  not shipped: secure API-key storage belongs to Phase 18 (ADR-0011).
-  The `SpeechProvider` interface is shaped so they drop in later.
-* `faster-whisper` is the project's first AI dependency (ctranslate2,
-  onnxruntime, av) — a substantial install-size increase; packaging
-  implications land in Phase 22 (Packaging & Auto Update).
+* `IMPLEMENTATION_SPEC.md` uses an older phase numbering (its "Phase 7"
+  is this roadmap's Phase 10 — Speaker Analysis). `ROADMAP.md` v2.0 and
+  this file govern phase order.
+* A completed job after this phase means "transcribed and speaker-
+  tagged," not "fully processed" — stages after `speaker_detection` are
+  still the Phase 6 `NoOpStageWorker` until Phases 11+ replace them one
+  at a time.
+* **Real diarization is unverified in this environment.** No Hugging
+  Face token is configured, so `PyannoteDiarizationProvider` cannot be
+  exercised against a real pretrained model here — only its fallback
+  path (a single `SPEAKER_00` speaker) is live-checked. A user who
+  configures `KHMERDUB_HUGGINGFACE_TOKEN` (and has accepted the
+  `pyannote/speaker-diarization-3.1` model license on huggingface.co)
+  gets real diarization with no code change, but that combination is
+  untested by this team as of phase close — flag if real diarization
+  ever needs verifying.
+* `pyannote.audio` is a heavy dependency (pytorch-lightning, speechbrain,
+  scikit-learn, pandas, optuna, CUDA toolkit packages — a full training-
+  framework stack, not a lean inference library) — a much larger
+  install-size increase than Phase 9's `faster-whisper`; packaging
+  implications compound in Phase 22 (Packaging & Auto Update).
+* The pitch-based gender-estimation heuristic is a simple v1 baseline
+  (autocorrelation F0, one threshold), not a trained classifier —
+  expect misclassification on atypical voices; part 07 anticipates this
+  via user override, which is out of scope until the Transcript Editor
+  phase.
 * Whisper quality on Khmer-adjacent/mixed-language content is unproven
   here; part 23 recommends measuring continuously — benchmark once real
   content flows (flag if quality forces the cloud-provider decision
@@ -184,6 +203,13 @@ None
   scope, shipped providers, model/device configuration, VAD/language-
   detection fold-in, stage semantics incl. re-run transcript
   replacement, transcript read API, frontend scope, mock-based testing).
+* Design questions for Phase 10 resolved in `ADR-0012` (diarization
+  provider choice and graceful single-speaker fallback — a tradeoff
+  surfaced to and decided by the user; the Hugging Face token's
+  categorical difference from Phase 18's cloud-credential scope; the
+  pitch-based gender heuristic; the `assign_speakers` repository
+  extension; stage semantics incl. re-run replacement and the
+  fallback-never-fails posture; the speakers read API).
 
 ---
 
@@ -1118,9 +1144,9 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 10 — Speaker Analysis** (per `ROADMAP.md` v2.0)
+**Phase 11 — Translation Engine** (per `ROADMAP.md` v2.0)
 
-Do not begin this phase until Phase 9 is complete.
+Do not begin this phase until Phase 10 is complete.
 
 ---
 
