@@ -59,6 +59,21 @@ class SpeakerData(BaseModel):
     confidence: float | None
 
 
+class TtsOutputData(BaseModel):
+    """Public representation of a stored TTS output (ADR-0015).
+
+    ``content_base64`` is the raw WAV bytes at the output's storage path,
+    base64-encoded — the same uniform delivery mechanism ADR-0010 already
+    established for video assets. ``segment_id`` (not ``translation_id``)
+    is exposed since the frontend viewer keys by segment.
+    """
+
+    id: UUID
+    segment_id: UUID
+    duration_ms: int
+    content_base64: str
+
+
 class TranslationData(BaseModel):
     """Public representation of a stored translation.
 
@@ -121,6 +136,18 @@ def _translation_to_data(translation: Translation) -> TranslationData:
         provider=translation.provider,
         reviewed=translation.reviewed,
         glossary_version=translation.glossary_version,
+    )
+
+
+def _tts_output_to_data(
+    output: transcript_queries.TtsOutputContent,
+) -> TtsOutputData:
+    """Map a TTS output's resolved content to its API representation."""
+    return TtsOutputData(
+        id=output.id,
+        segment_id=output.segment_id,
+        duration_ms=output.duration_ms,
+        content_base64=output.content_base64,
     )
 
 
@@ -243,3 +270,26 @@ def get_transcript_translations(
     return SuccessResponse(
         data=[_translation_to_data(translation) for translation in translations]
     )
+
+
+@router.get(
+    "/{transcript_id}/tts-outputs",
+    response_model=SuccessResponse[list[TtsOutputData]],
+    responses={status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}},
+    summary="Get a transcript's TTS outputs",
+)
+def get_transcript_tts_outputs(
+    transcript_id: UUID,
+) -> SuccessResponse[list[TtsOutputData]]:
+    """Return a transcript's synthesized audio outputs (ADR-0015).
+
+    Returns an empty list (not an error) when the transcript exists but
+    the ``tts`` stage hasn't run yet. Each output's raw WAV bytes are
+    delivered base64-encoded, the same convention ADR-0010 established
+    for video assets.
+    """
+    try:
+        outputs = transcript_queries.list_transcript_tts_outputs(transcript_id)
+    except TranscriptNotFoundError as exc:
+        raise _transcript_not_found() from exc
+    return SuccessResponse(data=[_tts_output_to_data(output) for output in outputs])

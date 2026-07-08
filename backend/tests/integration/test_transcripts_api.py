@@ -1,6 +1,7 @@
 """Transcript endpoint integration tests (part 20 extension; ADR-0011/ADR-0012)."""
 
 import asyncio
+import base64
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,7 +17,7 @@ from backend.app.domain.entities.transcript import (
     Transcript,
     TranscriptSegment,
 )
-from backend.app.domain.entities.translation import Translation
+from backend.app.domain.entities.translation import Translation, TtsOutput
 from backend.app.domain.entities.video import Video
 from backend.app.infrastructure.database.repositories import (
     SqliteProjectRepository,
@@ -136,6 +137,26 @@ def _seed_translation(
                 provider=provider,
                 reviewed=reviewed,
                 glossary_version=glossary_version,
+            )
+        )
+
+
+def _seed_tts_output(
+    translation_id: UUID,
+    file_path: Path,
+    content: bytes,
+    duration_ms: int = 1_500,
+    checksum: str = "deadbeef",
+) -> TtsOutput:
+    """Write ``content`` to ``file_path`` and seed a matching TTS output row."""
+    file_path.write_bytes(content)
+    with session_scope() as session:
+        return SqliteTranslationRepository(session).save_tts_output(
+            TtsOutput(
+                translation_id=translation_id,
+                audio_path=str(file_path),
+                duration_ms=duration_ms,
+                checksum=checksum,
             )
         )
 
@@ -540,3 +561,143 @@ def test_get_transcript_translations_unknown_transcript_returns_not_found(
             "recoverable": True,
         },
     }
+
+
+# -- GET /transcripts/{id}/tts-outputs (ADR-0015) -------------------------
+
+
+def test_get_transcript_tts_outputs_returns_them_with_fields_intact(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """Outputs round-trip as base64 of their raw WAV bytes, keyed by segment."""
+    first_audio = b"RIFF....WAVEfake-audio-bytes-one"
+    second_audio = b"RIFF....WAVEfake-audio-bytes-two"
+
+    async def scenario() -> tuple[int, dict[str, Any], list[TranscriptSegment]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            segments = _seed_segments(transcript.id, count=2)
+            first_translation = _seed_translation(
+                transcript.id, segments[0].id, source_text="segment 0"
+            )
+            second_translation = _seed_translation(
+                transcript.id, segments[1].id, source_text="segment 1"
+            )
+            _seed_tts_output(
+                first_translation.id,
+                tmp_path / "seg0.wav",
+                first_audio,
+                duration_ms=1_200,
+            )
+            _seed_tts_output(
+                second_translation.id,
+                tmp_path / "seg1.wav",
+                second_audio,
+                duration_ms=900,
+            )
+            response = await client.get(
+                f"/api/v1/transcripts/{transcript.id}/tts-outputs"
+            )
+        return response.status_code, response.json(), segments
+
+    status_code, payload, segments = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload["success"] is True
+    data = payload["data"]
+    assert len(data) == 2
+    by_segment = {item["segment_id"]: item for item in data}
+    assert set(by_segment) == {str(segments[0].id), str(segments[1].id)}
+    first = by_segment[str(segments[0].id)]
+    assert base64.b64decode(first["content_base64"]) == first_audio
+    assert first["duration_ms"] == 1_200
+    second = by_segment[str(segments[1].id)]
+    assert base64.b64decode(second["content_base64"]) == second_audio
+    assert second["duration_ms"] == 900
+    for item in data:
+        assert UUID(item["id"])
+        assert set(item) == {"id", "segment_id", "duration_ms", "content_base64"}
+
+
+def test_get_transcript_tts_outputs_returns_empty_list_when_stage_not_run(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """A transcript with zero TTS outputs returns an empty list, not an error."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            response = await client.get(
+                f"/api/v1/transcripts/{transcript.id}/tts-outputs"
+            )
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload == {"success": True, "data": [], "meta": {}}
+
+
+def test_get_transcript_tts_outputs_unknown_transcript_returns_not_found(
+    settings: Settings,
+) -> None:
+    """An unknown transcript id returns 404 ``TRANSCRIPT_NOT_FOUND``."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            response = await client.get(
+                f"/api/v1/transcripts/{uuid4()}/tts-outputs"
+            )
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 404
+    assert payload == {
+        "success": False,
+        "error": {
+            "code": "TRANSCRIPT_NOT_FOUND",
+            "message": "The requested transcript does not exist.",
+            "recoverable": True,
+        },
+    }
+
+
+def test_get_transcript_tts_outputs_skips_missing_audio_file(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """A TTS output whose audio file is missing on disk is skipped, not a 500."""
+
+    async def scenario() -> tuple[int, dict[str, Any], list[TranscriptSegment], bytes]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            segments = _seed_segments(transcript.id, count=2)
+            present_translation = _seed_translation(
+                transcript.id, segments[0].id, source_text="segment 0"
+            )
+            missing_translation = _seed_translation(
+                transcript.id, segments[1].id, source_text="segment 1"
+            )
+            present_audio = b"RIFF....WAVEfake-audio-bytes-present"
+            _seed_tts_output(
+                present_translation.id, tmp_path / "present.wav", present_audio
+            )
+            missing_path = tmp_path / "missing.wav"
+            _seed_tts_output(missing_translation.id, missing_path, b"placeholder")
+            missing_path.unlink()
+            response = await client.get(
+                f"/api/v1/transcripts/{transcript.id}/tts-outputs"
+            )
+        return response.status_code, response.json(), segments, present_audio
+
+    status_code, payload, segments, present_audio = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload["success"] is True
+    data = payload["data"]
+    assert len(data) == 1
+    assert data[0]["segment_id"] == str(segments[0].id)
+    assert base64.b64decode(data[0]["content_base64"]) == present_audio
