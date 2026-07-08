@@ -81,22 +81,22 @@ Work is split into packages assigned to sub-agents. Packages must respect
 the folder structure in handbook parts 03/05 (`providers/`, `workers/`),
 the stage/vocabulary rulings in ADR-0008, and ADR-0012's rulings.
 
-## WP-1 — Diarization Provider Foundation & Gender Estimation
+## WP-1 — Diarization Provider Foundation & Gender Estimation ✅
 
-* [ ] `backend/app/providers/`: `DiarizationProvider` ABC
+* [x] `backend/app/providers/`: `DiarizationProvider` ABC
   (`detect_speakers`/`estimate_gender`), typed diarization-turn result
   models, provider exceptions (mirror `ModelUnavailableError`'s shape —
   a `DiarizationUnavailableError` the stage catches for the fallback),
   registered in the existing registry alongside `SpeechProvider`
   (`ProviderCategory.DIARIZATION`)
-* [ ] `pyannote.audio==3.3.2` and `numpy` pinned in `pyproject.toml`;
+* [x] `pyannote.audio==3.3.2` and `numpy` pinned in `pyproject.toml`;
   `PyannoteDiarizationProvider` with lazy pipeline load (lock-guarded,
   `asyncio.to_thread`), an injectable pipeline factory, and
   `Settings.huggingface_token` passed to `Pipeline.from_pretrained`
-* [ ] Pitch/F0 gender-estimation heuristic (autocorrelation, numpy) over
+* [x] Pitch/F0 gender-estimation heuristic (autocorrelation, numpy) over
   a speaker's voiced audio slices; `male`/`female` threshold at ~165 Hz
   mean F0, `unknown` on insufficient voiced signal
-* [ ] Tests: provider contract against a fake pipeline (diarization
+* [x] Tests: provider contract against a fake pipeline (diarization
   turns, gender heuristic on synthetic tones of known frequency),
   missing-token/pipeline-load-failure raises `DiarizationUnavailableError`,
   registry resolution — no test ever loads a real Pyannote model
@@ -145,11 +145,11 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0012's rulings.
 
 # Low Priority
 
-* [ ] Fix the 10 pre-existing mypy --strict errors in
-  `tests/unit/test_value_objects.py`, `tests/unit/test_resource_manager.py`,
-  and `tests/integration/test_queue_api.py` (outside the canonical gate,
-  which checks `backend.app` only; found by Phase 7 WP-1's broader ad-hoc
-  run)
+* [ ] Fix the pre-existing mypy --strict errors (16 as of Phase 10 WP-1,
+  up from 10 at Phase 7 WP-1) in `tests/unit/test_value_objects.py`,
+  `tests/unit/test_resource_manager.py`, `tests/integration/
+  test_videos_api.py`, and `tests/integration/test_queue_api.py`
+  (outside the canonical gate, which checks `backend.app` only)
 * [ ] Improve developer documentation (carried from Phase 1)
 * [ ] Optimize startup time (carried from Phase 1)
 * [ ] Harden dev-mode startup: `loadURL` rejection when the Vite dev server
@@ -176,15 +176,24 @@ None
   tagged," not "fully processed" — stages after `speaker_detection` are
   still the Phase 6 `NoOpStageWorker` until Phases 11+ replace them one
   at a time.
-* **Real diarization is unverified in this environment.** No Hugging
-  Face token is configured, so `PyannoteDiarizationProvider` cannot be
-  exercised against a real pretrained model here — only its fallback
-  path (a single `SPEAKER_00` speaker) is live-checked. A user who
-  configures `KHMERDUB_HUGGINGFACE_TOKEN` (and has accepted the
-  `pyannote/speaker-diarization-3.1` model license on huggingface.co)
-  gets real diarization with no code change, but that combination is
-  untested by this team as of phase close — flag if real diarization
-  ever needs verifying.
+* **Real diarization is unverified in this environment, for two
+  independent reasons.** (1) No Hugging Face token is configured. (2)
+  Verified directly (WP-1 review): `pyannote.audio==3.3.2` currently
+  fails to `import` in this environment against every resolvable
+  `torchaudio` release — `torchaudio` has removed the `AudioMetaData`
+  API that version reads at import time; this is an upstream API
+  removal, not a `torch`/`torchaudio` version-pairing mismatch (a
+  matched `2.11.0`/`2.11.0` pin was tried and made no difference).
+  Confirmed this is safely absorbed by the graceful-fallback design —
+  the resulting `AttributeError` is caught and re-raised as
+  `DiarizationUnavailableError` exactly like a missing token would be —
+  so the pipeline still reaches `completed`, but real diarization
+  itself is blocked on *both* preconditions, not just the token. A
+  future fix (upgrading to a `pyannote.audio` release built against
+  current `torchaudio`, at the cost of an even heavier dependency tree
+  per ADR-0012's Alternatives) is deferred, not chased now — flag if
+  real diarization ever needs verifying, since fixing the import issue
+  alone still leaves the token requirement.
 * `pyannote.audio` is a heavy dependency (pytorch-lightning, speechbrain,
   scikit-learn, pandas, optuna, CUDA toolkit packages — a full training-
   framework stack, not a lean inference library) — a much larger
@@ -1137,6 +1146,98 @@ Phase 9 notes:
   scope, 115 files) clean, `pytest` 240 passed; frontend `npm test`
   630/630, `tsc -b` clean, oxlint clean (pre-existing `button.tsx`
   warning only).
+
+Phase 10 notes:
+
+* Scope derivation: ROADMAP v2.0 names the phase; scope comes from
+  IMPLEMENTATION_SPEC.md's "Phase 7" (its older numbering — see Risks):
+  "Diarization, Gender estimation, Language detection," DoD "Speaker
+  timeline generated." Language detection is already done (ADR-0011's
+  Whisper integration) and is explicitly out of scope here. The
+  `speakers` table, entity, and `save_speaker`/`list_speakers`
+  repository methods already exist from Phase 4 — this phase is the
+  first to write to them.
+* Diarization-approach tradeoff surfaced to the user before any code
+  was written: Pyannote (part 23's recommendation) requires a
+  manually-obtained, gated Hugging Face token no agent can generate,
+  and its dependency footprint (`pytorch-lightning`, `speechbrain`,
+  `scikit-learn`, `pandas`, `optuna`, CUDA toolkit packages) is far
+  heavier than Phase 9's `faster-whisper`. Presented four options
+  (ship-Pyannote-with-fallback / lighter heuristic instead /
+  defer-diarization-ship-gender-only / user gets a token first); user
+  chose ship-Pyannote-with-fallback.
+* Lead rulings on the open design questions, recorded as ADR-0012
+  (Speaker Analysis: Pyannote Diarization with Graceful Fallback,
+  Pitch-Based Gender Estimation, and the Segment-Speaker Assignment
+  Path):
+  * `DiarizationProvider` omits part 08's `estimate_language()` —
+    Whisper already covers it (ADR-0011); a redundant second
+    implementation would be dead code.
+  * `Settings.huggingface_token` (default `None`) is categorically
+    different from Phase 18's deferred cloud-provider API key storage:
+    Pyannote runs locally; the token gates a one-time gated-model
+    download, not a recurring billed cloud call. A plain settings field
+    is the right weight, not a preemptive Phase 18 build.
+  * Missing token or any pipeline load/inference failure → graceful
+    single-speaker (`SPEAKER_00`) fallback, never a stage failure —
+    diarization is a refinement, not a hard gate (part 07's own
+    tolerance for user-correctable gender predictions signals the same
+    posture for the whole speaker pipeline).
+  * Gender estimation: a documented-as-simple pitch/F0 heuristic
+    (autocorrelation, numpy), not a trained classifier — an accepted v1
+    baseline, correction UI deferred to the Transcript Editor phase.
+  * `TranscriptRepository.assign_speakers` (new method) extends the
+    Phase 4 interface for a write path `add_segments`'s insert-only
+    design never anticipated — same category of extension as Phase 8's
+    `create_job` promotion.
+* WP-1 reviewed and accepted (`cd93f32`). Lead rulings:
+  * `pyannote.audio` typing solved identically to `faster-whisper`
+    (local Protocols + lazy import inside the default factory + a
+    `[[tool.mypy.overrides]]` entry) — accepted, proven pattern reused.
+  * `estimate_gender(audio_path, voiced_ranges: tuple[tuple[int, int],
+    ...])` — deliberately decoupled from `DiarizationTurn`/speaker
+    identity so the same method serves both real diarization and the
+    fallback path (which has no real turn, just the whole-transcript
+    range). Accepted.
+  * Inference-time and load-time diarization failures both collapse
+    into `DiarizationUnavailableError` — accepted per ADR-0012's own
+    "simplest safe posture, never distinguish" instruction; the stage
+    worker needs only one exception type to trigger the fallback.
+  * F0 heuristic: 40 ms frames / 20 ms hop, lag search bounded to
+    60–400 Hz, an RMS silence gate, a normalized-autocorrelation-peak
+    periodicity gate, and a 5-voiced-frame minimum before trusting the
+    estimate; validated against synthetic 110 Hz ("male") and 220 Hz
+    ("female") tones and a silent WAV ("unknown"). Accepted as a
+    documented v1 baseline, exactly the posture ADR-0012 calls for.
+  * **Verified environmental finding, not a coding defect**: real-token
+    testing (a fake but present token) surfaced that `pyannote.audio
+    3.3.2` currently fails to import in this environment —
+    `torchaudio` has removed the `AudioMetaData` API that version reads
+    on import, for any resolvable `torchaudio` release, not merely a
+    version-skew issue (the lead first suspected and tried a matched
+    `torch`/`torchaudio==2.11.0` pin; the failure persisted unchanged,
+    confirming it's an upstream API removal, not a pairing mismatch;
+    the pin attempt was reverted since it fixed nothing and added
+    unreviewed scope). **This is fully absorbed by the already-planned
+    graceful-fallback design**: the lead confirmed live (with a real
+    call, fake token) that the resulting `AttributeError` is caught by
+    `_load_pipeline`'s broad `except Exception` and correctly re-raised
+    as `DiarizationUnavailableError`, triggering the single-speaker
+    fallback exactly as it would for a missing token — no crash, no
+    silent wrong behavior. Recorded in TASKS.md Risks: real diarization
+    is unverified in this environment for *two* independent reasons now
+    (no token, and this import failure); a future fix (e.g. upgrading to
+    a `pyannote.audio` release compatible with current `torchaudio`, at
+    the cost of a heavier dependency tree per ADR-0012's Alternatives)
+    is deferred rather than chased now, since it cannot be verified
+    without a token either way.
+* WP-1 quality gate (lead-verified independently, not just implementer-
+  reported): `ruff` clean, `mypy` (canonical scope, 117 files) clean,
+  `pytest` 256 passed — rerun twice by the lead after correcting the
+  pyproject.toml/uv.lock state (see above), no flakiness. Broader
+  `mypy backend` shows 16 pre-existing test-file errors (grown from
+  the ~11 documented since Phase 7 WP-1) — none in files this WP
+  touched; still outside the canonical gate, still Low Priority.
 
 Do not store permanent documentation here.
 
