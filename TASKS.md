@@ -103,24 +103,33 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0012's rulings.
 
 ## WP-2 — Speaker Detection Stage (depends on WP-1)
 
-* [ ] `TranscriptRepository.assign_speakers` (new abstract + concrete
-  method, batch `(segment_id, speaker_id)` update) — `add_segments`
-  stays insert-only
+* [ ] `TranscriptRepository` gains two new methods: `assign_speakers`
+  (batch `(segment_id, speaker_id | None)` update of
+  `transcript_segments.speaker_id` — `add_segments` stays insert-only)
+  and `delete_speakers_for_transcript` (bulk delete of `speakers` rows
+  for a transcript). Re-run ordering matters:
+  `speakers.id <- transcript_segments.speaker_id` is `ON DELETE
+  RESTRICT` (part 19/11's RESTRICT-everywhere convention), so a re-run
+  must null every affected segment's `speaker_id` via `assign_speakers`
+  *before* `delete_speakers_for_transcript`, not after — deleting first
+  would violate the FK.
 * [ ] Real `SpeakerDetectionWorker` (`workers/`) registered in
   `default_stage_registry()` for `Stage.SPEAKER_DETECTION` only: loads
   the job's canonical transcript+segments+audio asset, diarizes (or
   falls back to `SPEAKER_00` on `DiarizationUnavailableError`), assigns
   each segment to a speaker by midpoint overlap, estimates gender per
-  speaker, persists (re-run deletes prior speakers first, one
-  transaction)
+  speaker, persists in one transaction in the RESTRICT-safe order above
+  (null segment FKs → delete stale speakers → insert new speakers →
+  reassign segment FKs)
 * [ ] No-transcript/no-audio-asset skip (silent video — the Phase 9/8
   skip chain continues); missing audio file on disk → `INVALID_MEDIA`
   (existing code, no new one); a single speaker's gender-estimation
   failure degrades to `estimated_gender=None`, never fails the stage
 * [ ] Tests: full stage run against a fake provider (speakers+segment
-  assignments persisted, re-run replaces), fallback-path run (provider
-  raises `DiarizationUnavailableError` → single `SPEAKER_00` covering
-  every segment), no-transcript skip, missing-audio-file failure
+  assignments persisted, re-run replaces without an IntegrityError),
+  fallback-path run (provider raises `DiarizationUnavailableError` →
+  single `SPEAKER_00` covering every segment), no-transcript skip,
+  missing-audio-file failure
 
 ## WP-3 — Speakers API (depends on WP-2)
 
