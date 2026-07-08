@@ -85,19 +85,19 @@ rulings. This phase is a small, additive extension of Phase 11's
 infrastructure — no API/IPC/frontend work packages are needed (ADR-0014:
 refinement is invisible at that layer by design).
 
-## WP-1 — Refinement Provider Methods
+## WP-1 — Refinement Provider Methods ✅
 
-* [ ] `TranslationProvider` ABC (`backend/app/providers/translation.py`)
+* [x] `TranslationProvider` ABC (`backend/app/providers/translation.py`)
   gains abstract `refine(text: str) -> str` and
   `refine_batch(texts: Sequence[str]) -> tuple[str, ...]`
-* [ ] `OllamaTranslationProvider` implements both: a refinement prompt
+* [x] `OllamaTranslationProvider` implements both: a refinement prompt
   embedding part 07's Stage 11 tasks (correct grammar, normalize/keep
   terminology consistent, improve natural phrasing, preserve brand
   names/proper nouns), the same batch-then-per-segment-fallback
   recovery already built for `translate_batch`, same
   `TranslationUnavailableError` mapping on an unrecoverable failure
-* [ ] `Settings.ollama_refinement_model` (default `qwen3:14b`)
-* [ ] Tests: provider contract against an injected HTTP transport/fake
+* [x] `Settings.ollama_refinement_model` (default `qwen3:14b`)
+* [x] Tests: provider contract against an injected HTTP transport/fake
   (batch success, per-segment fallback on malformed batch response,
   connection failure raises `TranslationUnavailableError`) — no test
   ever makes a real network call
@@ -1534,6 +1534,60 @@ Phase 11 notes:
   scope, 121 files) clean, `pytest` 300 passed; frontend `npm test`
   669/669, `tsc -b` clean, oxlint clean (pre-existing `button.tsx`
   warning only).
+
+Phase 12 notes:
+
+* Scope derivation: ROADMAP v2.0 names the phase; scope comes from
+  IMPLEMENTATION_SPEC.md's "Phase 9" (its older numbering — see Risks):
+  grammar correction, terminology normalization, style refinement, DoD
+  "Readable Khmer output." Part 07's "cache repeated phrases" task is
+  explicitly not built this phase (see ADR-0014 rulings below).
+* Two real gaps surfaced before any code was written, recorded as
+  ADR-0014 (Khmer Refinement: In-Stage Second Pass, Graceful Degrade,
+  and Deferred Phrase Caching):
+  * ADR-0008's canonical `STAGE_ORDER` has no `khmer_refinement` entry
+    — refinement folds into the existing `Stage.TRANSLATION` as a
+    second in-stage LLM pass, the same fold-in precedent ADR-0011 set
+    for VAD/language detection, rather than reopening the stage
+    vocabulary.
+  * The Phase 4 `cache_entries` table has no payload column — it can
+    only record that a computation happened, not reuse its result.
+    Part 07's "cache repeated phrases" cannot be built against this
+    schema as-is; explicitly deferred to Phase 19 (Performance
+    Optimization), flagged rather than silently dropped.
+  * `TranslationProvider` (ADR-0013) is extended with
+    `refine`/`refine_batch` rather than adding a new `ProviderCategory`
+    — part 08 lists no distinct refinement category, and part 23
+    recommends identical providers for both tasks.
+  * **Deliberate divergence from ADR-0013**: a refinement failure
+    gracefully degrades to the unrefined translation (stage still
+    completes) rather than failing the stage — a refinement failure
+    still leaves a perfectly usable translation on the table, unlike a
+    translation failure which has no usable fallback.
+* WP-1 reviewed and accepted (`a6b36df`). Lead rulings:
+  * Shared `_batch_with_fallback`/`_single_with_fallback` control-flow
+    helper extracted from `translate_batch`'s existing recovery logic
+    rather than duplicating it for `refine_batch` — accepted; the
+    recovery flow is identical between the two operations, differing
+    only in model/prompt-builder, so one shared implementation avoids
+    a drift risk two copies would carry.
+  * Constructor renamed `model` → `translation_model`, added
+    `refinement_model` — both call sites (`registry.py`, tests)
+    updated. Accepted; unambiguous now that there are two models.
+  * `ProviderHealth` still reports only the translation model's
+    pull/load status, not the refinement model's — flagged by the
+    implementer as out of WP-1's stated scope (ADR-0014 says nothing
+    about health-check reporting for two models). Accepted as
+    correctly scoped; revisit only if refinement-model health
+    visibility is ever actually needed.
+  * Real-Ollama sanity check used `llama3.1:latest` for both models
+    (`qwen3:14b` not pulled in this environment) — accepted, same
+    substitution posture as every prior phase's real-model check;
+    `refine_batch`'s per-segment fallback triggered live against the
+    real model during this check, not just in mocked tests.
+* WP-1 quality gate (lead-verified independently, not just implementer-
+  reported): `ruff` clean, `mypy` (canonical scope, 121 files) clean,
+  `pytest` 312 passed — rerun twice by the lead, no flakiness.
 
 Do not store permanent documentation here.
 
