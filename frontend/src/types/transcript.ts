@@ -135,3 +135,32 @@ export type Translation = z.output<typeof translationSchema>;
  * Empty array when the `translation` stage hasn't run yet.
  */
 export const translationListSchema = z.array(translationSchema);
+
+/**
+ * One segment's synthesized Khmer audio as reported by
+ * `GET /transcripts/{id}/tts-outputs` (ADR-0015 "Text-to-Speech").
+ * `segmentId` pairs the output with one `TranscriptSegment.id`.
+ * `contentBase64` is a uniform base64 encoding of the raw WAV bytes,
+ * reusing ADR-0010's established asset-delivery convention.
+ */
+export const ttsOutputSchema = z
+  .object({
+    id: z.string(),
+    segment_id: z.string(),
+    duration_ms: z.number().int(),
+    content_base64: z.string(),
+  })
+  .transform((raw) => ({
+    id: raw.id,
+    segmentId: raw.segment_id,
+    durationMs: raw.duration_ms,
+    contentBase64: raw.content_base64,
+  }));
+
+export type TtsOutput = z.output<typeof ttsOutputSchema>;
+
+/**
+ * TTS output list payload of `GET /transcripts/{id}/tts-outputs`. Empty
+ * array when the `tts` stage hasn't run yet.
+ */
+export const ttsOutputListSchema = z.array(ttsOutputSchema);

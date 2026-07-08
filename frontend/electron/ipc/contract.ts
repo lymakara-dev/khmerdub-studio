@@ -288,6 +288,12 @@ export const IPC_CHANNELS = {
    * the `translation` stage hasn't run yet.
    */
   transcriptGetTranslations: "transcript:get-translations",
+  /**
+   * Proxies `GET /api/v1/transcripts/{id}/tts-outputs` (ADR-0015:
+   * "Text-to-Speech"). 404 `TRANSCRIPT_NOT_FOUND`. Empty array when the
+   * `tts` stage hasn't run yet.
+   */
+  transcriptGetTtsOutputs: "transcript:get-tts-outputs",
   // Native file dialog channels (part 12, File Dialogs). Dialogs run in
   // the main process only; each channel takes no payload and returns a
   // DialogFileResult / DialogFilesResult inside the IpcResult envelope.
@@ -384,6 +390,8 @@ export type TranscriptGetSpeakersChannel =
   typeof IPC_CHANNELS.transcriptGetSpeakers;
 export type TranscriptGetTranslationsChannel =
   typeof IPC_CHANNELS.transcriptGetTranslations;
+export type TranscriptGetTtsOutputsChannel =
+  typeof IPC_CHANNELS.transcriptGetTtsOutputs;
 export type DialogOpenProjectChannel = typeof IPC_CHANNELS.dialogOpenProject;
 export type DialogSaveProjectChannel = typeof IPC_CHANNELS.dialogSaveProject;
 export type DialogImportVideosChannel = typeof IPC_CHANNELS.dialogImportVideos;
@@ -541,6 +549,15 @@ export interface KhmerDubApi {
    * the `translation` stage hasn't run yet.
    */
   getTranscriptTranslations(
+    transcriptId: string,
+  ): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * `transcript:get-tts-outputs`: proxy
+   * `GET /api/v1/transcripts/{id}/tts-outputs` (ADR-0015:
+   * "Text-to-Speech"). `TRANSCRIPT_NOT_FOUND` for an unknown id. Empty
+   * array when the `tts` stage hasn't run yet.
+   */
+  getTranscriptTtsOutputs(
     transcriptId: string,
   ): Promise<IpcResult<BackendHttpResponse>>;
   /**

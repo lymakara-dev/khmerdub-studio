@@ -127,6 +127,8 @@ const IPC_ROUTES: Readonly<Record<string, IpcRouteInvoke>> = {
     api.getTranscriptSpeakers(params.id),
   "GET /transcripts/:id/translations": (api, params) =>
     api.getTranscriptTranslations(params.id),
+  "GET /transcripts/:id/tts-outputs": (api, params) =>
+    api.getTranscriptTtsOutputs(params.id),
 };
 
 /** A route resolved for a concrete request path. */

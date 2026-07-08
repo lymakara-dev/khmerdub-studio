@@ -8,11 +8,17 @@ import {
   useTranscriptSegments,
   useTranscriptSpeakers,
   useTranscriptTranslations,
+  useTranscriptTtsOutputs,
   useTranscripts,
 } from "@/hooks/use-transcripts";
 import { useVideoAssets } from "@/hooks/use-videos";
 import { statusLabel } from "@/types/queue";
-import type { Speaker, TranscriptSegment, Translation } from "@/types/transcript";
+import type {
+  Speaker,
+  TranscriptSegment,
+  Translation,
+  TtsOutput,
+} from "@/types/transcript";
 import type { Video } from "@/types/video";
 import { cn } from "@/utils/cn";
 
@@ -28,9 +34,12 @@ import { cn } from "@/utils/cn";
  * "Frontend scope") — no empty section clutters rows whose job hasn't
  * reached `speech_recognition` yet. Each segment additionally shows its
  * speaker's label and estimated gender when the `speaker_detection`
- * stage has assigned one (ADR-0012 "Frontend"), and its Khmer translation
- * when the `translation` stage has produced one (ADR-0013 "API/frontend")
- * — still read-only, no correction/review UI (a later-phase concern).
+ * stage has assigned one (ADR-0012 "Frontend"), its Khmer translation
+ * when the `translation` stage has produced one (ADR-0013 "API/frontend"),
+ * and an inline audio player when the `tts` stage has synthesized that
+ * segment's Khmer speech (ADR-0015 "API/frontend") — still read-only, no
+ * correction/review UI or re-synthesis/voice-selection controls (a
+ * later-phase concern).
  */
 
 interface VideoListItemProps {
@@ -78,6 +87,9 @@ export function VideoListItem({ video, onDelete }: VideoListItemProps) {
     transcriptExpanded && transcript !== undefined ? transcript.id : null,
   );
   const translationsQuery = useTranscriptTranslations(
+    transcriptExpanded && transcript !== undefined ? transcript.id : null,
+  );
+  const ttsOutputsQuery = useTranscriptTtsOutputs(
     transcriptExpanded && transcript !== undefined ? transcript.id : null,
   );
 
@@ -163,6 +175,7 @@ export function VideoListItem({ video, onDelete }: VideoListItemProps) {
               segments={segmentsQuery.data}
               speakers={speakersQuery.data}
               translations={translationsQuery.data}
+              ttsOutputs={ttsOutputsQuery.data}
               isLoading={segmentsQuery.isLoading}
               isError={segmentsQuery.isError}
             />
@@ -177,6 +190,7 @@ interface TranscriptSegmentListProps {
   readonly segments: TranscriptSegment[] | undefined;
   readonly speakers: Speaker[] | undefined;
   readonly translations: Translation[] | undefined;
+  readonly ttsOutputs: TtsOutput[] | undefined;
   readonly isLoading: boolean;
   readonly isError: boolean;
 }
@@ -187,13 +201,17 @@ interface TranscriptSegmentListProps {
  * extends this with each segment's speaker label and estimated gender;
  * ADR-0013 further extends this with each segment's Khmer translation,
  * kept just as minimal — plain text, no color-coding beyond a small
- * visual distinction from the original text, no interactivity — still no
- * editing or "mark as reviewed" UI, a later-phase concern).
+ * visual distinction from the original text, no interactivity; ADR-0015
+ * further extends this with an inline native `<audio controls>` player
+ * per segment that has a synthesized TTS output — still no editing,
+ * "mark as reviewed", re-synthesis, or voice-selection UI, all later-
+ * phase concerns).
  */
 function TranscriptSegmentList({
   segments,
   speakers,
   translations,
+  ttsOutputs,
   isLoading,
   isError,
 }: TranscriptSegmentListProps) {
@@ -220,12 +238,16 @@ function TranscriptSegmentList({
   const translationsBySegmentId = new Map(
     (translations ?? []).map((translation) => [translation.segmentId, translation]),
   );
+  const ttsOutputsBySegmentId = new Map(
+    (ttsOutputs ?? []).map((ttsOutput) => [ttsOutput.segmentId, ttsOutput]),
+  );
   return (
     <ol className="flex max-h-64 flex-col gap-2 overflow-y-auto rounded-md border bg-accent/20 p-2">
       {segments.map((segment) => {
         const speaker =
           segment.speakerId === null ? undefined : speakersById.get(segment.speakerId);
         const translation = translationsBySegmentId.get(segment.id);
+        const ttsOutput = ttsOutputsBySegmentId.get(segment.id);
         return (
           <li key={segment.id} className="flex flex-col gap-0.5 text-xs">
             <div className="flex items-center gap-2 text-muted-foreground">
@@ -249,6 +271,15 @@ function TranscriptSegmentList({
               <p className="italic text-muted-foreground">
                 Khmer: {translation.translatedText}
               </p>
+            )}
+            {ttsOutput !== undefined && (
+              <audio
+                controls
+                className="h-8 w-full max-w-xs"
+                src={`data:audio/wav;base64,${ttsOutput.contentBase64}`}
+              >
+                Your browser does not support the audio element.
+              </audio>
             )}
           </li>
         );

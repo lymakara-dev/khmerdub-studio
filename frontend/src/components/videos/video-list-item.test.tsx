@@ -24,6 +24,7 @@ import {
   getTranscriptSegments,
   getTranscriptSpeakers,
   getTranscriptTranslations,
+  getTranscriptTtsOutputs,
   listTranscripts,
 } from "@/services/transcript-service";
 import type { Job } from "@/types/queue";
@@ -32,6 +33,7 @@ import type {
   Transcript,
   TranscriptSegment,
   Translation,
+  TtsOutput,
 } from "@/types/transcript";
 import type { Video, VideoAsset } from "@/types/video";
 
@@ -47,6 +49,7 @@ vi.mock("@/services/transcript-service", () => ({
   getTranscriptSegments: vi.fn(),
   getTranscriptSpeakers: vi.fn(),
   getTranscriptTranslations: vi.fn(),
+  getTranscriptTtsOutputs: vi.fn(),
   listTranscripts: vi.fn(),
 }));
 
@@ -56,6 +59,7 @@ const listTranscriptsMock = vi.mocked(listTranscripts);
 const getTranscriptSegmentsMock = vi.mocked(getTranscriptSegments);
 const getTranscriptSpeakersMock = vi.mocked(getTranscriptSpeakers);
 const getTranscriptTranslationsMock = vi.mocked(getTranscriptTranslations);
+const getTranscriptTtsOutputsMock = vi.mocked(getTranscriptTtsOutputs);
 
 function makeVideo(overrides: Partial<Video> = {}): Video {
   return {
@@ -147,6 +151,16 @@ function makeTranslation(overrides: Partial<Translation> = {}): Translation {
   };
 }
 
+function makeTtsOutput(overrides: Partial<TtsOutput> = {}): TtsOutput {
+  return {
+    id: "tts-output-1",
+    segmentId: "segment-1",
+    durationMs: 1200,
+    contentBase64: "UklGRg==",
+    ...overrides,
+  };
+}
+
 function renderItem(video: Video, onDelete: (video: Video) => void = vi.fn()) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -173,6 +187,7 @@ beforeEach(() => {
   getTranscriptSegmentsMock.mockResolvedValue([]);
   getTranscriptSpeakersMock.mockResolvedValue([]);
   getTranscriptTranslationsMock.mockResolvedValue([]);
+  getTranscriptTtsOutputsMock.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -430,5 +445,49 @@ describe("segment translations (Phase 11 WP-4; ADR-0013)", () => {
 
     await screen.findByText("Hello there.");
     expect(screen.queryByText(/Khmer:/)).toBeNull();
+  });
+});
+
+describe("segment TTS audio (Phase 13 WP-4; ADR-0015)", () => {
+  it("renders an inline audio player when a TTS output matches its segment id", async () => {
+    listTranscriptsMock.mockResolvedValue([makeTranscript()]);
+    getTranscriptSegmentsMock.mockResolvedValue([
+      makeSegment({ id: "segment-1", text: "Hello there." }),
+    ]);
+    getTranscriptTtsOutputsMock.mockResolvedValue([
+      makeTtsOutput({ segmentId: "segment-1", contentBase64: "UklGRg==" }),
+    ]);
+
+    const { container } = renderItem(makeVideo());
+
+    const toggle = await screen.findByRole("button", { name: "Transcript (en)" });
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(getTranscriptTtsOutputsMock).toHaveBeenCalledExactlyOnceWith(
+        "transcript-1",
+        expect.any(AbortSignal),
+      );
+    });
+    await screen.findByText("Hello there.");
+    const audio = container.querySelector("audio");
+    expect(audio).not.toBeNull();
+    expect(audio?.getAttribute("src")).toBe("data:audio/wav;base64,UklGRg==");
+  });
+
+  it("renders no audio player for a segment with no matching TTS output yet", async () => {
+    listTranscriptsMock.mockResolvedValue([makeTranscript()]);
+    getTranscriptSegmentsMock.mockResolvedValue([
+      makeSegment({ id: "segment-1", text: "Hello there." }),
+    ]);
+    getTranscriptTtsOutputsMock.mockResolvedValue([]);
+
+    const { container } = renderItem(makeVideo());
+
+    const toggle = await screen.findByRole("button", { name: "Transcript (en)" });
+    fireEvent.click(toggle);
+
+    await screen.findByText("Hello there.");
+    expect(container.querySelector("audio")).toBeNull();
   });
 });

@@ -4,6 +4,7 @@ import {
   getTranscriptSegments,
   getTranscriptSpeakers,
   getTranscriptTranslations,
+  getTranscriptTtsOutputs,
   listTranscripts,
 } from "@/services/transcript-service";
 
@@ -86,6 +87,25 @@ export function useTranscriptTranslations(transcriptId: string | null) {
     queryKey: transcriptTranslationsQueryKey(transcriptId ?? "none"),
     queryFn: ({ signal }) =>
       getTranscriptTranslations(transcriptId as string, signal),
+    enabled: transcriptId !== null,
+  });
+}
+
+/** Query key for one transcript's TTS outputs. */
+export function transcriptTtsOutputsQueryKey(transcriptId: string) {
+  return [...TRANSCRIPTS_QUERY_KEY_PREFIX, transcriptId, "tts-outputs"] as const;
+}
+
+/**
+ * Query a transcript's synthesized TTS outputs (ADR-0015
+ * "Text-to-Speech"). Disabled when `transcriptId` is `null` (no
+ * transcript to fetch outputs for yet, or the disclosure is collapsed).
+ */
+export function useTranscriptTtsOutputs(transcriptId: string | null) {
+  return useQuery({
+    queryKey: transcriptTtsOutputsQueryKey(transcriptId ?? "none"),
+    queryFn: ({ signal }) =>
+      getTranscriptTtsOutputs(transcriptId as string, signal),
     enabled: transcriptId !== null,
   });
 }

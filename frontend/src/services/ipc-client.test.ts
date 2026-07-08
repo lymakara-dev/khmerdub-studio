@@ -58,6 +58,7 @@ function createApi(overrides: Partial<KhmerDubApi> = {}): KhmerDubApi {
     getTranscriptSegments: vi.fn().mockResolvedValue(okResult()),
     getTranscriptSpeakers: vi.fn().mockResolvedValue(okResult()),
     getTranscriptTranslations: vi.fn().mockResolvedValue(okResult()),
+    getTranscriptTtsOutputs: vi.fn().mockResolvedValue(okResult()),
     resolveDroppedFiles: vi.fn().mockReturnValue([]),
     showOpenProjectDialog: vi.fn(),
     showSaveProjectDialog: vi.fn(),
@@ -466,6 +467,20 @@ describe("ipcRequest transcript data-proxy routing (ADR-0011)", () => {
     });
 
     expect(api.getTranscriptTranslations).toHaveBeenCalledExactlyOnceWith(
+      "transcript-1",
+    );
+    expect(api.getTranscript).not.toHaveBeenCalled();
+  });
+
+  it("routes GET /transcripts/{id}/tts-outputs to transcript:get-tts-outputs with the captured id", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, {
+      method: "GET",
+      path: "/transcripts/transcript-1/tts-outputs",
+    });
+
+    expect(api.getTranscriptTtsOutputs).toHaveBeenCalledExactlyOnceWith(
       "transcript-1",
     );
     expect(api.getTranscript).not.toHaveBeenCalled();

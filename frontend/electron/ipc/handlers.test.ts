@@ -250,6 +250,7 @@ const IMPLEMENTED_CHANNELS = [
   IPC_CHANNELS.transcriptGetSegments,
   IPC_CHANNELS.transcriptGetSpeakers,
   IPC_CHANNELS.transcriptGetTranslations,
+  IPC_CHANNELS.transcriptGetTtsOutputs,
   IPC_CHANNELS.dialogOpenProject,
   IPC_CHANNELS.dialogSaveProject,
   IPC_CHANNELS.dialogImportVideos,
@@ -1460,6 +1461,19 @@ describe("transcript data proxy channels (Phase 9 WP-4; ADR-0011)", () => {
     );
   });
 
+  it("transcript:get-tts-outputs proxies GET /transcripts/{id}/tts-outputs with the API timeout", async () => {
+    register();
+    await invoke(
+      IPC_CHANNELS.transcriptGetTtsOutputs,
+      trustedEvent(),
+      TRANSCRIPT_ID,
+    );
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      `/transcripts/${TRANSCRIPT_ID}/tts-outputs`,
+      API_TIMEOUT_MS,
+    );
+  });
+
   const MALFORMED_TRANSCRIPT_ID_CASES = [
     [IPC_CHANNELS.transcriptList, ["not-a-uuid"]],
     [IPC_CHANNELS.transcriptList, []],
@@ -1471,6 +1485,8 @@ describe("transcript data proxy channels (Phase 9 WP-4; ADR-0011)", () => {
     [IPC_CHANNELS.transcriptGetSpeakers, []],
     [IPC_CHANNELS.transcriptGetTranslations, ["not-a-uuid"]],
     [IPC_CHANNELS.transcriptGetTranslations, []],
+    [IPC_CHANNELS.transcriptGetTtsOutputs, ["not-a-uuid"]],
+    [IPC_CHANNELS.transcriptGetTtsOutputs, []],
   ] as const;
 
   it.each(MALFORMED_TRANSCRIPT_ID_CASES)(
@@ -1576,6 +1592,32 @@ describe("transcript data proxy channels (Phase 9 WP-4; ADR-0011)", () => {
 
     const result = await invoke(
       IPC_CHANNELS.transcriptGetTranslations,
+      trustedEvent(),
+      TRANSCRIPT_ID,
+    );
+    expect(result).toEqual(notFound);
+  });
+
+  it("transcript:get-tts-outputs forwards a TRANSCRIPT_NOT_FOUND envelope untouched", async () => {
+    register();
+    const notFound = {
+      ok: true,
+      data: {
+        status: 404,
+        payload: {
+          success: false,
+          error: {
+            code: "TRANSCRIPT_NOT_FOUND",
+            message: "The requested transcript does not exist.",
+            recoverable: true,
+          },
+        },
+      },
+    };
+    mocks.clientGet.mockResolvedValue(notFound);
+
+    const result = await invoke(
+      IPC_CHANNELS.transcriptGetTtsOutputs,
       trustedEvent(),
       TRANSCRIPT_ID,
     );

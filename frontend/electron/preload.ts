@@ -70,6 +70,7 @@ import type {
   TranscriptGetSegmentsChannel,
   TranscriptGetSpeakersChannel,
   TranscriptGetTranslationsChannel,
+  TranscriptGetTtsOutputsChannel,
   TranscriptListChannel,
   Unsubscribe,
   VideoDeleteChannel,
@@ -119,6 +120,8 @@ const TRANSCRIPT_GET_SPEAKERS: TranscriptGetSpeakersChannel =
   "transcript:get-speakers";
 const TRANSCRIPT_GET_TRANSLATIONS: TranscriptGetTranslationsChannel =
   "transcript:get-translations";
+const TRANSCRIPT_GET_TTS_OUTPUTS: TranscriptGetTtsOutputsChannel =
+  "transcript:get-tts-outputs";
 const DIALOG_OPEN_PROJECT: DialogOpenProjectChannel = "dialog:open-project";
 const DIALOG_SAVE_PROJECT: DialogSaveProjectChannel = "dialog:save-project";
 const DIALOG_IMPORT_VIDEOS: DialogImportVideosChannel = "dialog:import-videos";
@@ -368,6 +371,14 @@ const api: KhmerDubApi = {
   ): Promise<IpcResult<BackendHttpResponse>> {
     return ipcRenderer.invoke(
       TRANSCRIPT_GET_TRANSLATIONS,
+      transcriptId,
+    ) as Promise<IpcResult<BackendHttpResponse>>;
+  },
+  getTranscriptTtsOutputs(
+    transcriptId: string,
+  ): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(
+      TRANSCRIPT_GET_TTS_OUTPUTS,
       transcriptId,
     ) as Promise<IpcResult<BackendHttpResponse>>;
   },

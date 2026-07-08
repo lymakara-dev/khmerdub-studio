@@ -15,6 +15,7 @@ import {
   getTranscriptSegments,
   getTranscriptSpeakers,
   getTranscriptTranslations,
+  getTranscriptTtsOutputs,
   listTranscripts,
 } from "@/services/transcript-service";
 
@@ -92,6 +93,20 @@ const camelTranslation = {
   provider: "ollama",
   reviewed: false,
   glossaryVersion: null,
+};
+
+const wireTtsOutput = {
+  id: "66666666-6666-4666-8666-666666666666",
+  segment_id: wireSegment.id,
+  duration_ms: 1200,
+  content_base64: "UklGRg==",
+};
+
+const camelTtsOutput = {
+  id: wireTtsOutput.id,
+  segmentId: wireSegment.id,
+  durationMs: 1200,
+  contentBase64: "UklGRg==",
 };
 
 const transcriptNotFoundEnvelope = {
@@ -341,6 +356,48 @@ describe("IPC transport (preload API present)", () => {
     expect(error.recoverable).toBe(true);
     expect(error.status).toBe(404);
   });
+
+  it("fetches TTS outputs through transcript:get-tts-outputs and maps to camelCase", async () => {
+    const api = stubIpcApi({
+      getTranscriptTtsOutputs: vi
+        .fn()
+        .mockResolvedValue(ipcOk(envelope([wireTtsOutput]))),
+    });
+
+    const ttsOutputs = await getTranscriptTtsOutputs(wireTranscript.id);
+
+    expect(ttsOutputs).toEqual([camelTtsOutput]);
+    expect(api.getTranscriptTtsOutputs).toHaveBeenCalledExactlyOnceWith(
+      wireTranscript.id,
+    );
+  });
+
+  it("returns an empty TTS output list when the stage hasn't run yet", async () => {
+    const api = stubIpcApi({
+      getTranscriptTtsOutputs: vi.fn().mockResolvedValue(ipcOk(envelope([]))),
+    });
+
+    await expect(getTranscriptTtsOutputs(wireTranscript.id)).resolves.toEqual(
+      [],
+    );
+    expect(api.getTranscriptTtsOutputs).toHaveBeenCalledExactlyOnceWith(
+      wireTranscript.id,
+    );
+  });
+
+  it("maps the TRANSCRIPT_NOT_FOUND error envelope onto ApiError for getTranscriptTtsOutputs", async () => {
+    stubIpcApi({
+      getTranscriptTtsOutputs: vi
+        .fn()
+        .mockResolvedValue(ipcOk(transcriptNotFoundEnvelope, { status: 404 })),
+    });
+
+    const error = await captureRejection(getTranscriptTtsOutputs("missing"));
+
+    expect(error.code).toBe("TRANSCRIPT_NOT_FOUND");
+    expect(error.recoverable).toBe(true);
+    expect(error.status).toBe(404);
+  });
 });
 
 describe("HTTP fallback transport (no preload API)", () => {
@@ -415,6 +472,21 @@ describe("HTTP fallback transport (no preload API)", () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe(
       `http://127.0.0.1:8000/api/v1/transcripts/${wireTranscript.id}/translations`,
+    );
+    expect(init.method).toBe("GET");
+  });
+
+  it("fetches TTS outputs from GET /api/v1/transcripts/{id}/tts-outputs", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(envelope([wireTtsOutput]))),
+    );
+
+    const ttsOutputs = await getTranscriptTtsOutputs(wireTranscript.id);
+
+    expect(ttsOutputs).toEqual([camelTtsOutput]);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      `http://127.0.0.1:8000/api/v1/transcripts/${wireTranscript.id}/tts-outputs`,
     );
     expect(init.method).toBe("GET");
   });

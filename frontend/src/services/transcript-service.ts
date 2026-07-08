@@ -5,10 +5,12 @@ import {
   transcriptSchema,
   transcriptSegmentListSchema,
   translationListSchema,
+  ttsOutputListSchema,
   type Speaker,
   type Transcript,
   type TranscriptSegment,
   type Translation,
+  type TtsOutput,
 } from "@/types/transcript";
 
 /**
@@ -90,6 +92,22 @@ export function getTranscriptTranslations(
   return apiGet(
     `/transcripts/${transcriptId}/translations`,
     translationListSchema,
+    { signal },
+  );
+}
+
+/**
+ * Fetch a transcript's synthesized TTS outputs (ADR-0015
+ * "Text-to-Speech"). Empty array when the `tts` stage hasn't run yet.
+ * Throws `TRANSCRIPT_NOT_FOUND` for an unknown transcript id.
+ */
+export function getTranscriptTtsOutputs(
+  transcriptId: string,
+  signal?: AbortSignal,
+): Promise<TtsOutput[]> {
+  return apiGet(
+    `/transcripts/${transcriptId}/tts-outputs`,
+    ttsOutputListSchema,
     { signal },
   );
 }
