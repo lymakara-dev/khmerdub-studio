@@ -14,6 +14,7 @@ from backend.app.infrastructure.ffmpeg.thumbnail import (
     extract_thumbnail,
     select_thumbnail_timestamp_ms,
 )
+from backend.app.infrastructure.ffmpeg.wav_writer import write_wav
 from backend.app.infrastructure.ffmpeg.waveform import (
     WaveformComputationError,
     compute_waveform,
@@ -30,4 +31,5 @@ __all__ = [
     "extract_thumbnail",
     "probe_media",
     "select_thumbnail_timestamp_ms",
+    "write_wav",
 ]

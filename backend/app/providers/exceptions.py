@@ -70,3 +70,20 @@ class DiarizationUnavailableError(ProviderError):
     single-speaker fallback (``SPEAKER_00``) rather than failing the
     stage.
     """
+
+
+class TtsUnavailableError(ProviderError):
+    """Raised when the TTS provider's model cannot be loaded or run.
+
+    Covers every failure mode uniformly (ADR-0015): tokenizer/model
+    load failure and inference failure all surface as this one
+    exception — mirroring ``TranslationUnavailableError``'s uniform
+    shape. This is the *only* exception ``MmsTtsProvider.synthesize``/
+    ``initialize`` raise on failure, never a raw engine exception. Like
+    translation (and unlike diarization), the WP-2 stage worker does
+    **not** catch this to trigger a graceful degrade (ADR-0015, matching
+    ADR-0013's translation posture, not ADR-0012's diarization posture):
+    a dub missing even one segment's audio is not usable, so this maps
+    to the existing retryable ``PROVIDER_UNAVAILABLE`` code as a real
+    stage failure.
+    """

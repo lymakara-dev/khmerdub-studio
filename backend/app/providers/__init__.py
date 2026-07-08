@@ -19,8 +19,10 @@ from backend.app.providers.exceptions import (
     ProviderError,
     TranscriptionError,
     TranslationUnavailableError,
+    TtsUnavailableError,
 )
 from backend.app.providers.faster_whisper_provider import FasterWhisperProvider
+from backend.app.providers.mms_tts_provider import MmsTtsProvider
 from backend.app.providers.ollama_translation_provider import (
     OllamaTranslationProvider,
 )
@@ -39,6 +41,7 @@ from backend.app.providers.speech import (
     TranscriptionSegment,
 )
 from backend.app.providers.translation import TranslationProvider
+from backend.app.providers.tts import SynthesizedAudio, TTSProvider
 
 __all__ = [
     "BaseProvider",
@@ -48,6 +51,7 @@ __all__ = [
     "FasterWhisperProvider",
     "Gender",
     "GenderEstimate",
+    "MmsTtsProvider",
     "ModelUnavailableError",
     "OllamaTranslationProvider",
     "ProviderCategory",
@@ -58,10 +62,13 @@ __all__ = [
     "ProviderStatus",
     "PyannoteDiarizationProvider",
     "SpeechProvider",
+    "SynthesizedAudio",
+    "TTSProvider",
     "TranscriptionError",
     "TranscriptionResult",
     "TranscriptionSegment",
     "TranslationProvider",
     "TranslationUnavailableError",
+    "TtsUnavailableError",
     "default_provider_registry",
 ]

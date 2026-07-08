@@ -35,3 +35,11 @@ def test_settings_reject_invalid_port() -> None:
     """Invalid network ports fail configuration validation."""
     with pytest.raises(ValidationError):
         Settings(port=0)
+
+
+def test_settings_default_mms_tts_configuration() -> None:
+    """TTS defaults follow ADR-0015."""
+    settings = Settings()
+
+    assert settings.mms_tts_model == "facebook/mms-tts-khm"
+    assert settings.mms_tts_device == "auto"

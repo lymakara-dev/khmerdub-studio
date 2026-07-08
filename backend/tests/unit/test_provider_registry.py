@@ -4,6 +4,7 @@ import pytest
 
 from backend.app.providers import (
     FasterWhisperProvider,
+    MmsTtsProvider,
     OllamaTranslationProvider,
     ProviderCategory,
     ProviderNotRegisteredError,
@@ -41,6 +42,16 @@ def test_default_registry_resolves_the_translation_category() -> None:
 
     assert isinstance(provider, OllamaTranslationProvider)
     assert registry.get_translation() is provider
+
+
+def test_default_registry_resolves_the_tts_category() -> None:
+    """The configured TTS provider is MMS-TTS (ADR-0015)."""
+    registry = default_provider_registry()
+
+    provider = registry.get(ProviderCategory.TTS)
+
+    assert isinstance(provider, MmsTtsProvider)
+    assert registry.get_tts() is provider
 
 
 def test_missing_category_raises_a_clear_error() -> None:

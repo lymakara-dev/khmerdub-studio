@@ -70,6 +70,20 @@ class Settings(BaseSettings):
     # today (part 23).
     ollama_refinement_model: str = "qwen3:14b"
 
+    # TTS provider (ADR-0015): facebook/mms-tts-khm, a Hugging Face VITS
+    # model genuinely trained on Khmer, chosen over part 23's recommended
+    # XTTS after verifying XTTS does not officially support Khmer at all.
+    # LICENSE RISK, recorded here so it is visible in code, not just the
+    # ADR: this checkpoint is CC-BY-NC-4.0 (non-commercial only) — shipping
+    # it as the default TTS provider means a commercial release of
+    # KhmerDub Studio cannot rely on it as configured without either a
+    # different license arrangement with Meta/the model's rights holder or
+    # replacing the default model before a commercial launch. Accepted for
+    # the project's current non-commercial phase; must be revisited before
+    # any commercial-release decision.
+    mms_tts_model: str = "facebook/mms-tts-khm"
+    mms_tts_device: str = "auto"
+
     @model_validator(mode="after")
     def resolve_database_url(self) -> Self:
         """Derive the default SQLite URL from the configured data directory."""

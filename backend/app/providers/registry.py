@@ -13,6 +13,7 @@ from backend.app.config import get_settings
 from backend.app.providers.base import BaseProvider
 from backend.app.providers.diarization import DiarizationProvider
 from backend.app.providers.faster_whisper_provider import FasterWhisperProvider
+from backend.app.providers.mms_tts_provider import MmsTtsProvider
 from backend.app.providers.ollama_translation_provider import (
     OllamaTranslationProvider,
 )
@@ -21,17 +22,19 @@ from backend.app.providers.pyannote_diarization_provider import (
 )
 from backend.app.providers.speech import SpeechProvider
 from backend.app.providers.translation import TranslationProvider
+from backend.app.providers.tts import TTSProvider
 
 
 class ProviderCategory(StrEnum):
-    """Provider category vocabulary (part 08); three categories so far.
+    """Provider category vocabulary (part 08); four categories so far.
 
-    Later phases add ``TTS``, ... here.
+    Later phases add more here.
     """
 
     SPEECH = "speech"
     DIARIZATION = "diarization"
     TRANSLATION = "translation"
+    TTS = "tts"
 
 
 class ProviderNotRegisteredError(Exception):
@@ -84,6 +87,13 @@ class ProviderRegistry:
             raise ProviderNotRegisteredError(ProviderCategory.TRANSLATION)
         return provider
 
+    def get_tts(self) -> TTSProvider:
+        """Return the TTS provider as its category interface."""
+        provider = self.get(ProviderCategory.TTS)
+        if not isinstance(provider, TTSProvider):
+            raise ProviderNotRegisteredError(ProviderCategory.TTS)
+        return provider
+
 
 def default_provider_registry() -> ProviderRegistry:
     """Build the registry with the configured providers (ADR-0011/ADR-0012).
@@ -96,6 +106,10 @@ def default_provider_registry() -> ProviderRegistry:
     only shipped translation provider (ADR-0013); cloud translation
     providers (Gemini/OpenAI) are deferred to Phase 18 for the identical
     secure-key-storage reason as the other categories' cloud providers.
+    MMS-TTS (``facebook/mms-tts-khm``) is the only shipped TTS provider
+    (ADR-0015) — genuinely trained on Khmer, chosen over part 23's
+    recommended XTTS after verifying XTTS does not officially support
+    Khmer at all.
     """
     settings = get_settings()
     registry = ProviderRegistry()
@@ -117,6 +131,13 @@ def default_provider_registry() -> ProviderRegistry:
             host=settings.ollama_host,
             translation_model=settings.ollama_translation_model,
             refinement_model=settings.ollama_refinement_model,
+        ),
+    )
+    registry.register(
+        ProviderCategory.TTS,
+        MmsTtsProvider(
+            model_name=settings.mms_tts_model,
+            device=settings.mms_tts_device,
         ),
     )
     return registry
