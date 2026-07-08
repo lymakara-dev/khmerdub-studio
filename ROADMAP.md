@@ -33,7 +33,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 6     | Queue Engine                   | ✅ Complete    |
 | 7     | Video Import                   | ✅ Complete    |
 | 8     | FFmpeg Core Pipeline           | ✅ Complete    |
-| 9     | Speech Recognition             | ⬜ Not Started |
+| 9     | Speech Recognition             | ✅ Complete    |
 | 10    | Speaker Analysis               | ⬜ Not Started |
 | 11    | Translation Engine             | ⬜ Not Started |
 | 12    | Khmer Refinement               | ⬜ Not Started |
@@ -56,11 +56,11 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 9 — Speech Recognition**
+**Phase 10 — Speaker Analysis**
 
 Status
 
-🟡 In Progress
+⬜ Not Started
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 
@@ -219,6 +219,23 @@ Deliverables
 * Live check in Electron (CDP-driven): a real ffmpeg-generated video imported end-to-end over live IPC — job created (not auto-started), started via the same call the Queue page's Start button makes, polled to a `completed` terminal status, and all three asset types (`thumbnail`/`audio`/`waveform`) confirmed present with substantial real content; separately confirmed through the real UI (Projects page Open button → Videos page → a real JPEG thumbnail `<img>`, "Completed" status badge, and a working "View in Queue" link)
 * A job created this phase only runs two real stages (`validate`/`extract_audio`); every stage after that is still the Phase 6 no-op placeholder until Phases 9+ replace them one at a time — "completed" this phase means "audio extracted," not "fully processed"
 
+## Phase 9 — Speech Recognition
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* ADR-0011: a minimal provider layer (`backend/app/providers/`, part 08's `SpeechProvider` contract + a plain in-code registry) rather than the full part 18 SDK (manifests/discovery/hot-swap deferred to Phases 18/21); Faster-Whisper shipped as the only provider this phase (cloud providers need Phase 18's secure key storage); VAD and language detection folded into the `speech_recognition` stage rather than reopening ADR-0008's stage vocabulary; a re-run deletes prior transcripts before persisting the new one; the transcript read API (`GET /transcripts?video_id=`, `/{id}`, `/{id}/segments`; new `TRANSCRIPT_NOT_FOUND`); tests never load a real model (injectable model factory)
+* `backend/app/providers/`: `BaseProvider`/`SpeechProvider` ABCs, typed transcription results shaped for the Phase 4 transcript entities, provider exceptions, and `FasterWhisperProvider` with lazy lock-guarded model load, built-in VAD, native language detection, CUDA→CPU fallback, and `exp(avg_logprob)` confidence mapping; `faster-whisper` pinned as the project's first AI dependency; `whisper_model`/`whisper_device`/`whisper_compute_type` Settings (default `large-v3`/`auto`/`auto`, part 23)
+* Real `SpeechRecognitionWorker` replaces the Phase 6 `NoOpStageWorker` for `Stage.SPEECH_RECOGNITION` only (the remaining six stages stay no-op): transcribes the Phase 8 `audio` asset, persists the first `Transcript`/`TranscriptSegment` rows, silent-video skip, coarse checkpoint progress (no streaming seam in the provider interface yet), `PROVIDER_UNAVAILABLE`/`INVALID_MEDIA` error mapping (both already-classified codes — no new ones)
+* `GET /transcripts?video_id=`, `/{id}`, `/{id}/segments` per part 20/ADR-0011 — `raw_json` never exposed, read-only (no write endpoints; the pipeline is the only writer)
+* `transcript:*` IPC data proxies and a minimal read-only transcript view on the video row (a "Transcript (language)" disclosure, shown only when a transcript exists, expanding to segment timestamps/text/confidence)
+* Quality gates: backend `ruff`/`mypy` (canonical scope, 115 files) clean, `pytest` 240 passed; frontend `npm test` 630/630, `tsc -b` clean, oxlint clean (pre-existing `button.tsx` warning only)
+* Live check in Electron (CDP-driven, first phase to exercise a **real** AI model rather than a fake): with `whisper_model=tiny`/`cpu` (env override, avoiding `large-v3`'s multi-GB download), a real ffmpeg-generated video imported, its auto-created job started via the same call the Queue page's Start button uses, and progressed through real `validate`→`extract_audio`→`speech_recognition` stages to `completed` in under 10 seconds on CPU — real inference correctly determined the synthetic test video had no speech content, persisting a `Transcript` (`language="en"`, `confidence=null`, zero segments — ADR-0011: a valid result, not an error), confirmed both over raw IPC and in the actual rendered UI (a real "Transcript (en)" disclosure expanding to "This transcript has no segments.")
+* A job completed this phase runs three real stages (`validate`/`extract_audio`/`speech_recognition`); the remaining six are still Phase 6 no-op placeholders until Phases 10+ replace them one at a time — "completed" means "transcribed," not "fully processed"
+
 ---
 
 # Phase Completion Rules
@@ -249,7 +266,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 9 — Speech Recognition**
+**Phase 10 — Speaker Analysis**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 

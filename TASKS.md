@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -121,16 +121,16 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0011's rulings.
 * [x] Integration tests: list/get/segments happy paths, both 404 codes,
   a video with zero transcripts returns an empty list
 
-## WP-4 — Transcript IPC & Read-Only Viewer (depends on WP-3)
+## WP-4 — Transcript IPC & Read-Only Viewer (depends on WP-3) ✅
 
-* [ ] `transcript:*` data proxies (list-by-video/get/segments) — typed,
+* [x] `transcript:*` data proxies (list-by-video/get/segments) — typed,
   sender-validated, following the established data-proxy conventions,
   wired through `ipc-client.ts`'s route table
-* [ ] Transcript Zod schemas + service + TanStack Query hooks
-* [ ] Read-only transcript view reachable from the video row (segment
+* [x] Transcript Zod schemas + service + TanStack Query hooks
+* [x] Read-only transcript view reachable from the video row (segment
   timestamps, text, confidence; detected language shown) — rendered only
   when a transcript exists
-* [ ] Unit and component tests
+* [x] Unit and component tests
 
 ---
 
@@ -211,6 +211,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 6 — Queue Engine (WP-1 → WP-4: domain state machine & scheduler, queue API & SSE, IPC event bridge, queue page UI; ADR-0008; 132 backend + 428 frontend tests; CDP-driven live check passed)
 * [x] Phase 7 — Video Import (WP-1 → WP-4: FFprobe/checksum backend, video API, import IPC incl. folder/drag-drop, video library UI; ADR-0009; 172 backend + 557 frontend tests; CDP-driven live check passed)
 * [x] Phase 8 — FFmpeg Core Pipeline (WP-1 → WP-4: real validate/extract_audio stage workers, assets & job-linkage API, assets IPC, video library thumbnail/status UI; ADR-0010; 207 backend + 581 frontend tests; CDP-driven live check passed)
+* [x] Phase 9 — Speech Recognition (WP-1 → WP-4: speech provider foundation & Faster-Whisper, speech recognition stage, transcript read API, transcript IPC & read-only viewer; ADR-0011; 240 backend + 630 frontend tests; CDP-driven live check passed with a real Whisper model)
 
 ---
 
@@ -1062,6 +1063,54 @@ Phase 9 notes:
 * WP-3 quality gate (lead-verified independently): `ruff` clean, `mypy`
   (canonical scope, 115 files) clean, `pytest` 240 passed (implementer
   2×, lead 1×, no flakiness).
+* WP-4 reviewed and accepted (`7f2fe81`). Lead rulings:
+  * `transcript:*` IPC channels and payload validation (`transcript-
+    payloads.ts`) copy the established `video:*` data-proxy pattern
+    exactly, including a new `registerTranscriptIdHandler` mirroring
+    `registerVideoIdHandler` — accepted, no deviations.
+  * First transcript in `useTranscripts(video.id)`'s list is treated as
+    canonical (a video has at most one in practice — the stage worker
+    replaces rather than appends), the same posture WP-2's `useJob`
+    already took for `video.jobId`. Accepted; no UI acknowledges the
+    theoretical multi-transcript case.
+  * The transcript disclosure renders only when a transcript exists (no
+    empty section on every row) — confirmed live: a video whose job
+    hasn't reached `speech_recognition` shows nothing extra.
+  * Loading/error/empty-segments inline states inside the expanded
+    disclosure ("Loading transcript…", "Failed to load the transcript.",
+    "This transcript has no segments.") were not explicitly specified
+    but are necessary for a non-broken feature — accepted, minimal and
+    consistent with existing inline-state copy elsewhere in the app.
+  * Confidence shown as a rounded percentage next to each segment's
+    timestamp only when non-null; omitted (not "n/a") when absent —
+    accepted, matches the nullable-confidence posture used elsewhere.
+* WP-4 quality gate (lead-verified independently): `npm test` 630/630,
+  `tsc -b` clean, oxlint clean (pre-existing `button.tsx` warning only).
+* Phase 9 closure live check (CDP-driven, `live-check.mjs` pattern,
+  first phase to exercise a **real** AI model rather than a fake): with
+  `KHMERDUB_WHISPER_MODEL=tiny`/`KHMERDUB_WHISPER_DEVICE=cpu` (env vars
+  inherited by the spawned backend process from the Electron main
+  process — avoids `large-v3`'s multi-GB download for the check),
+  imported a real ffmpeg-generated video, started its auto-created job
+  over the same IPC call the Queue page's Start button uses, and
+  watched it progress through the real `validate` → `extract_audio` →
+  `speech_recognition` stages to `completed` in under 10 seconds on
+  CPU. The tiny model correctly ran real inference and determined the
+  video (a synthetic tone, no real speech) had no speech content — a
+  `Transcript` persisted with `provider="faster-whisper"`,
+  `language="en"`, `confidence=null`, zero segments (ADR-0011: "no
+  speech found" is a result, not an error) — confirmed both over the
+  raw IPC surface (`listTranscripts`/`getTranscriptSegments`) and in the
+  actual rendered UI (Projects "Open" button → Videos page → a real
+  "Transcript (en)" disclosure that expands to "This transcript has no
+  segments."). This is real, first-run model-download-and-load behavior,
+  not a mock — the strongest evidence available that WP-1's provider
+  wiring is correct beyond the unit-level fakes.
+* Phase 9 closure: all four work packages reviewed, gate-checked, and
+  committed. Combined final gate: backend `ruff`/`mypy` (canonical
+  scope, 115 files) clean, `pytest` 240 passed; frontend `npm test`
+  630/630, `tsc -b` clean, oxlint clean (pre-existing `button.tsx`
+  warning only).
 
 Do not store permanent documentation here.
 
