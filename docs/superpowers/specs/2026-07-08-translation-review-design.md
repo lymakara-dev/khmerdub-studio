@@ -75,7 +75,7 @@ partial update via Pydantic's `model_fields_set`, not sentinel values.
 
 ```
 TranslationUpdateRequest {
-  translated_text?: str   # non-empty after trim, else 400
+  translated_text?: str   # non-empty after trim, else 422 VALIDATION_ERROR
   reviewed?: bool
 }
 ```
@@ -144,7 +144,9 @@ audio disappears once the mutation settles.
 
 ## Error handling
 
-* Blank `translated_text` after trim → `400`, surfaced inline on the row
+* Blank `translated_text` after trim → `422 VALIDATION_ERROR` (Pydantic
+  `field_validator`, the same mechanism `ProjectCreateRequest.validate_name`
+  already uses), surfaced inline on the row
   as plain text (`<p className="text-destructive">`, the same pattern
   `TranscriptSegmentList`'s existing error state already uses — there is
   no dedicated `ErrorBanner` component in this codebase yet despite the
@@ -160,7 +162,7 @@ audio disappears once the mutation settles.
 
 * Backend: unit tests for `update_translation` (partial update via
   `model_fields_set`; `TtsOutput` deleted when text changes; not deleted
-  when only `reviewed` toggles; 404 on unknown id; 400 on blank text)
+  when only `reviewed` toggles; 404 on unknown id; 422 on blank text)
   plus one `TestClient` API test, following the existing per-endpoint
   test file convention.
 * Frontend: `useUpdateTranslation` hook test (fires PATCH with the
