@@ -20,9 +20,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VideoListItem } from "@/components/videos/video-list-item";
 import { getVideoAssets } from "@/services/video-service";
 import { getJobRecord } from "@/services/queue-service";
-import { getTranscriptSegments, listTranscripts } from "@/services/transcript-service";
+import {
+  getTranscriptSegments,
+  getTranscriptSpeakers,
+  listTranscripts,
+} from "@/services/transcript-service";
 import type { Job } from "@/types/queue";
-import type { Transcript, TranscriptSegment } from "@/types/transcript";
+import type { Speaker, Transcript, TranscriptSegment } from "@/types/transcript";
 import type { Video, VideoAsset } from "@/types/video";
 
 vi.mock("@/services/video-service", () => ({
@@ -35,6 +39,7 @@ vi.mock("@/services/queue-service", () => ({
 
 vi.mock("@/services/transcript-service", () => ({
   getTranscriptSegments: vi.fn(),
+  getTranscriptSpeakers: vi.fn(),
   listTranscripts: vi.fn(),
 }));
 
@@ -42,6 +47,7 @@ const getVideoAssetsMock = vi.mocked(getVideoAssets);
 const getJobRecordMock = vi.mocked(getJobRecord);
 const listTranscriptsMock = vi.mocked(listTranscripts);
 const getTranscriptSegmentsMock = vi.mocked(getTranscriptSegments);
+const getTranscriptSpeakersMock = vi.mocked(getTranscriptSpeakers);
 
 function makeVideo(overrides: Partial<Video> = {}): Video {
   return {
@@ -110,6 +116,16 @@ function makeSegment(overrides: Partial<TranscriptSegment> = {}): TranscriptSegm
   };
 }
 
+function makeSpeaker(overrides: Partial<Speaker> = {}): Speaker {
+  return {
+    id: "speaker-1",
+    label: "SPEAKER_00",
+    estimatedGender: "male",
+    confidence: 0.75,
+    ...overrides,
+  };
+}
+
 function renderItem(video: Video, onDelete: (video: Video) => void = vi.fn()) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -134,6 +150,7 @@ beforeEach(() => {
   getJobRecordMock.mockResolvedValue(makeJob());
   listTranscriptsMock.mockResolvedValue([]);
   getTranscriptSegmentsMock.mockResolvedValue([]);
+  getTranscriptSpeakersMock.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -288,5 +305,67 @@ describe("transcript disclosure (Phase 9 WP-4; ADR-0011)", () => {
     fireEvent.click(toggle);
 
     expect(screen.queryByText("Hello there.")).toBeNull();
+  });
+});
+
+describe("speaker labels (Phase 10 WP-4; ADR-0012)", () => {
+  it("shows the speaker's label and gender for a segment with a resolvable speaker", async () => {
+    listTranscriptsMock.mockResolvedValue([makeTranscript()]);
+    getTranscriptSegmentsMock.mockResolvedValue([
+      makeSegment({ speakerId: "speaker-1" }),
+    ]);
+    getTranscriptSpeakersMock.mockResolvedValue([
+      makeSpeaker({ id: "speaker-1", label: "SPEAKER_00", estimatedGender: "male" }),
+    ]);
+
+    renderItem(makeVideo());
+
+    const toggle = await screen.findByRole("button", { name: "Transcript (en)" });
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(getTranscriptSpeakersMock).toHaveBeenCalledExactlyOnceWith(
+        "transcript-1",
+        expect.any(AbortSignal),
+      );
+    });
+    expect(await screen.findByText("SPEAKER_00 · male")).toBeDefined();
+  });
+
+  it("shows nothing extra for a segment with a null speakerId", async () => {
+    listTranscriptsMock.mockResolvedValue([makeTranscript()]);
+    getTranscriptSegmentsMock.mockResolvedValue([makeSegment({ speakerId: null })]);
+    getTranscriptSpeakersMock.mockResolvedValue([]);
+
+    renderItem(makeVideo());
+
+    const toggle = await screen.findByRole("button", { name: "Transcript (en)" });
+    fireEvent.click(toggle);
+
+    await screen.findByText("Hello there.");
+    expect(screen.queryByText(/SPEAKER_/)).toBeNull();
+  });
+
+  it("shows just the label, with no gender suffix, for a fallback-shaped speaker", async () => {
+    listTranscriptsMock.mockResolvedValue([makeTranscript()]);
+    getTranscriptSegmentsMock.mockResolvedValue([
+      makeSegment({ speakerId: "speaker-1" }),
+    ]);
+    getTranscriptSpeakersMock.mockResolvedValue([
+      makeSpeaker({
+        id: "speaker-1",
+        label: "SPEAKER_00",
+        estimatedGender: null,
+        confidence: null,
+      }),
+    ]);
+
+    renderItem(makeVideo());
+
+    const toggle = await screen.findByRole("button", { name: "Transcript (en)" });
+    fireEvent.click(toggle);
+
+    expect(await screen.findByText("SPEAKER_00")).toBeDefined();
+    expect(screen.queryByText(/SPEAKER_00 ·/)).toBeNull();
   });
 });

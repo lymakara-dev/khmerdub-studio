@@ -1,8 +1,10 @@
 import { apiGet } from "@/services/api-client";
 import {
+  speakerListSchema,
   transcriptListSchema,
   transcriptSchema,
   transcriptSegmentListSchema,
+  type Speaker,
   type Transcript,
   type TranscriptSegment,
 } from "@/types/transcript";
@@ -57,4 +59,19 @@ export function getTranscriptSegments(
     transcriptSegmentListSchema,
     { signal },
   );
+}
+
+/**
+ * Fetch a transcript's detected speakers (ADR-0012 "Speaker Analysis"),
+ * ordered by label. Empty array when the `speaker_detection` stage
+ * hasn't run yet. Throws `TRANSCRIPT_NOT_FOUND` for an unknown
+ * transcript id.
+ */
+export function getTranscriptSpeakers(
+  transcriptId: string,
+  signal?: AbortSignal,
+): Promise<Speaker[]> {
+  return apiGet(`/transcripts/${transcriptId}/speakers`, speakerListSchema, {
+    signal,
+  });
 }

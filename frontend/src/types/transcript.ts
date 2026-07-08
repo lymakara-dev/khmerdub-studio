@@ -71,3 +71,32 @@ export type TranscriptSegment = z.output<typeof transcriptSegmentSchema>;
 
 /** Segment list payload of `GET /transcripts/{id}/segments`, ordered by sequence. */
 export const transcriptSegmentListSchema = z.array(transcriptSegmentSchema);
+
+/**
+ * One detected speaker as reported by `GET /transcripts/{id}/speakers`
+ * (ADR-0012 "Speaker Analysis"). `estimatedGender` is `"male"`,
+ * `"female"`, `"unknown"`, or `null` (the graceful single-speaker
+ * fallback when diarization is unavailable). `confidence` is nullable,
+ * mirroring `transcriptSchema`/`transcriptSegmentSchema`.
+ */
+export const speakerSchema = z
+  .object({
+    id: z.string(),
+    label: z.string(),
+    estimated_gender: z.enum(["male", "female", "unknown"]).nullable(),
+    confidence: z.number().nullable(),
+  })
+  .transform((raw) => ({
+    id: raw.id,
+    label: raw.label,
+    estimatedGender: raw.estimated_gender,
+    confidence: raw.confidence,
+  }));
+
+export type Speaker = z.output<typeof speakerSchema>;
+
+/**
+ * Speaker list payload of `GET /transcripts/{id}/speakers`, ordered by
+ * label. Empty array when the `speaker_detection` stage hasn't run yet.
+ */
+export const speakerListSchema = z.array(speakerSchema);

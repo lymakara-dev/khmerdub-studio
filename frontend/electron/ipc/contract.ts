@@ -276,6 +276,12 @@ export const IPC_CHANNELS = {
    * 10 (Speaker Analysis) runs.
    */
   transcriptGetSegments: "transcript:get-segments",
+  /**
+   * Proxies `GET /api/v1/transcripts/{id}/speakers` (ADR-0012: "Speaker
+   * Analysis"), ordered by label; 404 `TRANSCRIPT_NOT_FOUND`. Empty array
+   * when the `speaker_detection` stage hasn't run yet.
+   */
+  transcriptGetSpeakers: "transcript:get-speakers",
   // Native file dialog channels (part 12, File Dialogs). Dialogs run in
   // the main process only; each channel takes no payload and returns a
   // DialogFileResult / DialogFilesResult inside the IpcResult envelope.
@@ -368,6 +374,8 @@ export type TranscriptListChannel = typeof IPC_CHANNELS.transcriptList;
 export type TranscriptGetChannel = typeof IPC_CHANNELS.transcriptGet;
 export type TranscriptGetSegmentsChannel =
   typeof IPC_CHANNELS.transcriptGetSegments;
+export type TranscriptGetSpeakersChannel =
+  typeof IPC_CHANNELS.transcriptGetSpeakers;
 export type DialogOpenProjectChannel = typeof IPC_CHANNELS.dialogOpenProject;
 export type DialogSaveProjectChannel = typeof IPC_CHANNELS.dialogSaveProject;
 export type DialogImportVideosChannel = typeof IPC_CHANNELS.dialogImportVideos;
@@ -508,6 +516,14 @@ export interface KhmerDubApi {
    * `TRANSCRIPT_NOT_FOUND` for an unknown id.
    */
   getTranscriptSegments(
+    transcriptId: string,
+  ): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * `transcript:get-speakers`: proxy
+   * `GET /api/v1/transcripts/{id}/speakers`, ordered by label.
+   * `TRANSCRIPT_NOT_FOUND` for an unknown id.
+   */
+  getTranscriptSpeakers(
     transcriptId: string,
   ): Promise<IpcResult<BackendHttpResponse>>;
   /**

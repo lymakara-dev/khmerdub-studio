@@ -117,6 +117,10 @@ describe("IPC command channels", () => {
     expect(IPC_CHANNELS.transcriptGetSegments).toBe("transcript:get-segments");
   });
 
+  it("includes the speakers data proxy channel (Phase 10 WP-4; ADR-0012)", () => {
+    expect(IPC_CHANNELS.transcriptGetSpeakers).toBe("transcript:get-speakers");
+  });
+
   it("includes the import folder picker dialog channel (Phase 7 WP-3)", () => {
     expect(IPC_CHANNELS.dialogSelectImportFolder).toBe(
       "dialog:select-import-folder",

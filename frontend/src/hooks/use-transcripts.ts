@@ -1,6 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { getTranscriptSegments, listTranscripts } from "@/services/transcript-service";
+import {
+  getTranscriptSegments,
+  getTranscriptSpeakers,
+  listTranscripts,
+} from "@/services/transcript-service";
 
 /**
  * Transcript server state (handbook part 06, "State Management": server
@@ -44,6 +48,24 @@ export function useTranscriptSegments(transcriptId: string | null) {
   return useQuery({
     queryKey: transcriptSegmentsQueryKey(transcriptId ?? "none"),
     queryFn: ({ signal }) => getTranscriptSegments(transcriptId as string, signal),
+    enabled: transcriptId !== null,
+  });
+}
+
+/** Query key for one transcript's speakers. */
+export function transcriptSpeakersQueryKey(transcriptId: string) {
+  return [...TRANSCRIPTS_QUERY_KEY_PREFIX, transcriptId, "speakers"] as const;
+}
+
+/**
+ * Query a transcript's detected speakers (ADR-0012 "Speaker Analysis").
+ * Disabled when `transcriptId` is `null` (no transcript to fetch
+ * speakers for yet, or the disclosure is collapsed).
+ */
+export function useTranscriptSpeakers(transcriptId: string | null) {
+  return useQuery({
+    queryKey: transcriptSpeakersQueryKey(transcriptId ?? "none"),
+    queryFn: ({ signal }) => getTranscriptSpeakers(transcriptId as string, signal),
     enabled: transcriptId !== null,
   });
 }

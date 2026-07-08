@@ -13,6 +13,7 @@ import { ApiError } from "@/services/api-error";
 import {
   getTranscript,
   getTranscriptSegments,
+  getTranscriptSpeakers,
   listTranscripts,
 } from "@/services/transcript-service";
 
@@ -56,6 +57,20 @@ const camelSegment = {
   text: "Hello there.",
   speakerId: null,
   confidence: 0.88,
+};
+
+const wireSpeaker = {
+  id: "44444444-4444-4444-8444-444444444444",
+  label: "SPEAKER_00",
+  estimated_gender: "male",
+  confidence: 0.75,
+};
+
+const camelSpeaker = {
+  id: wireSpeaker.id,
+  label: "SPEAKER_00",
+  estimatedGender: "male",
+  confidence: 0.75,
 };
 
 const transcriptNotFoundEnvelope = {
@@ -184,6 +199,32 @@ describe("IPC transport (preload API present)", () => {
     );
   });
 
+  it("fetches speakers through transcript:get-speakers and maps to camelCase", async () => {
+    const api = stubIpcApi({
+      getTranscriptSpeakers: vi
+        .fn()
+        .mockResolvedValue(ipcOk(envelope([wireSpeaker]))),
+    });
+
+    const speakers = await getTranscriptSpeakers(wireTranscript.id);
+
+    expect(speakers).toEqual([camelSpeaker]);
+    expect(api.getTranscriptSpeakers).toHaveBeenCalledExactlyOnceWith(
+      wireTranscript.id,
+    );
+  });
+
+  it("returns an empty speaker list when the stage hasn't run yet", async () => {
+    const api = stubIpcApi({
+      getTranscriptSpeakers: vi.fn().mockResolvedValue(ipcOk(envelope([]))),
+    });
+
+    await expect(getTranscriptSpeakers(wireTranscript.id)).resolves.toEqual([]);
+    expect(api.getTranscriptSpeakers).toHaveBeenCalledExactlyOnceWith(
+      wireTranscript.id,
+    );
+  });
+
   it("maps the TRANSCRIPT_NOT_FOUND error envelope onto ApiError", async () => {
     stubIpcApi({
       getTranscript: vi
@@ -222,6 +263,20 @@ describe("IPC transport (preload API present)", () => {
 
     expect(error.code).toBe("INVALID_RESPONSE");
     expect(error.recoverable).toBe(false);
+  });
+
+  it("maps the TRANSCRIPT_NOT_FOUND error envelope onto ApiError for getTranscriptSpeakers", async () => {
+    stubIpcApi({
+      getTranscriptSpeakers: vi
+        .fn()
+        .mockResolvedValue(ipcOk(transcriptNotFoundEnvelope, { status: 404 })),
+    });
+
+    const error = await captureRejection(getTranscriptSpeakers("missing"));
+
+    expect(error.code).toBe("TRANSCRIPT_NOT_FOUND");
+    expect(error.recoverable).toBe(true);
+    expect(error.status).toBe(404);
   });
 });
 
@@ -267,6 +322,21 @@ describe("HTTP fallback transport (no preload API)", () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe(
       `http://127.0.0.1:8000/api/v1/transcripts/${wireTranscript.id}/segments`,
+    );
+    expect(init.method).toBe("GET");
+  });
+
+  it("fetches speakers from GET /api/v1/transcripts/{id}/speakers", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(envelope([wireSpeaker]))),
+    );
+
+    const speakers = await getTranscriptSpeakers(wireTranscript.id);
+
+    expect(speakers).toEqual([camelSpeaker]);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      `http://127.0.0.1:8000/api/v1/transcripts/${wireTranscript.id}/speakers`,
     );
     expect(init.method).toBe("GET");
   });

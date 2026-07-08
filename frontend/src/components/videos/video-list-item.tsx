@@ -4,16 +4,20 @@ import { Link } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
 import { useJob } from "@/hooks/use-queue";
-import { useTranscriptSegments, useTranscripts } from "@/hooks/use-transcripts";
+import {
+  useTranscriptSegments,
+  useTranscriptSpeakers,
+  useTranscripts,
+} from "@/hooks/use-transcripts";
 import { useVideoAssets } from "@/hooks/use-videos";
 import { statusLabel } from "@/types/queue";
-import type { TranscriptSegment } from "@/types/transcript";
+import type { Speaker, TranscriptSegment } from "@/types/transcript";
 import type { Video } from "@/types/video";
 import { cn } from "@/utils/cn";
 
 /**
  * One row of the video library list (handbook parts 13/21, Video
- * Preview / Video Player metadata; ADR-0010; ADR-0011). Purely
+ * Preview / Video Player metadata; ADR-0010; ADR-0011; ADR-0012). Purely
  * presentational (part 21: no business logic inside presentation
  * components) except for the internal reads below — the page owns the
  * delete workflow, but per-video thumbnail/job-status/transcript data is
@@ -21,7 +25,10 @@ import { cn } from "@/utils/cn";
  * matching ADR-0010's accepted per-video request-count cost. The
  * transcript disclosure renders only when a transcript exists (ADR-0011
  * "Frontend scope") — no empty section clutters rows whose job hasn't
- * reached `speech_recognition` yet.
+ * reached `speech_recognition` yet. Each segment additionally shows its
+ * speaker's label and estimated gender when the `speaker_detection`
+ * stage has assigned one (ADR-0012 "Frontend") — still read-only, no
+ * correction UI (a later-phase concern).
  */
 
 interface VideoListItemProps {
@@ -63,6 +70,9 @@ export function VideoListItem({ video, onDelete }: VideoListItemProps) {
   // the same "first of the list is canonical" posture as `video.jobId`.
   const transcript = transcriptsQuery.data?.[0];
   const segmentsQuery = useTranscriptSegments(
+    transcriptExpanded && transcript !== undefined ? transcript.id : null,
+  );
+  const speakersQuery = useTranscriptSpeakers(
     transcriptExpanded && transcript !== undefined ? transcript.id : null,
   );
 
@@ -146,6 +156,7 @@ export function VideoListItem({ video, onDelete }: VideoListItemProps) {
           {transcriptExpanded && (
             <TranscriptSegmentList
               segments={segmentsQuery.data}
+              speakers={speakersQuery.data}
               isLoading={segmentsQuery.isLoading}
               isError={segmentsQuery.isError}
             />
@@ -158,17 +169,22 @@ export function VideoListItem({ video, onDelete }: VideoListItemProps) {
 
 interface TranscriptSegmentListProps {
   readonly segments: TranscriptSegment[] | undefined;
+  readonly speakers: Speaker[] | undefined;
   readonly isLoading: boolean;
   readonly isError: boolean;
 }
 
 /**
  * Read-only transcript segment list (ADR-0011 "Frontend scope": a
- * minimal read-only view — timestamps, text, confidence only; no
- * editing, search, or speaker column, which are later-phase concerns).
+ * minimal read-only view — timestamps, text, confidence only. ADR-0012
+ * extends this with each segment's speaker label and estimated gender,
+ * kept just as minimal — plain text, no color-coding, no avatars, no
+ * interactivity — still no editing or correction UI, a later-phase
+ * concern).
  */
 function TranscriptSegmentList({
   segments,
+  speakers,
   isLoading,
   isError,
 }: TranscriptSegmentListProps) {
@@ -191,21 +207,34 @@ function TranscriptSegmentList({
       </p>
     );
   }
+  const speakersById = new Map((speakers ?? []).map((speaker) => [speaker.id, speaker]));
   return (
     <ol className="flex max-h-64 flex-col gap-2 overflow-y-auto rounded-md border bg-accent/20 p-2">
-      {segments.map((segment) => (
-        <li key={segment.id} className="flex flex-col gap-0.5 text-xs">
-          <div className="flex items-center gap-2 text-muted-foreground">
-            <span className="font-mono">
-              {formatDuration(segment.startMs)}–{formatDuration(segment.endMs)}
-            </span>
-            {segment.confidence !== null && (
-              <span>{Math.round(segment.confidence * 100)}% confidence</span>
-            )}
-          </div>
-          <p className="text-foreground">{segment.text}</p>
-        </li>
-      ))}
+      {segments.map((segment) => {
+        const speaker =
+          segment.speakerId === null ? undefined : speakersById.get(segment.speakerId);
+        return (
+          <li key={segment.id} className="flex flex-col gap-0.5 text-xs">
+            <div className="flex items-center gap-2 text-muted-foreground">
+              <span className="font-mono">
+                {formatDuration(segment.startMs)}–{formatDuration(segment.endMs)}
+              </span>
+              {speaker !== undefined && (
+                <span>
+                  {speaker.label}
+                  {speaker.estimatedGender !== null
+                    ? ` · ${speaker.estimatedGender}`
+                    : ""}
+                </span>
+              )}
+              {segment.confidence !== null && (
+                <span>{Math.round(segment.confidence * 100)}% confidence</span>
+              )}
+            </div>
+            <p className="text-foreground">{segment.text}</p>
+          </li>
+        );
+      })}
     </ol>
   );
 }
