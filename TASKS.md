@@ -101,9 +101,9 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0012's rulings.
   missing-token/pipeline-load-failure raises `DiarizationUnavailableError`,
   registry resolution — no test ever loads a real Pyannote model
 
-## WP-2 — Speaker Detection Stage (depends on WP-1)
+## WP-2 — Speaker Detection Stage (depends on WP-1) ✅
 
-* [ ] `TranscriptRepository` gains two new methods: `assign_speakers`
+* [x] `TranscriptRepository` gains two new methods: `assign_speakers`
   (batch `(segment_id, speaker_id | None)` update of
   `transcript_segments.speaker_id` — `add_segments` stays insert-only)
   and `delete_speakers_for_transcript` (bulk delete of `speakers` rows
@@ -113,7 +113,7 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0012's rulings.
   must null every affected segment's `speaker_id` via `assign_speakers`
   *before* `delete_speakers_for_transcript`, not after — deleting first
   would violate the FK.
-* [ ] Real `SpeakerDetectionWorker` (`workers/`) registered in
+* [x] Real `SpeakerDetectionWorker` (`workers/`) registered in
   `default_stage_registry()` for `Stage.SPEAKER_DETECTION` only: loads
   the job's canonical transcript+segments+audio asset, diarizes (or
   falls back to `SPEAKER_00` on `DiarizationUnavailableError`), assigns
@@ -121,11 +121,11 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0012's rulings.
   speaker, persists in one transaction in the RESTRICT-safe order above
   (null segment FKs → delete stale speakers → insert new speakers →
   reassign segment FKs)
-* [ ] No-transcript/no-audio-asset skip (silent video — the Phase 9/8
+* [x] No-transcript/no-audio-asset skip (silent video — the Phase 9/8
   skip chain continues); missing audio file on disk → `INVALID_MEDIA`
   (existing code, no new one); a single speaker's gender-estimation
   failure degrades to `estimated_gender=None`, never fails the stage
-* [ ] Tests: full stage run against a fake provider (speakers+segment
+* [x] Tests: full stage run against a fake provider (speakers+segment
   assignments persisted, re-run replaces without an IntegrityError),
   fallback-path run (provider raises `DiarizationUnavailableError` →
   single `SPEAKER_00` covering every segment), no-transcript skip,
@@ -1247,6 +1247,35 @@ Phase 10 notes:
   `mypy backend` shows 16 pre-existing test-file errors (grown from
   the ~11 documented since Phase 7 WP-1) — none in files this WP
   touched; still outside the canonical gate, still Low Priority.
+* WP-2 reviewed and accepted (`3014914`). Lead rulings:
+  * The RESTRICT-safe re-run ordering (null segment FKs → delete stale
+    speakers → insert new → reassign) was not just implemented but
+    *proven*: the implementer temporarily reversed the delete/null
+    order, reran the re-run test, watched it fail with a real
+    `IntegrityError`, then reverted — the strongest evidence a
+    regression-guarding test actually guards against the regression it
+    claims to. Accepted as the standard to hold future re-run tests to.
+  * Lead fixed one small consistency gap before merging: `workers/
+    __init__.py` wasn't updated to export `SpeakerDetectionWorker`
+    alongside the other three real workers (functionally harmless —
+    `registry.py` imports it directly from its own module — but
+    inconsistent with the package's public surface). Added the import
+    and `__all__` entry; gates reverified green after the fix.
+  * Midpoint-in-a-diarization-gap segments assign to the nearest turn
+    by start-time proximity rather than staying unassigned — accepted;
+    a nearby speaker guess beats a blank speaker column, and this only
+    arises when diarization turns don't tile a transcript perfectly.
+  * Gender-estimation failures caught with a broad `except Exception`
+    (not just the provider's own declared exceptions) — accepted per
+    ADR-0012's explicit "never fail the stage for this" instruction;
+    even an unexpected heuristic bug degrades one speaker, not the job.
+  * Fallback turn's span computed via explicit min/max over segment
+    timestamps rather than trusting sequence order to also be
+    chronological order — accepted, costs nothing and relies on one
+    fewer unstated assumption.
+* WP-2 quality gate (lead-verified independently): `ruff` clean, `mypy`
+  (canonical scope, 118 files) clean, `pytest` 265 passed (implementer
+  2×, lead 1× after the `__init__.py` fix, no flakiness).
 
 Do not store permanent documentation here.
 
