@@ -62,6 +62,14 @@ class Settings(BaseSettings):
     ollama_host: str = "http://localhost:11434"
     ollama_translation_model: str = "qwen3:14b"
 
+    # Refinement pass (ADR-0014): a second, distinct LLM pass over
+    # already-translated Khmer text (grammar/terminology/phrasing
+    # polish), not a second translation. A separate setting from
+    # ``ollama_translation_model`` so the two passes can be tuned
+    # independently later, even though both default to the same model
+    # today (part 23).
+    ollama_refinement_model: str = "qwen3:14b"
+
     @model_validator(mode="after")
     def resolve_database_url(self) -> Self:
         """Derive the default SQLite URL from the configured data directory."""

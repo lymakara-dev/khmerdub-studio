@@ -956,6 +956,14 @@ class FakeTranslationProvider(TranslationProvider):
         assert self._batch_result is not None
         return self._batch_result
 
+    async def refine(self, text: str) -> str:
+        """Unused: this worker predates refinement (ADR-0014, WP-2)."""
+        raise NotImplementedError
+
+    async def refine_batch(self, texts: Sequence[str]) -> tuple[str, ...]:
+        """Unused: this worker predates refinement (ADR-0014, WP-2)."""
+        raise NotImplementedError
+
     async def supported_languages(self) -> tuple[str, ...]:
         """Report the fixed Khmer-only claim (ADR-0013)."""
         return ("km",)

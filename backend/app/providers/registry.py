@@ -115,7 +115,8 @@ def default_provider_registry() -> ProviderRegistry:
         ProviderCategory.TRANSLATION,
         OllamaTranslationProvider(
             host=settings.ollama_host,
-            model=settings.ollama_translation_model,
+            translation_model=settings.ollama_translation_model,
+            refinement_model=settings.ollama_refinement_model,
         ),
     )
     return registry
