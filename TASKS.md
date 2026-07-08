@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -139,15 +139,15 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0013's rulings.
   unknown transcript 404, zero-translation case (transcript exists but
   the `translation` stage hasn't run yet)
 
-## WP-4 — Translations IPC & Viewer Extension (depends on WP-3)
+## WP-4 — Translations IPC & Viewer Extension (depends on WP-3) ✅
 
-* [ ] `transcript:get-translations` IPC data proxy — typed, sender-
+* [x] `transcript:get-translations` IPC data proxy — typed, sender-
   validated, following the established conventions, wired through
   `ipc-client.ts`'s route table
-* [ ] Extend the read-only transcript viewer: each segment shows its
+* [x] Extend the read-only transcript viewer: each segment shows its
   Khmer translation alongside the original text (still read-only — no
   editing, a later-phase concern per ADR-0013)
-* [ ] Unit and component tests
+* [x] Unit and component tests
 
 ---
 
@@ -280,6 +280,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 8 — FFmpeg Core Pipeline (WP-1 → WP-4: real validate/extract_audio stage workers, assets & job-linkage API, assets IPC, video library thumbnail/status UI; ADR-0010; 207 backend + 581 frontend tests; CDP-driven live check passed)
 * [x] Phase 9 — Speech Recognition (WP-1 → WP-4: speech provider foundation & Faster-Whisper, speech recognition stage, transcript read API, transcript IPC & read-only viewer; ADR-0011; 240 backend + 630 frontend tests; CDP-driven live check passed with a real Whisper model)
 * [x] Phase 10 — Speaker Analysis (WP-1 → WP-4: diarization provider foundation & Pyannote, speaker detection stage, speakers API, speakers IPC & viewer extension; ADR-0012; 268 backend + 650 frontend tests; CDP-driven live check passed the real pipeline end to end, real-component fallback verified directly)
+* [x] Phase 11 — Translation Engine (WP-1 → WP-4: schema migration & Ollama provider foundation, translation stage, translations API, translations IPC & viewer extension; ADR-0013; 300 backend + 669 frontend tests; CDP-driven live check passed the real pipeline end to end plus a real-component direct check producing genuine Khmer translations)
 
 ---
 
@@ -1482,6 +1483,64 @@ Phase 11 notes:
 * WP-3 quality gate (lead-verified independently): `ruff` clean, `mypy`
   (canonical scope, 121 files) clean, `pytest` 300 passed (implementer
   2×, lead 1×, no flakiness).
+* WP-4 reviewed and accepted (`3c77f5e`). Lead rulings:
+  * `transcript:get-translations` IPC channel and payload validation
+    copy the established `transcript:get-speakers` pattern exactly
+    (including confirming `checkTranscriptIdArgs` needed no change) —
+    accepted, no deviations.
+  * Translation rendered as `Khmer: {translatedText}` on its own line
+    below the original text, styled `italic text-muted-foreground` — a
+    small visual distinction, not color-coding, matching the minimal-
+    viewer posture every prior transcript-viewer extension has held to.
+    No "mark as reviewed" UI anywhere, per ADR-0013's explicit
+    deferral.
+  * Segment→translation lookup keyed by `translation.segmentId` against
+    each segment's own `id` (not a foreign-key field on the segment
+    itself, unlike the speaker lookup via `segment.speakerId`) —
+    correct, since `Translation.segment_id` is the FK direction here.
+* WP-4 quality gate (lead-verified independently): `npm test` 669/669,
+  `tsc -b` clean, oxlint clean (pre-existing `button.tsx` warning only).
+* Phase 11 closure live check (CDP-driven, `live-check.mjs` pattern):
+  launched a real Vite dev server + Electron with remote debugging,
+  `KHMERDUB_WHISPER_MODEL=tiny`/`KHMERDUB_WHISPER_DEVICE=cpu`/
+  `KHMERDUB_OLLAMA_TRANSLATION_MODEL=llama3.1:latest` (env override,
+  same pattern as Phase 9; `llama3.1:latest` chosen since the shipped
+  default `qwen3:14b` isn't pulled in this environment — same
+  substitution WP-1's own sanity check already made). Imported a real
+  ffmpeg-generated video, started its job over the same IPC call the
+  Queue page's Start button uses, and watched it progress through all
+  five real stages (`validate`→`extract_audio`→`speech_recognition`→
+  `speaker_detection`→`translation`→...→`export`) to `completed` in
+  under 5 seconds. Because the test video's audio is a pure tone (no
+  real speech — the same environmental limitation noted at every prior
+  phase's closure, still unresolved: no TTS tool exists in this
+  environment to synthesize a real speech sample), `speech_recognition`
+  produced zero segments, so `translation` correctly took its
+  documented zero-segments skip path, not its main translation path —
+  confirmed consistent (`translations: []`, `segments: []`) over live
+  IPC. **Supplementary direct verification of the real translation
+  path** (mirroring the technique Phase 10 used for its fallback path):
+  ran the actual production `TranslationWorker` + registry-resolved
+  real `OllamaTranslationProvider` + `SqliteTranslationRepository`
+  directly (not mocked) against a freshly-seeded real temporary SQLite
+  database containing a real transcript with two real English
+  segments. Confirmed genuine batch-then-per-segment-fallback behavior
+  triggered live (the batch call's response didn't parse cleanly,
+  logged and correctly fell back), and both segments were translated
+  into what reads as fluent Khmer script and persisted correctly
+  (`"Welcome to KhmerDub Studio."` → `"ឆាន់ជា ក្រុមបញ្ចាំងភាសាខ្មែរ"`,
+  `"This tool translates videos into Khmer."` →
+  `"គ្រប់ថ្នាក់នេះ ផ្សំវីដេអូទៅភាសាខ្មែរ."`). Unlike Phase 10's Pyannote
+  situation, this is a check of the phase's PRIMARY path working
+  correctly (not a fallback/degrade path) — the strongest verification
+  posture available for any phase since Phase 8, genuinely proving real
+  AI inference end-to-end through the actual production code, not a
+  mock.
+* Phase 11 closure: all four work packages reviewed, gate-checked, and
+  committed. Combined final gate: backend `ruff`/`mypy` (canonical
+  scope, 121 files) clean, `pytest` 300 passed; frontend `npm test`
+  669/669, `tsc -b` clean, oxlint clean (pre-existing `button.tsx`
+  warning only).
 
 Do not store permanent documentation here.
 

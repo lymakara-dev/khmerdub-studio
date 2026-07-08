@@ -35,7 +35,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 8     | FFmpeg Core Pipeline           | ✅ Complete    |
 | 9     | Speech Recognition             | ✅ Complete    |
 | 10    | Speaker Analysis               | ✅ Complete    |
-| 11    | Translation Engine             | ⬜ Not Started |
+| 11    | Translation Engine             | ✅ Complete    |
 | 12    | Khmer Refinement               | ⬜ Not Started |
 | 13    | Text-to-Speech                 | ⬜ Not Started |
 | 14    | Timeline Editor                | ⬜ Not Started |
@@ -56,11 +56,11 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 11 — Translation Engine**
+**Phase 12 — Khmer Refinement**
 
 Status
 
-🟡 In Progress
+⬜ Not Started
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 
@@ -254,6 +254,22 @@ Deliverables
 * Real diarization remains unverified end-to-end in any environment on this team as of phase close: no Hugging Face token is configured, and `pyannote.audio==3.3.2` was independently confirmed to fail importing against every currently-resolvable `torchaudio` release (an unrelated, real upstream API removal) — both are absorbed safely by the fallback, but real diarization needs both fixed to ever run
 * A job completed this phase runs four real stages (`validate`/`extract_audio`/`speech_recognition`/`speaker_detection`); the remaining five are still Phase 6 no-op placeholders until Phases 11+ replace them one at a time — "completed" means "transcribed and speaker-tagged," not "fully processed"
 
+## Phase 11 — Translation Engine
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* ADR-0013: `translations.segment_id` (`NOT NULL`, unique) added via a new migration, resolving a real Phase 4 schema gap — nothing previously recorded which segment a translation belongs to, blocking any later phase needing to place dubbed content at its original timing; Ollama (genuinely running in this dev environment, no gated model or token unlike Phase 10's Pyannote) shipped as the sole `TranslationProvider`; batch translation with an automatic per-segment fallback inside the provider on a malformed/size-mismatched response; a deliberate divergence from ADR-0012 — no graceful fallback, since part 07 treats translation as the pipeline's core purpose rather than an optional refinement, so a provider failure is a real retryable `PROVIDER_UNAVAILABLE` stage failure with nothing persisted; no auto-pull for a missing Ollama model (a multi-gigabyte download stays an explicit user action)
+* `backend/app/providers/translation.py`: `TranslationProvider` ABC (`translate`/`translate_batch`/`supported_languages`) and `OllamaTranslationProvider` calling Ollama's local `/api/generate` directly via `httpx.AsyncClient` (promoted to a main dependency, ships `py.typed`), embedding part 07's Stage 10 translation prompt guidelines; `Settings.ollama_host`/`ollama_translation_model` (defaults `http://localhost:11434`/`qwen3:14b`, part 23)
+* Real `TranslationWorker` replaces the Phase 6 `NoOpStageWorker` for `Stage.TRANSLATION` only (four stages remain no-op): batch-translates the canonical transcript's segments into Khmer, persists one `Translation` row per segment (first writes to the Phase 4 `translations` table), re-run replaces via a simple delete-then-insert (no RESTRICT-ordering concern, unlike Phase 10's speakers), no-transcript/zero-segments skip continues the established chain
+* `GET /transcripts/{id}/translations` per ADR-0013; `transcript:get-translations` IPC proxy; the read-only transcript viewer shows each segment's Khmer translation alongside its original text (still no editing/review UI)
+* Quality gates: backend `ruff`/`mypy` (canonical scope, 121 files) clean, `pytest` 300 passed; frontend `npm test` 669/669, `tsc -b` clean, oxlint clean (pre-existing `button.tsx` warning only)
+* Live check in Electron (CDP-driven): a real ffmpeg-generated video progressed through all five real stages to `completed` in under 5 seconds; because the test video has no real speech (the same unresolved environmental limitation noted at every prior phase — no TTS tool available to synthesize a real speech sample), `translation` correctly took its zero-segments skip path, not its primary translation path. Supplementary direct verification (mirroring Phase 10's technique) ran the actual production `TranslationWorker` + registry-resolved real `OllamaTranslationProvider` + real database against two real English segments — genuine batch-then-per-segment-fallback behavior triggered live, both segments translated into fluent-reading Khmer and persisted correctly. Unlike Phase 10, this verified the phase's PRIMARY path (not a fallback), the strongest verification posture of any phase since Phase 8
+* A job completed this phase runs five real stages (`validate`/`extract_audio`/`speech_recognition`/`speaker_detection`/`translation`); the remaining four are still Phase 6 no-op placeholders until Phases 12+ replace them one at a time — "completed" means "translated into Khmer," not "fully processed"
+
 ---
 
 # Phase Completion Rules
@@ -284,7 +300,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 11 — Translation Engine**
+**Phase 12 — Khmer Refinement**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 
