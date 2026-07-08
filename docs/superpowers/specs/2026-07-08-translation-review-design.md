@@ -92,10 +92,21 @@ same category as `update_project`, not a pipeline stage.
 
 ## Frontend design
 
-New route `/videos/:videoId/review`, new page `ReviewPage`, new sidebar
-nav entry **"Review"** (not "Timeline" — the name should match what the
-page actually does this phase, not promise timeline/multi-track editing
-that isn't built yet).
+**Route reconciliation (discovered during plan file-mapping, not at
+brainstorming time):** the app already has a "Timeline" sidebar entry
+and an empty `TimelinePage` placeholder at `/timeline`
+(`frontend/src/pages/timeline-page.tsx`), scaffolded early with a
+description of the full aspirational vision. No new nav entry is added.
+Instead:
+
+* `/timeline` (existing route, existing nav entry) becomes a list of
+  videos that have translations — reusing the "which video" affordance
+  `video-list-item.tsx` already half-provides, but as its own page since
+  a review session needs the full viewport.
+* `/timeline/:videoId` (new nested route) is the actual editor: waveform
+  + editable segment list for one video. A later phase's real
+  multi-track timeline would naturally extend this same route rather
+  than needing another one.
 
 Page composition:
 
@@ -113,9 +124,9 @@ Page composition:
   player still renders when a `TtsOutput` exists; after an edit clears
   it, the row shows "not yet synthesized" instead.
 * `video-list-item.tsx`'s existing expandable transcript panel stays
-  read-only and gains a "Review & Edit" link into the new page, rather
-  than growing further itself — keeps that row's existing "purely
-  presentational" framing intact.
+  read-only and gains a "Review & Edit" link to `/timeline/:videoId`,
+  rather than growing further itself — keeps that row's existing
+  "purely presentational" framing intact.
 
 Mutation behavior: `useUpdateTranslation` fires the `PATCH` optimistically
 (React Query `onMutate` updates the cache immediately, rolled back
