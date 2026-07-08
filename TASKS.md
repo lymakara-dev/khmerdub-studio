@@ -20,59 +20,82 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 12 — Khmer Refinement**
+**Phase 13 — Text-to-Speech**
 
 Status
 
-✅ Complete
+🟡 In Progress
 
 ---
 
 # Sprint Goal
 
-Give the `translation` stage a second, in-stage LLM pass per handbook
-parts 07/08/23 and ADR-0014: `TranslationProvider` (ADR-0013) gains
-`refine`/`refine_batch`, `TranslationWorker` translates then refines
-before persisting only the final Khmer text, and a refinement failure
-gracefully degrades to the unrefined translation rather than failing
-the stage (a deliberate divergence from ADR-0013's own
-translation-failure posture, reasoned in ADR-0014). No new stage, no
-new provider category, no new API/IPC/frontend surface — refinement
-improves the content of the existing `Translation.translated_text`
-field the read API and viewer already expose (IMPLEMENTATION_SPEC.md's
-Phase 9/"Khmer Refinement" Definition of Done: "Readable Khmer
-output"). Phrase caching (part 07's "cache repeated phrases") is
-explicitly deferred to Phase 19 (Performance Optimization) — the
-existing `cache_entries` table has no payload column and would need
-its own migration, a materially separate scope from this phase.
+Give the pipeline its sixth real stage per handbook parts 07/08/19/23
+and ADR-0015: a `TTSProvider` layer (part 08) with an `MmsTtsProvider`
+implementation (`facebook/mms-tts-khm`, a Hugging Face VITS model
+genuinely trained on Khmer — chosen over part 23's recommended XTTS
+after verifying XTTS does not officially support Khmer at all), a real
+`tts` stage worker replacing the Phase 6 no-op, the first writes to
+the Phase 4 `tts_outputs` table, a TTS-outputs read API, and an
+extension of the transcript viewer with an inline audio player per
+synthesized segment (IMPLEMENTATION_SPEC.md's Phase 10/"Speech
+Synthesis" Definition of Done: "Natural Khmer speech generated").
+Voice Selection (part 07 Stage 12) is explicitly NOT built this phase
+— MMS-TTS has exactly one voice, so there is nothing to select among
+yet (ADR-0015); `VoiceAssignment` stays unwritten until a second voice
+or voice-cloning engine exists.
+
+**Real, project-level risk carried by this phase's design (surfaced
+to and accepted by the user before any code was written)**:
+`facebook/mms-tts-khm` is licensed **CC-BY-NC-4.0 (non-commercial)**.
+Shipping it as the default TTS provider means this app cannot rely on
+it commercially without either a different license arrangement or
+replacing the default model before any commercial release. Accepted
+for the project's current non-commercial phase; must be revisited
+before any commercial launch decision.
 
 Definition of Done
 
-* `TranslationProvider.refine(text) -> str` / `refine_batch(texts) ->
-  tuple[str, ...]` (part 08, same category as `translate`/
-  `translate_batch` — no new `ProviderCategory`); `OllamaTranslationProvider`
-  implements both with the identical batch-then-per-segment-fallback
-  ADR-0013 already built for translation.
-* `Settings.ollama_refinement_model` (default `qwen3:14b`, matching
-  `ollama_translation_model`'s default per part 23) — a distinct
-  setting so the two passes can be tuned independently later.
-* `TranslationWorker` (Phase 11) runs `translate_batch` then
-  `refine_batch` on the results before persisting; `Translation.
-  translated_text` holds only the final, refined text (no raw-vs-
-  refined tracking, ADR-0014).
-* **Graceful degrade** (ADR-0014's deliberate divergence from
-  ADR-0013): a refinement failure (`TranslationUnavailableError`) logs
-  a warning and persists the unrefined translation instead — the stage
-  still completes. A translation failure itself is unchanged (still a
-  hard `PROVIDER_UNAVAILABLE` stage failure, per ADR-0013).
-* No new migration, no new endpoint, no new IPC channel, no frontend
-  change — `GET /transcripts/{id}/translations` and the existing
-  transcript viewer already surface `translated_text`.
+* A `TTSProvider` ABC (`synthesize(text) -> SynthesizedAudio`, part
+  08) and an `MmsTtsProvider` wrapping `transformers.VitsModel`/
+  `AutoTokenizer` loaded from `facebook/mms-tts-khm`, with lazy
+  lock-guarded model load, CUDA→CPU fallback (mirroring
+  `FasterWhisperProvider`'s established pattern), and an injectable
+  model factory (tests never load the real ~145 MB checkpoint).
+* `Settings.mms_tts_model`/`mms_tts_device` (defaults
+  `facebook/mms-tts-khm`/`auto`).
+* **No graceful degrade** (ADR-0015, matching ADR-0013's translation
+  posture, not ADR-0012's diarization posture): any
+  `TtsUnavailableError` maps to the existing retryable
+  `PROVIDER_UNAVAILABLE` code with nothing persisted from the run — an
+  incomplete dub (even one missing segment's audio) is not usable.
+* Real `TtsWorker` for `Stage.TTS`: reads the canonical transcript,
+  its segments, and each segment's `Translation` (Phase 11/12's final,
+  refined Khmer text — never the English original); synthesizes each
+  segment's translation individually (no batching — VITS has no
+  cross-segment batching benefit), writes each to
+  `<data_directory>/media/<video_id>/tts/<segment_id>.wav` (extending
+  ADR-0010's media-directory convention), computes its checksum via
+  the existing ADR-0009 `compute_sha256` helper, and persists one
+  `TtsOutput` row per segment in one all-or-nothing transaction.
+  No-transcript/zero-segments/zero-translations skip continues the
+  established chain; re-run replaces via delete-then-insert (nothing
+  yet references `tts_outputs.id`).
+* `GET /transcripts/{id}/tts-outputs` per ADR-0015 (mirrors the
+  `/segments`/`/speakers`/`/translations` sub-resource pattern),
+  returning each output's `id`/`segment_id`/`duration_ms`/a uniform
+  base64 `content_base64` of the raw WAV bytes (ADR-0010's established
+  asset-delivery convention, reused exactly); no write endpoints.
+* `transcript:get-tts-outputs` IPC proxy; the read-only transcript
+  viewer gains an inline `<audio>` player per segment that has a
+  synthesized output (a `data:audio/wav;base64,...` URL) — still
+  read-only, no re-synthesis/voice UI (a later-phase concern).
 * Both quality gates green; live check in Electron passes with real
-  local Ollama inference for both the translation and refinement
-  passes (same environmental limitation as Phase 11 — no real-speech
-  test audio, so the live check may need the same direct-component
-  supplementary verification for the primary path).
+  local MMS-TTS inference (same environmental limitation as Phases
+  9/11/12 — no real-speech test audio, so the live check will likely
+  need the same direct-component supplementary verification for the
+  primary synthesis path, this time actually producing and confirming
+  real audible Khmer audio bytes).
 
 ---
 
@@ -80,43 +103,74 @@ Definition of Done
 
 Work is split into packages assigned to sub-agents. Packages must respect
 the folder structure in handbook parts 03/05 (`providers/`, `workers/`),
-the stage/vocabulary rulings in ADR-0008, and ADR-0013/ADR-0014's
-rulings. This phase is a small, additive extension of Phase 11's
-infrastructure — no API/IPC/frontend work packages are needed (ADR-0014:
-refinement is invisible at that layer by design).
+the stage/vocabulary rulings in ADR-0008, and ADR-0015's rulings.
 
-## WP-1 — Refinement Provider Methods ✅
+## WP-1 — TTS Provider Foundation
 
-* [x] `TranslationProvider` ABC (`backend/app/providers/translation.py`)
-  gains abstract `refine(text: str) -> str` and
-  `refine_batch(texts: Sequence[str]) -> tuple[str, ...]`
-* [x] `OllamaTranslationProvider` implements both: a refinement prompt
-  embedding part 07's Stage 11 tasks (correct grammar, normalize/keep
-  terminology consistent, improve natural phrasing, preserve brand
-  names/proper nouns), the same batch-then-per-segment-fallback
-  recovery already built for `translate_batch`, same
-  `TranslationUnavailableError` mapping on an unrecoverable failure
-* [x] `Settings.ollama_refinement_model` (default `qwen3:14b`)
-* [x] Tests: provider contract against an injected HTTP transport/fake
-  (batch success, per-segment fallback on malformed batch response,
-  connection failure raises `TranslationUnavailableError`) — no test
-  ever makes a real network call
+* [ ] `backend/app/providers/`: `TTSProvider` ABC
+  (`synthesize(text: str) -> SynthesizedAudio`, a frozen dataclass
+  carrying raw PCM samples + sample rate), `TtsUnavailableError`
+  (mirroring `ModelUnavailableError`/`DiarizationUnavailableError`/
+  `TranslationUnavailableError`'s shape), registered in the existing
+  registry (`ProviderCategory.TTS`)
+* [ ] `transformers` pinned in `pyproject.toml` (verified no version
+  conflict with existing `faster-whisper`/`pyannote.audio` pins);
+  `MmsTtsProvider` with lazy lock-guarded model load (`asyncio.to_thread`,
+  same pattern as `FasterWhisperProvider`), CUDA→CPU fallback, an
+  injectable model factory; a stdlib `wave`-based WAV writer (mirroring
+  Phase 8's `waveform.py` reading conventions in reverse) turning the
+  model's raw float samples into a real WAV file
+* [ ] `Settings.mms_tts_model`/`mms_tts_device` (defaults
+  `facebook/mms-tts-khm`/`auto`)
+* [ ] Tests: provider contract against a fake model (correct sample
+  rate/duration, WAV file written and readable), lazy-load/idempotence,
+  CUDA-fallback path, model/inference failure raises
+  `TtsUnavailableError`, registry resolution — no test ever loads the
+  real model
 
-## WP-2 — Translation Stage Refinement Pass (depends on WP-1) ✅
+## WP-2 — TTS Stage (depends on WP-1)
 
-* [x] `TranslationWorker` (Phase 11) extended: after
-  `translate_batch`, call `refine_batch` on the translated texts;
-  persist the refined texts as `Translation.translated_text` (the
-  unrefined pass is not separately stored)
-* [x] Graceful degrade: a `TranslationUnavailableError` from the
-  refinement pass is logged and the stage persists the unrefined
-  translation instead, still `COMPLETED` — only a *translation*
-  failure (unchanged from Phase 11) fails the stage
-* [x] Tests: full stage run with both passes succeeding (refined text
-  persisted); refinement-pass failure (unrefined text persisted,
-  `COMPLETED`, warning logged); translation-pass failure unchanged
-  (still `FAILED`/`PROVIDER_UNAVAILABLE`, refinement never attempted);
-  re-run still replaces cleanly
+* [ ] Real `TtsWorker` (`workers/`) registered in
+  `default_stage_registry()` for `Stage.TTS` only: loads the job's
+  canonical transcript+segments+each segment's `Translation`,
+  synthesizes each translation's Khmer text individually, writes each
+  WAV under `<data_directory>/media/<video_id>/tts/<segment_id>.wav`,
+  computes its checksum, persists one `TtsOutput` per segment in one
+  transaction
+* [ ] No-transcript/zero-segments/zero-translations skip (continues
+  the established chain); re-run deletes the transcript's existing
+  `TtsOutput` rows before inserting the new set; any synthesis failure
+  aborts the whole run atomically → `FAILED`/`PROVIDER_UNAVAILABLE`
+  (existing code, no new one) with nothing persisted — no graceful
+  degrade (ADR-0015)
+* [ ] Tests: full stage run against a fake provider (WAV files
+  written, checksums correct, `TtsOutput` rows persisted per segment,
+  re-run replaces cleanly), no-transcript/zero-segments/
+  zero-translations skips, a mid-batch synthesis failure leaves zero
+  `TtsOutput` rows (not a partial set)
+
+## WP-3 — TTS Outputs API (depends on WP-2)
+
+* [ ] `GET /transcripts/{id}/tts-outputs` per ADR-0015 (mirrors the
+  existing `/segments`/`/speakers`/`/translations` sub-resources):
+  `{id, segment_id, duration_ms, content_base64}` per output,
+  `TRANSCRIPT_NOT_FOUND` on an unknown id
+* [ ] Integration tests: happy path (multiple synthesized segments,
+  base64 content round-trips to the original WAV bytes), unknown
+  transcript 404, zero-output case (transcript exists but the `tts`
+  stage hasn't run yet)
+
+## WP-4 — TTS Outputs IPC & Viewer Extension (depends on WP-3)
+
+* [ ] `transcript:get-tts-outputs` IPC data proxy — typed,
+  sender-validated, following the established conventions, wired
+  through `ipc-client.ts`'s route table
+* [ ] Extend the read-only transcript viewer: each segment with a
+  synthesized output gets an inline `<audio>` player (a
+  `data:audio/wav;base64,...` URL); segments without one yet show
+  nothing extra — still read-only, no re-synthesis/voice-selection UI
+  (a later-phase concern per ADR-0015)
+* [ ] Unit and component tests
 
 ---
 
@@ -244,6 +298,45 @@ None
   failure posture — diverging from ADR-0013 because a refinement
   failure still leaves a usable unrefined translation, unlike a
   translation failure; the deferred phrase-caching schema gap).
+* `IMPLEMENTATION_SPEC.md`'s "Phase 10" (its older numbering) is this
+  roadmap's Phase 13 — Text-to-Speech. `ROADMAP.md` v2.0 and this file
+  govern phase order.
+* **The default TTS provider (`facebook/mms-tts-khm`) is licensed
+  CC-BY-NC-4.0 (non-commercial only).** This is a real, project-level
+  constraint recorded and accepted for the project's current
+  non-commercial phase (ADR-0015) — it MUST be resolved (a different
+  license arrangement, or replacing the default model) before any
+  commercial release of KhmerDub Studio. Flag this again explicitly
+  before any commercial-release decision is made.
+* Part 23's recommended local TTS provider, XTTS, does NOT officially
+  support Khmer (its trained language list is 17 languages, Khmer not
+  among them) — verified directly before choosing MMS-TTS instead, not
+  assumed. `espeak-ng` (present in this environment since Phase 9) was
+  also checked and has no Khmer dictionary installed. If XTTS-style
+  voice cloning is ever wanted later (e.g. for per-speaker voice
+  variety), its cross-lingual Khmer output quality remains unverified
+  and would need its own evaluation before adoption.
+* Voice Selection (part 07 Stage 12) is not built this phase —
+  MMS-TTS has exactly one voice, so `VoiceAssignment` (Phase 4 schema)
+  stays unwritten; there is nothing to select among yet. A completed
+  job after this phase means "Khmer speech synthesized" with one
+  uniform voice regardless of diarized speaker — Phase 10's speaker
+  work has no audible effect until multi-voice support exists.
+* A completed job after this phase means "synthesized," not "fully
+  processed" — stages after `tts` (`audio_alignment`/`rendering`/
+  `export`) are still the Phase 6 `NoOpStageWorker` until later phases
+  replace them one at a time.
+* TTS quality/pronunciation naturalness is not mechanically verifiable
+  by automated tests, same posture as translation/refinement quality —
+  benchmark once real content flows.
+* Design questions for Phase 13 resolved in `ADR-0015` (MMS-TTS chosen
+  over XTTS after verifying XTTS's Khmer gap directly; the
+  non-commercial license risk accepted and recorded; Voice Selection
+  explicitly deferred to a future multi-voice/cloning phase;
+  per-segment rather than batched synthesis; the deliberate
+  no-graceful-degrade failure posture matching ADR-0013's translation
+  posture, not ADR-0012's diarization posture; the TTS-outputs read
+  API reusing ADR-0010's base64 asset-delivery convention).
 
 ---
 
@@ -1652,9 +1745,9 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 13 — Text-to-Speech** (per `ROADMAP.md` v2.0)
+**Phase 14 — Timeline Editor** (per `ROADMAP.md` v2.0)
 
-Do not begin this phase until Phase 12 is complete.
+Do not begin this phase until Phase 13 is complete.
 
 ---
 

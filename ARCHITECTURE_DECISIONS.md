@@ -2021,11 +2021,273 @@ reasoning)
 
 ---
 
+# ADR-0015
+
+Title
+
+Text-to-Speech: MMS-TTS Khmer Provider, Non-Commercial License Risk, and
+Deferred Voice Selection
+
+Date
+
+2026-07-08
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 13 covers part 07's Stage 12 (Voice Selection) and Stage 13 (Khmer
+Speech Synthesis). `Stage.TTS` is already a canonical ADR-0008 entry —
+no stage-vocabulary fold-in question this time, unlike Phases 9/10/12.
+
+Before writing any code, a materially more serious gap surfaced than
+Phase 10's Pyannote token issue, verified directly rather than assumed:
+
+* **Part 23's recommended local provider, XTTS v2, does not officially
+  support Khmer.** Its trained language list is 17 languages (en, es,
+  fr, de, it, pt, pl, tr, ru, nl, cs, ar, zh, ja, hu, ko, hi) — Khmer is
+  absent. XTTS's only route to Khmer output is zero-shot cross-lingual
+  voice cloning outside its trained phoneme set — an unverified-quality
+  workaround, not a supported feature.
+* `espeak-ng` (already present in this environment as a library since
+  Phase 9) was checked too: its installed dictionary set has no `km`
+  (Khmer) entry either.
+* This is a fundamentally different situation from ADR-0012's Pyannote
+  gap: that was "the right tool exists but needs a credential I don't
+  have"; this is "the recommended local tool may not linguistically
+  support the target language at all."
+
+This was surfaced to the user (not decided unilaterally), who then
+asked for further options. Research into `coqui-tts`'s (XTTS's PyPI
+package) own dependency tree surfaced a better-fitting alternative:
+**Meta's MMS (Massively Multilingual Speech) project ships
+`facebook/mms-tts-khm`** — a VITS-architecture model on Hugging Face,
+loadable via the already-`transformers`-compatible stack, genuinely
+*trained* on Khmer (not a cross-lingual workaround). Verified directly
+(model config, Hugging Face API): `sampling_rate: 16000`,
+`num_speakers: 1` (a single voice, no built-in voice cloning), license
+`CC-BY-NC-4.0` (non-commercial only). This tradeoff — correct
+pronunciation vs. a non-commercial license and no per-speaker voice
+variety — was also surfaced to the user, who chose MMS-TTS as the
+primary/sole provider, accepting the license risk.
+
+---
+
+## Decision
+
+**Provider**: `TTSProvider` ABC (part 08: `synthesize`/`list_voices`/
+`preview`, adapted — see below) and `MmsTtsProvider` wrapping
+`transformers.VitsModel`/`AutoTokenizer` loaded from
+`facebook/mms-tts-khm`. `transformers` becomes a new pinned dependency
+(verified: no version conflict with the existing `faster-whisper`/
+`pyannote.audio` pins on `tokenizers`/`huggingface-hub`; a materially
+lighter addition than XTTS's own `coqui-tts` package would have been —
+no `librosa`/`numba`/`tensorboard`/`matplotlib` pulled in). Lazy
+lock-guarded model load exactly like `FasterWhisperProvider`/
+`PyannoteDiarizationProvider` (asyncio.to_thread, injectable model
+factory so no test loads a real ~145 MB model), with the same
+CUDA→CPU fallback posture ADR-0011 established (this environment has
+CUDA available; the fallback exists for environments that don't).
+
+**License risk — documented prominently, not silently accepted**:
+`facebook/mms-tts-khm` is licensed CC-BY-NC-4.0. This is a real,
+project-level constraint, not merely a technical one: shipping this as
+the *default* TTS provider means a commercial release of KhmerDub
+Studio cannot rely on it as configured without either a different
+license arrangement with Meta/the model's rights holder or replacing
+the default model before a commercial launch. This was explicitly
+surfaced to and accepted by the user for the current (non-commercial)
+phase of the project; part 15's "Review license compatibility"
+principle is satisfied by writing this decision down here rather than
+letting it go unrecorded. Flagged again in Risks and in project memory
+so it resurfaces before any commercial-release decision.
+
+**Voice Selection (Stage 12) is not meaningfully built this phase**:
+MMS-TTS Khmer has exactly one voice (`num_speakers: 1`) — there is
+nothing to *select* among voices yet. `VoiceAssignment` (Phase 4
+schema, already fully repository-ready) is **not written to this
+phase**: with one voice, populating a per-speaker assignment row would
+only ever record the same choice for every speaker, which is not a
+real selection. This is deferred until either XTTS-style voice cloning
+or additional distinct Khmer voices become available — the same
+narrower-than-aspirational-spec posture Phase 6 WP-4 already
+established for the Queue View's columns and Phase 8 for preview-strip
+thumbnails. Per-speaker variation is still achievable today via VITS's
+own `noise_scale`/`length_scale` inference parameters (pitch/speed-like
+knobs `VoiceAssignment.pitch`/`speed` already anticipate), but wiring
+per-speaker pitch/speed tuning is also deferred — this phase ships one
+correctly-pronounced voice for every segment, nothing more.
+
+**Synthesis is per-segment, not batched**: unlike `translate_batch`'s
+one-JSON-array-in/out shape, VITS inference operates on one text input
+per forward pass with no batching benefit across the highly variable
+segment lengths this pipeline produces. `TTSProvider.synthesize(text:
+str) -> SynthesizedAudio` (a frozen dataclass carrying raw PCM samples
++ sample rate) is called once per segment; there is no
+`synthesize_batch`.
+
+**Failure semantics — no graceful degrade, matching ADR-0013's
+translation posture, not ADR-0012's diarization posture**: any
+`TtsUnavailableError` (model load/inference failure, mirroring the
+naming convention of `ModelUnavailableError`/`DiarizationUnavailableError`/
+`TranslationUnavailableError`) is a real, retryable
+`PROVIDER_UNAVAILABLE` stage failure with nothing persisted from the
+run. A job missing even one segment's audio cannot be usefully dubbed
+— the same reasoning ADR-0013 already applied to translation, not
+diarization's "still leaves something usable" framing. A single
+segment's synthesis failure aborts the whole stage atomically (all
+`TtsOutput` rows for the run persist together in one transaction, or
+none do), consistent with `TranslationWorker`'s existing
+all-or-nothing persistence.
+
+**Stage semantics**: `TtsWorker` for `Stage.TTS` reads the video's
+canonical transcript, its segments, and each segment's `Translation`
+(Phase 11/12's final, refined Khmer text — the input to synthesis is
+`Translation.translated_text`, never `TranscriptSegment.text`, the
+English original). No transcript, zero segments, or zero translations
+(translation stage hasn't run, or found nothing to translate) all
+complete the stage normally with nothing to synthesize, continuing the
+established skip chain. For each segment's translation, synthesize
+audio, write it to `<data_directory>/media/<video_id>/tts/<segment_id>.wav`
+(extending ADR-0010's established per-video media directory
+convention), compute its checksum via the existing ADR-0009
+`compute_sha256` helper (reused, not reinvented), and persist one
+`TtsOutput` row (`translation_id`, `audio_path`, `duration_ms`,
+`checksum`). A re-run deletes the transcript's existing `TtsOutput`
+rows (via their `Translation` parents) before inserting the new set —
+simple delete-then-insert, since nothing yet references `tts_outputs.id`
+(no Timing Alignment/Rendering writer exists until later phases).
+
+**API/frontend**: `GET /transcripts/{id}/tts-outputs` (part 20
+extension, mirroring the `/segments`/`/speakers`/`/translations`
+sub-resource pattern) returns each output's `id`, `segment_id`,
+`duration_ms`, and a uniform base64 `content_base64` of the raw WAV
+bytes — the identical delivery mechanism ADR-0010 already established
+for video assets (one field, no per-type branching, decoded
+client-side). `transcript:get-tts-outputs` IPC proxy; the existing
+read-only transcript/segment viewer gains a small inline audio player
+(a native `<audio>` element fed a `data:audio/wav;base64,...` URL) per
+segment that has a synthesized output — still read-only, no
+re-synthesis/voice-editing UI (a later-phase concern, consistent with
+every prior transcript-viewer extension).
+
+**Testing**: the model is loaded through an injectable factory
+(identical posture to `FasterWhisperProvider`); no test ever downloads
+or runs the real ~145 MB `facebook/mms-tts-khm` checkpoint. Real
+end-to-end synthesis happens only in this phase's live check.
+
+---
+
+## Alternatives Considered
+
+Shipping XTTS with cross-lingual voice cloning as originally proposed —
+considered, initially chosen, then revisited once MMS-TTS's existence
+and Khmer-native training was discovered; not chosen in the end, in
+favor of correct pronunciation over voice-cloning flexibility for a
+single-voice v1. The `TTSProvider` abstraction is shaped so XTTS (or
+any cloning-capable engine) is a straightforward second implementation
+later if per-speaker voice variety becomes a real priority.
+
+Supporting both engines from day one (MMS-TTS default, XTTS
+selectable) — considered and offered; not chosen, in favor of shipping
+one correct, working provider now rather than two, one of which (XTTS)
+has unverified Khmer output quality.
+
+Building real Voice Selection (populating `VoiceAssignment`) against a
+single-voice model — rejected: recording "the only available choice"
+per speaker is not a real selection and would be dead-weight
+persistence with no observable effect until a second voice exists.
+
+Batching synthesis calls (mirroring `translate_batch`) — rejected:
+VITS inference has no meaningful batching benefit across variable-length
+segment texts the way one JSON-array LLM call does; per-segment calls
+are simpler and no slower in practice for this architecture.
+
+A graceful degrade for TTS failures (mirroring ADR-0012) — rejected:
+same reasoning as ADR-0013's translation-failure posture — an
+incomplete dub (missing even one segment's audio) is not a usable
+result, unlike diarization's soft, correctable framing.
+
+---
+
+## Consequences
+
+Benefits
+
+Correct Khmer pronunciation from a model actually trained on the
+language, rather than gambling on XTTS's cross-lingual cloning quality
+for the studio's core linguistic output.
+
+A materially lighter dependency addition than XTTS/coqui-tts would
+have required (`transformers` alone vs. `coqui-tts`'s ~40-package
+tree), verified via a real dry-run install before committing.
+
+Risks
+
+**The default TTS provider is licensed CC-BY-NC-4.0 (non-commercial).**
+This must be resolved (a different license arrangement, or replacing
+the default model) before any commercial release of KhmerDub Studio —
+flagged here, in TASKS.md Risks, and in project memory so it cannot be
+silently forgotten by the time that decision matters.
+
+No per-speaker voice distinction exists yet — every dubbed line uses
+the same single voice regardless of which diarized speaker said it
+(Phase 10's speaker work has no audible effect until multi-voice
+support is added).
+
+MMS-TTS quality on real Cambodian dialogue content is unverified by
+automated tests (not mechanically checkable, same posture as
+translation/refinement quality) — benchmark once real content flows.
+
+---
+
+## Migration Strategy
+
+None. `tts_outputs`/`voice_assignments` tables, entities, and
+repository methods already exist unchanged from Phase 4.
+`Settings.mms_tts_model`/`mms_tts_device` have defaults, so no
+environment change is required.
+
+---
+
+## Related Documents
+
+07 AI Pipeline
+
+08 Provider System
+
+15 Security & Performance (license-compatibility review)
+
+19 Database ERD & Schema Specification
+
+20 API & IPC Specification
+
+23 AI Model Benchmark Guide
+
+ADR-0009 (the `compute_sha256` helper reused here)
+
+ADR-0010 (the per-video media directory and base64 asset-delivery
+conventions this ADR extends)
+
+ADR-0011 (the lazy-load/injectable-factory provider testing pattern
+reused here)
+
+ADR-0012 (the diarization graceful-degrade posture this ADR does NOT
+follow, with reasoning)
+
+ADR-0013 (the translation hard-failure posture this ADR does follow)
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0015
+ADR-0016
 
 ...
 
