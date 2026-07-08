@@ -37,7 +37,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 10    | Speaker Analysis               | ✅ Complete    |
 | 11    | Translation Engine             | ✅ Complete    |
 | 12    | Khmer Refinement               | ✅ Complete    |
-| 13    | Text-to-Speech                 | ⬜ Not Started |
+| 13    | Text-to-Speech                 | ✅ Complete    |
 | 14    | Timeline Editor                | ⬜ Not Started |
 | 15    | Audio Synchronization          | ⬜ Not Started |
 | 16    | Rendering Pipeline             | ⬜ Not Started |
@@ -56,11 +56,11 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 13 — Text-to-Speech**
+**Phase 14 — Timeline Editor**
 
 Status
 
-🟡 In Progress
+⬜ Not Started
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 
@@ -287,6 +287,23 @@ Deliverables
 * Live check in Electron (CDP-driven): a real ffmpeg-generated video progressed through all five real stages to `completed`; because the test video has no real speech (the same unresolved environmental limitation noted at every prior phase since Phase 8), the refinement pass had nothing to run on through the live UI. Supplementary direct verification ran the actual production `TranslationWorker` + real `OllamaTranslationProvider` + real database against a real English segment — both the translation call AND the refinement call independently triggered their real per-segment fallback live against a genuinely running model, confirming the recovery mechanism works for both LLM passes; the final persisted text was the refined output (`metadata_json`: `{"translated_count": 1, "refined": true}`), proving the phase's actual contribution (the refinement pass, not just translation) works end to end
 * A job completed this phase still runs five real stages — the stage boundary is unchanged from Phase 11 (refinement runs inside `translation`, not as a new stage); the remaining four stages are still Phase 6 no-op placeholders until Phases 13+ replace them one at a time
 
+## Phase 13 — Text-to-Speech
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* ADR-0015: a materially more serious provider gap than Phase 10's Pyannote token issue, surfaced to and decided by the user across two rounds of questions — part 23's recommended local provider, XTTS, does not officially support Khmer at all (17 trained languages, Khmer absent), verified directly rather than assumed; `espeak-ng` (present since Phase 9) also has no Khmer dictionary installed in this environment. Chose `facebook/mms-tts-khm` (Meta's MMS project, a Hugging Face VITS model genuinely trained on Khmer) as the sole `TTSProvider` instead, accepting its CC-BY-NC-4.0 non-commercial license as a real, recorded project-level risk that must be revisited before any commercial release
+* Voice Selection (part 07 Stage 12) explicitly not built — MMS-TTS has exactly one voice, so there is nothing to select among yet; `VoiceAssignment` (Phase 4 schema) stays unwritten
+* `TTSProvider` ABC (`synthesize` only, deliberately no batching — VITS has no cross-segment batching benefit unlike the LLM providers) and `MmsTtsProvider` wrapping `transformers.VitsModel`/`AutoTokenizer`, lazy lock-guarded load, CUDA→CPU fallback, mirroring `FasterWhisperProvider`'s established provider shape; `transformers==4.57.6` pinned (ships `py.typed`, no mypy override needed)
+* Real `TtsWorker` replaces the Phase 6 no-op for `Stage.TTS` only (sixth of nine stages now real): synthesizes each of a transcript's translations individually, writes each to `<data_directory>/media/<video_id>/tts/<segment_id>.wav`, persists one `TtsOutput` per segment — all synthesis happens in memory before anything touches disk or the database, so a mid-batch failure leaves zero filesystem or DB trace (ADR-0015's deliberate no-graceful-degrade posture, matching ADR-0013's translation posture rather than ADR-0012's diarization posture: an incomplete dub isn't usable). A new, deliberately narrow `delete_tts_outputs_for_transcript` repository method (distinct from the existing `delete_for_transcript`) ensures a TTS re-run replaces synthesized audio without ever touching the `Translation` rows that produced it
+* `GET /transcripts/{id}/tts-outputs` per ADR-0015, reusing ADR-0010's base64 asset-delivery convention exactly; `transcript:get-tts-outputs` IPC proxy; the read-only transcript viewer gains an inline native `<audio controls>` player per segment with a synthesized output — still read-only, no re-synthesis/voice-selection UI
+* Quality gates: backend `ruff`/`mypy` (canonical scope, 125 files) clean, `pytest` 344 passed; frontend `npm test` 687/687 (up from 669), `tsc -b` clean, oxlint clean (pre-existing `button.tsx` warning only)
+* Live check in Electron (CDP-driven): a real ffmpeg-generated video progressed through all six real stages to `completed`; because the test video has no real speech (the same unresolved environmental limitation noted at every prior phase since Phase 8), the `tts` stage's real synthesis path never engaged through the live UI. Supplementary direct verification ran the actual production `TtsWorker` + real `MmsTtsProvider` + real database against a real English segment's translation — genuine Khmer audio was synthesized and written to a real WAV file, confirmed valid via `ffprobe` (16 kHz mono PCM, plausible duration); additionally verified the new API endpoint end-to-end via `TestClient` against that real file, confirming the base64 response decoded back to byte-for-byte the exact same audio — proof the full real path (synthesis → persistence → API serialization) works, not just one layer in isolation
+* A job completed this phase runs six real stages (`validate`/`extract_audio`/`speech_recognition`/`speaker_detection`/`translation`/`tts`); the remaining three (`audio_alignment`/`rendering`/`export`) are still Phase 6 no-op placeholders until later phases replace them one at a time — "completed" means "dubbed into Khmer speech (single voice, no timing alignment yet)," not "fully processed"
+
 ---
 
 # Phase Completion Rules
@@ -317,7 +334,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 13 — Text-to-Speech**
+**Phase 14 — Timeline Editor**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 

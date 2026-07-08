@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -160,17 +160,17 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0015's rulings.
   transcript 404, zero-output case (transcript exists but the `tts`
   stage hasn't run yet)
 
-## WP-4 — TTS Outputs IPC & Viewer Extension (depends on WP-3)
+## WP-4 — TTS Outputs IPC & Viewer Extension (depends on WP-3) ✅
 
-* [ ] `transcript:get-tts-outputs` IPC data proxy — typed,
+* [x] `transcript:get-tts-outputs` IPC data proxy — typed,
   sender-validated, following the established conventions, wired
   through `ipc-client.ts`'s route table
-* [ ] Extend the read-only transcript viewer: each segment with a
+* [x] Extend the read-only transcript viewer: each segment with a
   synthesized output gets an inline `<audio>` player (a
   `data:audio/wav;base64,...` URL); segments without one yet show
   nothing extra — still read-only, no re-synthesis/voice-selection UI
   (a later-phase concern per ADR-0015)
-* [ ] Unit and component tests
+* [x] Unit and component tests
 
 ---
 
@@ -368,6 +368,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 10 — Speaker Analysis (WP-1 → WP-4: diarization provider foundation & Pyannote, speaker detection stage, speakers API, speakers IPC & viewer extension; ADR-0012; 268 backend + 650 frontend tests; CDP-driven live check passed the real pipeline end to end, real-component fallback verified directly)
 * [x] Phase 11 — Translation Engine (WP-1 → WP-4: schema migration & Ollama provider foundation, translation stage, translations API, translations IPC & viewer extension; ADR-0013; 300 backend + 669 frontend tests; CDP-driven live check passed the real pipeline end to end plus a real-component direct check producing genuine Khmer translations)
 * [x] Phase 12 — Khmer Refinement (WP-1 → WP-2: refinement provider methods, translation stage refinement pass; ADR-0014; 314 backend tests, no frontend changes needed; CDP-driven live check passed the real pipeline end to end plus a real-component direct check producing a genuinely refined Khmer translation with a live-triggered fallback on both passes)
+* [x] Phase 13 — Text-to-Speech (WP-1 → WP-4: MMS-TTS provider foundation, real tts stage, tts-outputs API, IPC & viewer extension; ADR-0015; 344 backend + 687 frontend tests; CDP-driven live check passed the real pipeline end to end plus a real-component direct check producing genuine, ffprobe-verified Khmer audio and a byte-for-byte-verified API round trip)
 
 ---
 
@@ -1870,6 +1871,56 @@ Phase 13 notes:
     failure, matching every sibling function's existing convention.
 * WP-3 quality gate (lead-verified independently): `ruff` clean, `mypy`
   (canonical scope, 125 files) clean, `pytest` 344 passed.
+* WP-4 reviewed and accepted (`3f4e8f0`). Lead rulings:
+  * All 8 layers of the established transcript-sub-resource pattern
+    (schema, service function, TanStack Query hook, IPC contract/
+    preload/handlers, `ipc-client.ts` route table, viewer component)
+    were genuinely necessary and correctly mirrored the `translations`
+    sibling exactly — no layer was skippable for this 6th sub-resource.
+  * Inline `<audio controls>` element confirmed (by direct diff
+    inspection, not just the implementer's report) to render only
+    inside a `ttsOutput !== undefined` conditional, placed directly
+    after the segment's Khmer translation text — still fully
+    read-only, no re-synthesis/voice-selection controls, per ADR-0015.
+  * `ttsOutputsBySegmentId` naming/placement mirrors
+    `translationsBySegmentId` exactly — accepted, keeps the file's
+    internal naming consistent as more sub-resources accumulate.
+* WP-4 quality gate (lead-verified independently): frontend `npm test`
+  687/687 (up from 669, 18 new), `tsc -b` clean, oxlint clean
+  (pre-existing `button.tsx` warning only).
+* Phase 13 closure live check (CDP-driven, `live-check.mjs` pattern):
+  launched a real Vite dev server + Electron with remote debugging,
+  imported a real ffmpeg-generated video, started its job, and watched
+  it progress through all six real stages to `completed` in under 5
+  seconds. Same environmental limitation as every prior phase since
+  Phase 8 (no real-speech test audio — see Risks): the pure-tone test
+  video produced zero transcript segments, so the `tts` stage's real
+  synthesis path never engaged through the live UI. **Supplementary
+  direct verification** (same technique as Phase 10/11/12's closures):
+  ran the actual production `TtsWorker` + registry-resolved real
+  `MmsTtsProvider` + real database against one real English segment's
+  translation — genuine Khmer audio was synthesized, written to a real
+  WAV file on disk (confirmed valid via `ffprobe`: 16 kHz mono PCM,
+  plausible duration for the input length), and a `TtsOutput` row
+  persisted with a real, verifiable checksum. Additionally verified the
+  new `GET /transcripts/{id}/tts-outputs` endpoint end-to-end via
+  `TestClient` against that real synthesized file: the response's
+  base64 content decoded back to byte-for-byte the exact same WAV file
+  written by the real worker, with the correct `segment_id` — proof
+  the full path (real synthesis → real persistence → real API
+  serialization) works, not just any one layer in isolation.
+* Phase 13 closure: all four work packages reviewed, gate-checked, and
+  committed. Combined final gate: backend `ruff`/`mypy` (canonical
+  scope, 125 files) clean, `pytest` 344 passed; frontend `npm test`
+  687/687, `tsc -b` clean, oxlint clean (pre-existing `button.tsx`
+  warning only).
+* A job completed this phase runs six real stages (`validate`/
+  `extract_audio`/`speech_recognition`/`speaker_detection`/
+  `translation`/`tts`); the remaining three (`audio_alignment`/
+  `rendering`/`export`) are still Phase 6 no-op placeholders until
+  later phases replace them one at a time — "completed" means
+  "dubbed into Khmer speech (single voice, no timing alignment yet),"
+  not "fully processed."
 
 Do not store permanent documentation here.
 
