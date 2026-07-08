@@ -128,22 +128,22 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0015's rulings.
   `TtsUnavailableError`, registry resolution — no test ever loads the
   real model
 
-## WP-2 — TTS Stage (depends on WP-1)
+## WP-2 — TTS Stage (depends on WP-1) ✅
 
-* [ ] Real `TtsWorker` (`workers/`) registered in
+* [x] Real `TtsWorker` (`workers/`) registered in
   `default_stage_registry()` for `Stage.TTS` only: loads the job's
   canonical transcript+segments+each segment's `Translation`,
   synthesizes each translation's Khmer text individually, writes each
   WAV under `<data_directory>/media/<video_id>/tts/<segment_id>.wav`,
   computes its checksum, persists one `TtsOutput` per segment in one
   transaction
-* [ ] No-transcript/zero-segments/zero-translations skip (continues
+* [x] No-transcript/zero-segments/zero-translations skip (continues
   the established chain); re-run deletes the transcript's existing
   `TtsOutput` rows before inserting the new set; any synthesis failure
   aborts the whole run atomically → `FAILED`/`PROVIDER_UNAVAILABLE`
   (existing code, no new one) with nothing persisted — no graceful
   degrade (ADR-0015)
-* [ ] Tests: full stage run against a fake provider (WAV files
+* [x] Tests: full stage run against a fake provider (WAV files
   written, checksums correct, `TtsOutput` rows persisted per segment,
   re-run replaces cleanly), no-transcript/zero-segments/
   zero-translations skips, a mid-batch synthesis failure leaves zero
@@ -1816,6 +1816,36 @@ Phase 13 notes:
 * WP-1 quality gate (lead-verified independently, not just implementer-
   reported): `ruff` clean, `mypy` (canonical scope, 124 files) clean,
   `pytest` 333 passed — rerun twice by the lead, no flakiness.
+* WP-2 reviewed and accepted (`6f2528a`). Lead rulings:
+  * New `TranslationRepository.delete_tts_outputs_for_transcript`
+    correctly kept narrower than the existing `delete_for_transcript`
+    — a TTS re-run replaces synthesized audio, never the `Translation`
+    rows that produced it; proven by a dedicated test asserting the
+    translation ids/text survive a TTS re-run unchanged, not just that
+    `TtsOutput` rows get replaced.
+  * Synthesize-all-in-memory-first, then write-all-then-persist-all
+    ordering — accepted; correctly reasoned that a DB rollback cannot
+    un-write a file, so this is the only ordering that guarantees a
+    mid-batch failure leaves zero filesystem or database trace, not an
+    interleaved partial state.
+  * A filesystem write failure (distinct from `TtsUnavailableError`)
+    reuses `PROVIDER_UNAVAILABLE` rather than inventing a new code, with
+    best-effort cleanup of any WAVs already written in that failed
+    batch — accepted; no perfect existing category fits "disk write
+    failed mid-stage" and reusing the stage's one retryable code keeps
+    retry behavior uniform.
+  * `workers/__init__.py`'s `__all__`/import correctly updated to
+    include `TtsWorker` this time — the recurring miss from Phase
+    8/10/11's equivalent work packages did NOT recur here, confirmed by
+    the lead's own independent grep, not just the implementer's report.
+  * Mid-batch-failure test proven precise, not just plausible: asserts
+    the fake provider's second call actually happened (proving the
+    first synthesis genuinely succeeded before the failure) AND that
+    zero `TtsOutput` rows and no orphaned WAV files exist afterward —
+    not merely that the `StageResult` looks like a failure.
+* WP-2 quality gate (lead-verified independently): `ruff` clean, `mypy`
+  (canonical scope, 125 files) clean, `pytest` 340 passed (implementer
+  2×, lead 1×, no flakiness).
 
 Do not store permanent documentation here.
 
