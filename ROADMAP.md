@@ -34,7 +34,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 7     | Video Import                   | ✅ Complete    |
 | 8     | FFmpeg Core Pipeline           | ✅ Complete    |
 | 9     | Speech Recognition             | ✅ Complete    |
-| 10    | Speaker Analysis               | ⬜ Not Started |
+| 10    | Speaker Analysis               | ✅ Complete    |
 | 11    | Translation Engine             | ⬜ Not Started |
 | 12    | Khmer Refinement               | ⬜ Not Started |
 | 13    | Text-to-Speech                 | ⬜ Not Started |
@@ -56,11 +56,11 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 10 — Speaker Analysis**
+**Phase 11 — Translation Engine**
 
 Status
 
-🟡 In Progress
+⬜ Not Started
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 
@@ -236,6 +236,24 @@ Deliverables
 * Live check in Electron (CDP-driven, first phase to exercise a **real** AI model rather than a fake): with `whisper_model=tiny`/`cpu` (env override, avoiding `large-v3`'s multi-GB download), a real ffmpeg-generated video imported, its auto-created job started via the same call the Queue page's Start button uses, and progressed through real `validate`→`extract_audio`→`speech_recognition` stages to `completed` in under 10 seconds on CPU — real inference correctly determined the synthetic test video had no speech content, persisting a `Transcript` (`language="en"`, `confidence=null`, zero segments — ADR-0011: a valid result, not an error), confirmed both over raw IPC and in the actual rendered UI (a real "Transcript (en)" disclosure expanding to "This transcript has no segments.")
 * A job completed this phase runs three real stages (`validate`/`extract_audio`/`speech_recognition`); the remaining six are still Phase 6 no-op placeholders until Phases 10+ replace them one at a time — "completed" means "transcribed," not "fully processed"
 
+## Phase 10 — Speaker Analysis
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* ADR-0012: a diarization-approach tradeoff (Pyannote's gated Hugging Face model access vs. a much heavier dependency tree than Phase 9's) surfaced to and decided by the user — ship Pyannote per part 23's recommendation, with a graceful single-speaker fallback whenever no token/model access is available, so the pipeline never blocks on that precondition and real diarization becomes a config-only upgrade later; `Settings.huggingface_token` kept categorically distinct from Phase 18's deferred cloud-credential storage (a one-time local model gate, not a recurring billed call); a pitch/F0 gender-estimation heuristic; a new `TranscriptRepository.assign_speakers`/`delete_speakers_for_transcript` write path (RESTRICT-safe ordering: null segment FKs before deleting stale speakers)
+* `backend/app/providers/diarization.py`: `DiarizationProvider` ABC (`detect_speakers`/`estimate_gender`; `estimate_language` deliberately omitted — Whisper already covers it) and `PyannoteDiarizationProvider` with the same lazy lock-guarded load, injectable-factory testability, and credential-safe logging established in Phase 9; `pyannote.audio`/`numpy` pinned dependencies
+* Real `SpeakerDetectionWorker` replaces the Phase 6 `NoOpStageWorker` for `Stage.SPEAKER_DETECTION` only (five stages remain no-op): diarizes the Phase 8 `audio` asset (or falls back to one `SPEAKER_00` speaker on `DiarizationUnavailableError`), assigns segments to speakers by midpoint overlap, estimates gender per speaker (a per-speaker failure degrades to unestimated, never fails the stage), re-run replaces prior speakers atomically
+* `GET /transcripts/{id}/speakers` per ADR-0012; `TranscriptSegmentData.speaker_id` (present since Phase 9, always null before now) starts being populated
+* `transcript:get-speakers` IPC proxy; the read-only transcript viewer shows each segment's speaker label and estimated gender (still no correction UI)
+* Quality gates: backend `ruff`/`mypy` (canonical scope, 118 files) clean, `pytest` 268 passed; frontend `npm test` 650/650, `tsc -b` clean, oxlint clean (pre-existing `button.tsx` warning only)
+* Live check in Electron (CDP-driven): a real ffmpeg-generated video progressed through real `validate`→`extract_audio`→`speech_recognition`→`speaker_detection`→...→`export` stages to `completed`; because the test video's audio has no real speech, `speech_recognition` found zero segments and `speaker_detection` correctly took its zero-segments skip path (not the fallback). The graceful-fallback path was verified separately and directly: the actual production `SpeakerDetectionWorker`, registry-resolved real `PyannoteDiarizationProvider`, and `SqliteTranscriptRepository` were run against a freshly-seeded real database with real segments, confirming the documented `DiarizationUnavailableError` → single `SPEAKER_00` speaker → correct segment assignment chain — but this check used a database disconnected from the live app's own, so it was not driven through the running UI in the same session (no real-speech test audio fixture exists in this environment to trigger the fallback through a live import)
+* Real diarization remains unverified end-to-end in any environment on this team as of phase close: no Hugging Face token is configured, and `pyannote.audio==3.3.2` was independently confirmed to fail importing against every currently-resolvable `torchaudio` release (an unrelated, real upstream API removal) — both are absorbed safely by the fallback, but real diarization needs both fixed to ever run
+* A job completed this phase runs four real stages (`validate`/`extract_audio`/`speech_recognition`/`speaker_detection`); the remaining five are still Phase 6 no-op placeholders until Phases 11+ replace them one at a time — "completed" means "transcribed and speaker-tagged," not "fully processed"
+
 ---
 
 # Phase Completion Rules
@@ -266,7 +284,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 10 — Speaker Analysis**
+**Phase 11 — Translation Engine**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 

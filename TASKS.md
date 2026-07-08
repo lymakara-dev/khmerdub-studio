@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -140,15 +140,15 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0012's rulings.
   fallback-produced single-speaker transcript, unknown transcript 404,
   zero-speaker case (transcript exists but stage hasn't run yet)
 
-## WP-4 — Speakers IPC & Viewer Extension (depends on WP-3)
+## WP-4 — Speakers IPC & Viewer Extension (depends on WP-3) ✅
 
-* [ ] `transcript:get-speakers` IPC data proxy — typed, sender-
+* [x] `transcript:get-speakers` IPC data proxy — typed, sender-
   validated, following the established conventions, wired through
   `ipc-client.ts`'s route table
-* [ ] Extend the Phase 9 read-only transcript viewer: each segment shows
+* [x] Extend the Phase 9 read-only transcript viewer: each segment shows
   its speaker's label and estimated gender (still read-only — no
   correction UI, a later-phase concern per ADR-0012)
-* [ ] Unit and component tests
+* [x] Unit and component tests
 
 ---
 
@@ -256,6 +256,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 7 — Video Import (WP-1 → WP-4: FFprobe/checksum backend, video API, import IPC incl. folder/drag-drop, video library UI; ADR-0009; 172 backend + 557 frontend tests; CDP-driven live check passed)
 * [x] Phase 8 — FFmpeg Core Pipeline (WP-1 → WP-4: real validate/extract_audio stage workers, assets & job-linkage API, assets IPC, video library thumbnail/status UI; ADR-0010; 207 backend + 581 frontend tests; CDP-driven live check passed)
 * [x] Phase 9 — Speech Recognition (WP-1 → WP-4: speech provider foundation & Faster-Whisper, speech recognition stage, transcript read API, transcript IPC & read-only viewer; ADR-0011; 240 backend + 630 frontend tests; CDP-driven live check passed with a real Whisper model)
+* [x] Phase 10 — Speaker Analysis (WP-1 → WP-4: diarization provider foundation & Pyannote, speaker detection stage, speakers API, speakers IPC & viewer extension; ADR-0012; 268 backend + 650 frontend tests; CDP-driven live check passed the real pipeline end to end, real-component fallback verified directly)
 
 ---
 
@@ -1282,6 +1283,70 @@ Phase 10 notes:
 * WP-3 quality gate (lead-verified independently): `ruff` clean, `mypy`
   (canonical scope, 118 files) clean, `pytest` 268 passed (implementer
   2×, lead 1×, no flakiness).
+* WP-4 reviewed and accepted (`273bc29`). Lead rulings:
+  * `estimated_gender` typed as `z.enum(["male","female","unknown"]).nullable()`
+    rather than a free string (unlike `asset_type`/`videoImportSkipSchema`'s
+    `code`, which are deliberately open) — accepted: unlike those two,
+    `Gender` really is a closed vocabulary emitted by exactly one backend
+    `StrEnum` (WP-1), the same closed-vocabulary posture already used for
+    `jobStatusSchema`/`stageSchema` (also single-enum-backed). Not an
+    inconsistency, a correctly-drawn distinction.
+  * Speaker lookup (`Map` keyed by speaker id) built inside the
+    presentational `TranscriptSegmentList` from a raw `speakers` prop
+    array, rather than pre-resolving per segment in the parent —
+    accepted: a `Map.get` is a pure lookup over already-fetched data, not
+    a data-fetch, so this doesn't violate the "hooks live in the parent"
+    convention it was checked against.
+  * Segment speaker rendering: `"SPEAKER_00 · male"` when gender is
+    known, bare `"SPEAKER_00"` when `estimatedGender` is `null` (the
+    fallback-speaker shape), nothing when a segment's `speakerId` is
+    `null` or unresolvable — plain text only, no color-coding/avatars,
+    matching ADR-0012's explicit "still no correction UI" scope.
+* WP-4 quality gate (lead-verified independently): `npm test` 650/650,
+  `tsc -b` clean, oxlint clean (pre-existing `button.tsx` warning only).
+* Phase 10 closure live check (CDP-driven, `live-check.mjs` pattern):
+  launched a real Vite dev server + Electron with remote debugging,
+  `KHMERDUB_WHISPER_MODEL=tiny`/`KHMERDUB_WHISPER_DEVICE=cpu` (env
+  override, same as Phase 9's check). Imported a real ffmpeg-generated
+  video, started its job over the same IPC call the Queue page's Start
+  button uses, and watched it progress through real
+  `validate`→`extract_audio`→`speech_recognition`→`speaker_detection`→
+  ...→`export` stages to `completed`. Because this test video's audio is
+  a pure tone (no real speech — same as Phase 9's), `speech_recognition`
+  found zero segments (VAD correctly filtered it), so
+  `speaker_detection` took its documented **zero-segments skip** path
+  (a real, correct, but different code path than the fallback) —
+  `GET /transcripts`/`/speakers`/`/segments` all confirmed consistent
+  (one transcript, zero speakers, zero segments) over live IPC.
+  **Supplementary direct verification of the graceful-fallback path**
+  (since the pure-tone video doesn't exercise it): ran the actual
+  production `SpeakerDetectionWorker` + registry-resolved real
+  `PyannoteDiarizationProvider` + `SqliteTranscriptRepository` directly
+  against a freshly-seeded real (temporary, file-backed) SQLite database
+  containing a real transcript with two real segments — confirmed the
+  provider raises `DiarizationUnavailableError` (no HF token, exactly as
+  designed), the worker catches it, falls back to one `SPEAKER_00`
+  speaker (`estimated_gender="unknown"` — correct, since the seeded
+  audio was silence), and both segments are correctly assigned to it,
+  with `StageResult.metadata_json` reporting `{"speaker_count": 1,
+  "fallback": true}`. **Honest limitation, stated plainly**: this
+  fallback verification used real production code but a database
+  disconnected from the live Electron app's own database (a fresh temp
+  SQLite file, not the app's `backend/data/khmerdub.sqlite3`), so it was
+  not driven through the actual running UI — confirming it there would
+  have required either injecting rows into the live app's real database
+  mid-session (risky) or waiting for a video whose audio Whisper
+  actually transcribes into segments (unavailable — no real-speech test
+  fixture exists in this environment, noted in Phase 9's memory). The
+  UI-rendering side of the fallback (a `SPEAKER_00 · unknown` label
+  inside the transcript disclosure) is otherwise proven by WP-4's
+  component tests, just not re-demonstrated live end-to-end in this
+  session.
+* Phase 10 closure: all four work packages reviewed, gate-checked, and
+  committed. Combined final gate: backend `ruff`/`mypy` (canonical
+  scope, 118 files) clean, `pytest` 268 passed; frontend `npm test`
+  650/650, `tsc -b` clean, oxlint clean (pre-existing `button.tsx`
+  warning only).
 
 Do not store permanent documentation here.
 
