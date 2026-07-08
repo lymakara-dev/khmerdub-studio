@@ -149,13 +149,13 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0015's rulings.
   zero-translations skips, a mid-batch synthesis failure leaves zero
   `TtsOutput` rows (not a partial set)
 
-## WP-3 — TTS Outputs API (depends on WP-2)
+## WP-3 — TTS Outputs API (depends on WP-2) ✅
 
-* [ ] `GET /transcripts/{id}/tts-outputs` per ADR-0015 (mirrors the
+* [x] `GET /transcripts/{id}/tts-outputs` per ADR-0015 (mirrors the
   existing `/segments`/`/speakers`/`/translations` sub-resources):
   `{id, segment_id, duration_ms, content_base64}` per output,
   `TRANSCRIPT_NOT_FOUND` on an unknown id
-* [ ] Integration tests: happy path (multiple synthesized segments,
+* [x] Integration tests: happy path (multiple synthesized segments,
   base64 content round-trips to the original WAV bytes), unknown
   transcript 404, zero-output case (transcript exists but the `tts`
   stage hasn't run yet)
@@ -1846,6 +1846,30 @@ Phase 13 notes:
 * WP-2 quality gate (lead-verified independently): `ruff` clean, `mypy`
   (canonical scope, 125 files) clean, `pytest` 340 passed (implementer
   2×, lead 1×, no flakiness).
+* WP-3 reviewed and accepted (`5fc4cbc`). Lead rulings:
+  * `TtsOutput` rows are keyed by `translation_id`, not `transcript_id`
+    — no existing repository call spans a whole transcript. Rather than
+    add a new repository method for this, the query function fetches
+    the transcript's translations first and flattens each one's
+    `list_tts_outputs` results in a small Python loop — accepted; a
+    transcript's translation/output count is small enough that this
+    aggregation belongs at the application layer, not as a new
+    repository join.
+  * `TtsOutputContent` exposes `segment_id` (resolved from the parent
+    `Translation`), not `translation_id` — accepted; the frontend
+    viewer keys by segment, matching every other transcript
+    sub-resource's shape (`TranslationData`, `TranscriptSegmentData`).
+  * A missing audio file on disk is skipped with a logged warning
+    rather than failing the whole request — accepted, exactly mirrors
+    Phase 8's video-assets endpoint's established posture; proven by a
+    dedicated test asserting the response contains only the
+    still-present output, not a 500.
+  * `TranscriptNotFoundError` is raised after the `session_scope()`
+    block closes, not inside it — accepted; avoids `session_scope`'s
+    exception-logging path treating a normal 404 as a unit-of-work
+    failure, matching every sibling function's existing convention.
+* WP-3 quality gate (lead-verified independently): `ruff` clean, `mypy`
+  (canonical scope, 125 files) clean, `pytest` 344 passed.
 
 Do not store permanent documentation here.
 
