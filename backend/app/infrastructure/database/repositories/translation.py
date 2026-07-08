@@ -105,6 +105,28 @@ class SqliteTranslationRepository(SqliteRepository, TranslationRepository):
         )
         self._session.flush()
 
+    def delete_tts_outputs_for_transcript(self, transcript_id: UUID) -> None:
+        """Bulk-delete every ``TtsOutput`` row belonging to a transcript.
+
+        A join-based delete (mirroring ``deletion.py``'s
+        ``delete_transcript_subtrees``): only ``TtsOutput`` rows whose
+        ``translation_id`` belongs to one of the transcript's
+        ``Translation`` rows are removed. The ``Translation`` rows
+        themselves are left untouched (Phase 13 WP-2, ADR-0015) — a TTS
+        re-run replaces synthesized audio, not the translations that
+        produced it. A no-op when the transcript has no translations or
+        no TTS outputs.
+        """
+        translation_ids = select(models.Translation.id).where(
+            models.Translation.transcript_id == transcript_id
+        )
+        self._session.execute(
+            delete(models.TtsOutput).where(
+                models.TtsOutput.translation_id.in_(translation_ids)
+            )
+        )
+        self._session.flush()
+
     def delete(self, translation_id: UUID) -> None:
         """Delete a translation and its TTS outputs in dependency order."""
         self._session.execute(

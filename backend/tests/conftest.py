@@ -27,18 +27,19 @@ def _isolated_process_settings(
 
     Phase 8 (ADR-0010) introduces code that calls the process-wide cached
     ``get_settings()`` directly (``application.commands.video``,
-    ``workers.extract_audio_worker``) to generate real files, per the
-    lead's instruction to "read the directory from get_settings()" rather
-    than threading a ``Settings`` object through. Without this fixture,
-    every test in the suite would share the one process-wide ``Settings()``
-    that ``get_settings()`` caches on first call (``data_directory``
-    defaulting to the literal ``backend/data`` under the repo root) —
-    writing real generated files into the actual repository tree and
-    leaking state between tests. A test file that already builds its own
-    ``Settings`` (for its database engine, say) and monkeypatches these
-    same two names to that object simply overrides this default with an
-    equivalent one; the two never conflict since both ultimately anchor to
-    the same per-test ``tmp_path``.
+    ``workers.extract_audio_worker``, and — Phase 13 WP-2 — ``workers.
+    tts_worker``) to generate real files, per the lead's instruction to
+    "read the directory from get_settings()" rather than threading a
+    ``Settings`` object through. Without this fixture, every test in the
+    suite would share the one process-wide ``Settings()`` that
+    ``get_settings()`` caches on first call (``data_directory`` defaulting
+    to the literal ``backend/data`` under the repo root) — writing real
+    generated files into the actual repository tree and leaking state
+    between tests. A test file that already builds its own ``Settings``
+    (for its database engine, say) and monkeypatches these same names to
+    that object simply overrides this default with an equivalent one; they
+    never conflict since both ultimately anchor to the same per-test
+    ``tmp_path``.
     """
     isolated_settings = Settings(data_directory=tmp_path / "data")
     monkeypatch.setattr(
@@ -47,6 +48,10 @@ def _isolated_process_settings(
     )
     monkeypatch.setattr(
         "backend.app.workers.extract_audio_worker.get_settings",
+        lambda: isolated_settings,
+    )
+    monkeypatch.setattr(
+        "backend.app.workers.tts_worker.get_settings",
         lambda: isolated_settings,
     )
 

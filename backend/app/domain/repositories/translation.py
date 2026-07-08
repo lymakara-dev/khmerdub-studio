@@ -42,6 +42,21 @@ class TranslationRepository(ABC):
         """
 
     @abstractmethod
+    def delete_tts_outputs_for_transcript(self, transcript_id: UUID) -> None:
+        """Bulk-delete every ``TtsOutput`` row belonging to a transcript.
+
+        Used by Phase 13 WP-2's ``TtsWorker`` re-run-replace (ADR-0015):
+        a join-based delete of every ``TtsOutput`` whose ``translation_id``
+        belongs to one of the transcript's ``Translation`` rows, mirroring
+        ``deletion.py``'s ``delete_transcript_subtrees`` join-delete shape.
+        Deliberately narrower than :meth:`delete_for_transcript`: it must
+        **not** delete the ``Translation`` rows themselves, only their
+        ``TtsOutput`` children — a TTS re-run replaces synthesized audio,
+        not the translations that produced it. A no-op when the transcript
+        has no translations or no TTS outputs.
+        """
+
+    @abstractmethod
     def delete(self, translation_id: UUID) -> None:
         """Delete a translation and its TTS outputs in dependency order.
 

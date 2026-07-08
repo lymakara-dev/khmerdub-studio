@@ -11,6 +11,7 @@ mocks").
 
 import asyncio
 import json
+import wave
 from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -21,6 +22,7 @@ from backend.app.config import Settings
 from backend.app.domain.entities.job import Job
 from backend.app.domain.entities.project import Project
 from backend.app.domain.entities.transcript import Transcript, TranscriptSegment
+from backend.app.domain.entities.translation import Translation, TtsOutput
 from backend.app.domain.entities.video import Asset, Video
 from backend.app.domain.value_objects.job_status import JobStatus
 from backend.app.domain.value_objects.stage import Stage
@@ -37,6 +39,7 @@ from backend.app.infrastructure.database.session import (
     session_scope,
 )
 from backend.app.infrastructure.ffmpeg.audio_extraction import AudioExtractionError
+from backend.app.infrastructure.filesystem.checksum import compute_sha256
 from backend.app.providers.base import ProviderHealth, ProviderStatus
 from backend.app.providers.diarization import (
     DiarizationProvider,
@@ -50,6 +53,7 @@ from backend.app.providers.exceptions import (
     ProviderError,
     TranscriptionError,
     TranslationUnavailableError,
+    TtsUnavailableError,
 )
 from backend.app.providers.speech import (
     SpeechProvider,
@@ -57,12 +61,14 @@ from backend.app.providers.speech import (
     TranscriptionSegment,
 )
 from backend.app.providers.translation import TranslationProvider
+from backend.app.providers.tts import SynthesizedAudio, TTSProvider
 from backend.app.workers.context import StageContext
 from backend.app.workers.extract_audio_worker import ExtractAudioWorker
 from backend.app.workers.speaker_detection_worker import SpeakerDetectionWorker
 from backend.app.workers.speech_recognition_worker import SpeechRecognitionWorker
 from backend.app.workers.stage import StageOutcome, StageResult
 from backend.app.workers.translation_worker import TranslationWorker
+from backend.app.workers.tts_worker import TtsWorker
 from backend.app.workers.validate_worker import ValidateWorker
 
 
@@ -1235,6 +1241,322 @@ def test_translation_worker_fails_when_job_record_missing() -> None:
     provider = FakeTranslationProvider(batch_result=())
 
     result, _progress_calls = _run_translation_worker(provider, uuid4())
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "INVALID_MEDIA"
+
+
+# -- TtsWorker ----------------------------------------------------------------
+
+
+class FakeTtsProvider(TTSProvider):
+    """Returns a canned ``SynthesizedAudio`` per input text, or a canned error.
+
+    ``synthesize_calls`` records every text passed to ``synthesize``, in
+    order, so a test can assert the worker stopped calling the provider
+    after a mid-batch failure (proving it did not keep going past the
+    failing translation).
+    """
+
+    id = "fake-tts"
+    name = "Fake TTS"
+
+    def __init__(
+        self,
+        audio_by_text: dict[str, SynthesizedAudio] | None = None,
+        error_on_text: str | None = None,
+        error: TtsUnavailableError | None = None,
+    ) -> None:
+        self._audio_by_text = audio_by_text or {}
+        self._error_on_text = error_on_text
+        self._error = error or TtsUnavailableError("mms unavailable")
+        self.synthesize_calls: list[str] = []
+
+    async def initialize(self) -> None:
+        """No-op: the fake has nothing to prepare."""
+
+    async def health_check(self) -> ProviderHealth:
+        """Report a healthy fake engine."""
+        return ProviderHealth(
+            status=ProviderStatus.OK,
+            version="0.0",
+            model="fake",
+            model_loaded=True,
+        )
+
+    async def shutdown(self) -> None:
+        """No-op: the fake holds no resources."""
+
+    async def synthesize(self, text: str) -> SynthesizedAudio:
+        """Return the canned audio for ``text``, or raise the canned error."""
+        self.synthesize_calls.append(text)
+        if text == self._error_on_text:
+            raise self._error
+        return self._audio_by_text[text]
+
+
+def _seed_tts_video(
+    tmp_path: Path,
+    segments: list[tuple[int, int, str]] | None = None,
+) -> tuple[UUID, UUID, UUID]:
+    """Seed a video + job + transcript+segments for the TTS stage."""
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec="aac")
+    job_id = _seed_job(video_id, stage=Stage.TTS)
+    transcript_id = _seed_transcript(
+        video_id, _DEFAULT_SPEAKER_SEGMENTS if segments is None else segments
+    )
+    return video_id, job_id, transcript_id
+
+
+def _seed_translations_for_transcript(
+    transcript_id: UUID, translated_texts: Sequence[str]
+) -> list[Translation]:
+    """Persist one ``Translation`` row per transcript segment, in order.
+
+    Mirrors what a real ``translation`` stage run would have already
+    persisted before the ``tts`` stage runs.
+    """
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+        repository = SqliteTranslationRepository(session)
+        return [
+            repository.save(
+                Translation(
+                    transcript_id=transcript_id,
+                    segment_id=segment.id,
+                    source_text=segment.text,
+                    translated_text=text,
+                    provider="fake-translation",
+                )
+            )
+            for segment, text in zip(segments, translated_texts, strict=True)
+        ]
+
+
+def _run_tts_worker(
+    provider: TTSProvider, job_id: UUID
+) -> tuple[StageResult, list[float]]:
+    """Run the worker recording every progress call."""
+    progress_calls: list[float] = []
+    context = StageContext(
+        job_id=job_id,
+        stage=Stage.TTS,
+        attempt=1,
+        report_progress=progress_calls.append,
+        is_cancelled=lambda: False,
+    )
+    result = asyncio.run(TtsWorker(provider).run(context))
+    return result, progress_calls
+
+
+def _list_tts_outputs_for_translations(
+    translations: list[Translation],
+) -> list[TtsOutput]:
+    """Return every ``TtsOutput`` row belonging to any of ``translations``."""
+    with session_scope() as session:
+        repository = SqliteTranslationRepository(session)
+        outputs: list[TtsOutput] = []
+        for translation in translations:
+            outputs.extend(repository.list_tts_outputs(translation.id))
+        return outputs
+
+
+def test_tts_worker_persists_one_tts_output_per_translation(
+    tmp_path: Path, database: Settings
+) -> None:
+    """A successful run writes a WAV per translation and persists its metadata."""
+    video_id, job_id, transcript_id = _seed_tts_video(tmp_path)
+    translations = _seed_translations_for_transcript(
+        transcript_id, ("សួសតី", "ពិភពវាតេលាក")
+    )
+    audio_by_text = {
+        "សួសតី": SynthesizedAudio(samples=tuple(range(100, 116)), sample_rate=16000),
+        "ពិភពវាតេលាក": SynthesizedAudio(
+            samples=tuple(range(200, 232)), sample_rate=16000
+        ),
+    }
+    provider = FakeTtsProvider(audio_by_text=audio_by_text)
+
+    result, progress_calls = _run_tts_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert progress_calls[0] == 0.0
+    assert progress_calls[-1] == 1.0
+    outputs = _list_tts_outputs_for_translations(translations)
+    assert len(outputs) == 2
+    outputs_by_translation = {output.translation_id: output for output in outputs}
+    for translation in translations:
+        output = outputs_by_translation[translation.id]
+        expected_audio = audio_by_text[translation.translated_text]
+        audio_path = Path(output.audio_path)
+        assert audio_path == (
+            database.data_directory
+            / "media"
+            / str(video_id)
+            / "tts"
+            / f"{translation.segment_id}.wav"
+        )
+        assert audio_path.is_file()
+        assert output.checksum == compute_sha256(audio_path)
+        expected_duration_ms = round(
+            len(expected_audio.samples) / expected_audio.sample_rate * 1000
+        )
+        assert output.duration_ms == expected_duration_ms
+        with wave.open(str(audio_path), "rb") as wav_file:
+            assert wav_file.getnframes() == len(expected_audio.samples)
+            assert wav_file.getframerate() == expected_audio.sample_rate
+            assert wav_file.getnchannels() == 1
+            assert wav_file.getsampwidth() == 2
+    assert result.provider == "fake-tts"
+    assert result.metadata_json is not None
+    metadata = json.loads(result.metadata_json)
+    assert metadata == {"synthesized_count": 2}
+
+
+def test_tts_worker_rerun_replaces_prior_tts_outputs_but_keeps_translations(
+    tmp_path: Path,
+) -> None:
+    """A re-run replaces ``TtsOutput`` rows without touching ``Translation`` rows.
+
+    Proves two things at once: the new narrow
+    ``delete_tts_outputs_for_transcript`` method is what runs (not the
+    existing, broader ``delete_for_transcript``), and that it correctly
+    scopes its delete to only the transcript's own ``TtsOutput`` rows.
+    """
+    _video_id, job_id, transcript_id = _seed_tts_video(tmp_path)
+    translations = _seed_translations_for_transcript(
+        transcript_id, ("first-1", "first-2")
+    )
+    first_provider = FakeTtsProvider(
+        audio_by_text={
+            "first-1": SynthesizedAudio(samples=tuple(range(1, 17)), sample_rate=16000),
+            "first-2": SynthesizedAudio(samples=tuple(range(1, 33)), sample_rate=16000),
+        }
+    )
+
+    first_result, _calls = _run_tts_worker(first_provider, job_id)
+    assert first_result.outcome is StageOutcome.COMPLETED
+    first_outputs = _list_tts_outputs_for_translations(translations)
+    assert len(first_outputs) == 2
+
+    second_provider = FakeTtsProvider(
+        audio_by_text={
+            "first-1": SynthesizedAudio(
+                samples=tuple(range(50, 82)), sample_rate=16000
+            ),
+            "first-2": SynthesizedAudio(
+                samples=tuple(range(50, 66)), sample_rate=16000
+            ),
+        }
+    )
+
+    second_result, _calls = _run_tts_worker(second_provider, job_id)
+
+    assert second_result.outcome is StageOutcome.COMPLETED
+    second_outputs = _list_tts_outputs_for_translations(translations)
+    assert len(second_outputs) == 2
+    assert {output.id for output in second_outputs}.isdisjoint(
+        {output.id for output in first_outputs}
+    )
+    assert {output.checksum for output in second_outputs}.isdisjoint(
+        {output.checksum for output in first_outputs}
+    )
+    with session_scope() as session:
+        surviving_translations = SqliteTranslationRepository(
+            session
+        ).list_for_transcript(transcript_id)
+    assert {t.id for t in surviving_translations} == {t.id for t in translations}
+    assert [t.translated_text for t in surviving_translations] == [
+        t.translated_text for t in translations
+    ]
+
+
+def test_tts_worker_mid_batch_failure_persists_zero_tts_outputs(
+    tmp_path: Path,
+) -> None:
+    """A mid-batch synthesis failure leaves zero ``TtsOutput`` rows, not one.
+
+    The first translation's synthesis succeeds before the second one
+    raises, proving the all-or-nothing persistence design: a partially
+    successful batch must not leave the first segment's output behind.
+    """
+    video_id, job_id, transcript_id = _seed_tts_video(tmp_path)
+    translations = _seed_translations_for_transcript(
+        transcript_id, ("first-text", "second-text")
+    )
+    provider = FakeTtsProvider(
+        audio_by_text={
+            "first-text": SynthesizedAudio(samples=(1, 2, 3, 4), sample_rate=16000)
+        },
+        error_on_text="second-text",
+        error=TtsUnavailableError("mms unavailable"),
+    )
+
+    result, _progress_calls = _run_tts_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "PROVIDER_UNAVAILABLE"
+    assert provider.synthesize_calls == ["first-text", "second-text"]
+    outputs = _list_tts_outputs_for_translations(translations)
+    assert outputs == []
+    media_dir = _tts_media_dir(tmp_path, video_id)
+    assert not media_dir.exists() or list(media_dir.iterdir()) == []
+
+
+def _tts_media_dir(tmp_path: Path, video_id: UUID) -> Path:
+    """Return the per-video TTS media directory under the test's data dir."""
+    return tmp_path / "data" / "media" / str(video_id) / "tts"
+
+
+def test_tts_worker_skips_when_no_transcript(tmp_path: Path) -> None:
+    """A silent video (no ``Transcript`` row) completes with nothing synthesized."""
+    source = tmp_path / "silent.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec=None)
+    job_id = _seed_job(video_id, stage=Stage.TTS)
+    provider = FakeTtsProvider()
+
+    result, progress_calls = _run_tts_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert progress_calls[-1] == 1.0
+    assert provider.synthesize_calls == []
+
+
+def test_tts_worker_skips_when_transcript_has_zero_segments(tmp_path: Path) -> None:
+    """A transcript with no segments has nothing to synthesize."""
+    _video_id, job_id, _transcript_id = _seed_tts_video(tmp_path, segments=[])
+    provider = FakeTtsProvider()
+
+    result, _progress_calls = _run_tts_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert provider.synthesize_calls == []
+
+
+def test_tts_worker_skips_when_no_translations(tmp_path: Path) -> None:
+    """A transcript whose segments have no translations yet has nothing to do."""
+    _video_id, job_id, transcript_id = _seed_tts_video(tmp_path)
+    provider = FakeTtsProvider()
+
+    result, _progress_calls = _run_tts_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert provider.synthesize_calls == []
+    with session_scope() as session:
+        translations = SqliteTranslationRepository(session).list_for_transcript(
+            transcript_id
+        )
+    assert translations == []
+
+
+def test_tts_worker_fails_when_job_record_missing() -> None:
+    """A missing job record fails non-retryably (invariant violation)."""
+    provider = FakeTtsProvider()
+
+    result, _progress_calls = _run_tts_worker(provider, uuid4())
 
     assert result.outcome is StageOutcome.FAILED
     assert result.error_code == "INVALID_MEDIA"

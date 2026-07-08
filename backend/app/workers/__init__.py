@@ -18,6 +18,7 @@ from backend.app.workers.speech_recognition_worker import SpeechRecognitionWorke
 from backend.app.workers.stage import StageOutcome, StageResult, StageWorker
 from backend.app.workers.test_stage import NoOpStageWorker
 from backend.app.workers.translation_worker import TranslationWorker
+from backend.app.workers.tts_worker import TtsWorker
 from backend.app.workers.validate_worker import ValidateWorker
 
 __all__ = [
@@ -32,6 +33,7 @@ __all__ = [
     "StageResult",
     "StageWorker",
     "TranslationWorker",
+    "TtsWorker",
     "ValidateWorker",
     "default_stage_registry",
 ]

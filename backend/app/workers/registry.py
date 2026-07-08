@@ -8,6 +8,7 @@ from backend.app.workers.speech_recognition_worker import SpeechRecognitionWorke
 from backend.app.workers.stage import StageWorker
 from backend.app.workers.test_stage import NoOpStageWorker
 from backend.app.workers.translation_worker import TranslationWorker
+from backend.app.workers.tts_worker import TtsWorker
 from backend.app.workers.validate_worker import ValidateWorker
 
 
@@ -38,16 +39,17 @@ class StageRegistry:
 
 
 def default_stage_registry() -> StageRegistry:
-    """Build a registry with a no-op worker for every stage but five.
+    """Build a registry with a no-op worker for every stage but six.
 
     ``validate`` and ``extract_audio`` get their real FFmpeg-backed
     workers (ADR-0010), ``speech_recognition`` its real provider-backed
     worker (ADR-0011), ``speaker_detection`` its real diarization-backed
-    worker (ADR-0012), and ``translation`` its real translation-provider-
-    backed worker (ADR-0013) — each wired to its registry-resolved
-    provider, construction fully lazy so no model loads here; every later
-    stage (XTTS, ...) still runs the no-op placeholder until Phases 12+
-    replace them one at a time (part 10, Risks).
+    worker (ADR-0012), ``translation`` its real translation-provider-
+    backed worker (ADR-0013), and ``tts`` its real TTS-provider-backed
+    worker (ADR-0015) — each wired to its registry-resolved provider,
+    construction fully lazy so no model loads here; every later stage
+    (audio alignment, rendering, export) still runs the no-op placeholder
+    until later phases replace them one at a time (part 10, Risks).
     """
     registry = StageRegistry()
     for stage in STAGE_ORDER:
@@ -63,4 +65,5 @@ def default_stage_registry() -> StageRegistry:
     registry.register(
         TranslationWorker(default_provider_registry().get_translation())
     )
+    registry.register(TtsWorker(default_provider_registry().get_tts()))
     return registry
