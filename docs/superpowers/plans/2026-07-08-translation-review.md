@@ -2378,7 +2378,7 @@ describe("TimelinePage", () => {
       expect(screen.getByText("episode.mp4")).not.toBeNull();
     });
     const link = screen.getByRole("link", { name: /episode\.mp4/i });
-    expect(link).toHaveAttribute("href", "/timeline/video-1");
+    expect(link.getAttribute("href")).toBe("/timeline/video-1");
   });
 
   it("shows an empty state when the project has no videos", async () => {
@@ -2532,7 +2532,7 @@ Add this test to `frontend/src/components/videos/video-list-item.test.tsx`, insi
     renderItem(makeVideo({ id: "video-1" }));
 
     const link = await screen.findByRole("link", { name: /review & edit/i });
-    expect(link).toHaveAttribute("href", "/timeline/video-1");
+    expect(link.getAttribute("href")).toBe("/timeline/video-1");
   });
 ```
 
