@@ -293,6 +293,15 @@ describe("transcript disclosure (Phase 9 WP-4; ADR-0011)", () => {
     expect(getTranscriptSegmentsMock).not.toHaveBeenCalled();
   });
 
+  it("links to the Phase 14 review page once a transcript exists", async () => {
+    listTranscriptsMock.mockResolvedValue([makeTranscript()]);
+
+    renderItem(makeVideo({ id: "video-1" }));
+
+    const link = await screen.findByRole("link", { name: /review & edit/i });
+    expect(link.getAttribute("href")).toBe("/timeline/video-1");
+  });
+
   it("fetches and renders segments in order with timestamps, text, and confidence when expanded", async () => {
     listTranscriptsMock.mockResolvedValue([makeTranscript()]);
     getTranscriptSegmentsMock.mockResolvedValue([

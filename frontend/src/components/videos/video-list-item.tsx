@@ -37,9 +37,10 @@ import { cn } from "@/utils/cn";
  * stage has assigned one (ADR-0012 "Frontend"), its Khmer translation
  * when the `translation` stage has produced one (ADR-0013 "API/frontend"),
  * and an inline audio player when the `tts` stage has synthesized that
- * segment's Khmer speech (ADR-0015 "API/frontend") — still read-only, no
- * correction/review UI or re-synthesis/voice-selection controls (a
- * later-phase concern).
+ * segment's Khmer speech (ADR-0015 "API/frontend") — still read-only.
+ * A "Review & Edit" link into Phase 14's `/timeline/:videoId` page is
+ * the only mutation entry point from this row; the row itself stays
+ * presentational.
  */
 
 interface VideoListItemProps {
@@ -170,6 +171,12 @@ export function VideoListItem({ video, onDelete }: VideoListItemProps) {
             )}
             Transcript ({transcript.language})
           </Button>
+          <Link
+            to={`/timeline/${video.id}`}
+            className="w-fit text-xs font-medium text-primary hover:underline"
+          >
+            Review & Edit
+          </Link>
           {transcriptExpanded && (
             <TranscriptSegmentList
               segments={segmentsQuery.data}
