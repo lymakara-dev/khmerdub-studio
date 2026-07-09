@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
 
 import {
   deleteVideoRecord,
@@ -116,12 +117,17 @@ export function useVideoWaveform(videoId: string) {
   const waveformAsset = assetsQuery.data?.find(
     (asset) => asset.assetType === "waveform",
   );
-  const data: WaveformPeaks | undefined =
-    waveformAsset === undefined
-      ? undefined
-      : waveformPeaksSchema.parse(
-          JSON.parse(atob(waveformAsset.contentBase64)) as unknown,
-        );
+  // Memoized on the base64 payload itself (not the asset object or query
+  // data reference) so decode/parse only reruns when the bytes actually
+  // change, rather than on every render the query result is touched.
+  const waveformContentBase64 = waveformAsset?.contentBase64;
+  const data: WaveformPeaks | undefined = useMemo(
+    () =>
+      waveformContentBase64 === undefined
+        ? undefined
+        : waveformPeaksSchema.parse(JSON.parse(atob(waveformContentBase64)) as unknown),
+    [waveformContentBase64],
+  );
   return { ...assetsQuery, data };
 }
 

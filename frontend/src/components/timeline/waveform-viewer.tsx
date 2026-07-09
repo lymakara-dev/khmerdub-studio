@@ -57,7 +57,11 @@ export function WaveformViewer({ peaks, segments, speakers }: WaveformViewerProp
       preserveAspectRatio="none"
     >
       {peaks.peaks.map(([min, max], index) => {
-        const scale = VIEWBOX_HEIGHT / 2 / 128;
+        // Peaks are signed 16-bit PCM min/max pairs (backend:
+        // waveform.py `_SIGNED_16BIT_TYPECODE = "h"`, range
+        // [-32768, 32767]) — the divisor must match that range, not
+        // 8-bit's 128, or every real-speech bar overflows the viewBox.
+        const scale = VIEWBOX_HEIGHT / 2 / 32_768;
         const top = VIEWBOX_HEIGHT / 2 - max * scale;
         const height = Math.max(1, (max - min) * scale);
         return (

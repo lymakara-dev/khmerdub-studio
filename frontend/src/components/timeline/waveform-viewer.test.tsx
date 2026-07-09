@@ -64,4 +64,23 @@ describe("WaveformViewer", () => {
     const ariaLabel = region.getAttribute("aria-label");
     expect(ariaLabel).toContain("0:01");
   });
+
+  it("keeps a real-amplitude 16-bit PCM peak's bar within the viewBox", () => {
+    // Backend emits signed 16-bit PCM min/max pairs (range roughly
+    // [-32768, 32767] — waveform.py `_SIGNED_16BIT_TYPECODE = "h"`).
+    // An amplitude of 30,000 is representative of real speech; the bar's
+    // `y`/`height` must stay within the 100-unit-tall viewBox, not
+    // overflow it the way an 8-bit-sized divisor would.
+    const loudPeaks: WaveformPeaks = {
+      sampleRate: 16_000,
+      durationMs: 1_000,
+      peaks: [[-30_000, 30_000]],
+    };
+    render(<WaveformViewer peaks={loudPeaks} segments={[]} speakers={[]} />);
+    const bar = screen.getByTestId("waveform-bucket");
+    const y = Number(bar.getAttribute("y"));
+    const height = Number(bar.getAttribute("height"));
+    expect(y).toBeGreaterThanOrEqual(0);
+    expect(y + height).toBeLessThanOrEqual(100);
+  });
 });
