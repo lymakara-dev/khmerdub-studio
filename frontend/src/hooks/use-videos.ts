@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   deleteVideoRecord,
   getVideoAssets,
+  getVideoRecord,
   importVideoFolder,
   importVideos,
   listVideoRecords,
@@ -122,4 +123,18 @@ export function useVideoWaveform(videoId: string) {
           JSON.parse(atob(waveformAsset.contentBase64)) as unknown,
         );
   return { ...assetsQuery, data };
+}
+
+/** Query key for a single video record. */
+export function videoQueryKey(videoId: string) {
+  return [...VIDEOS_QUERY_KEY_PREFIX, videoId, "detail"] as const;
+}
+
+/** Query a single video by id, for pages that need one video's metadata directly. */
+export function useVideo(videoId: string) {
+  return useQuery({
+    queryKey: videoQueryKey(videoId),
+    queryFn: ({ signal }) => getVideoRecord(videoId, signal),
+    enabled: Boolean(videoId),
+  });
 }
