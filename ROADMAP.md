@@ -56,13 +56,16 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 14 — Timeline Editor**
+**Phase 15**
 
 Status
 
 ⬜ Not Started
 
-The active implementation tasks for this phase are tracked in `TASKS.md`.
+Not yet planned. See `TASKS.md`'s Next Phase section for the remaining
+ROADMAP.md v2.0 milestones (full multi-track timeline editor,
+GPU-accelerated rendering, cross-platform packaging) still ahead of
+v1.0.
 
 ---
 
@@ -306,6 +309,25 @@ Deliverables
 
 ---
 
+## Phase 14 — Translation Review
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* Delivered at a scope deliberately narrower than this milestone's "Timeline Editor" name: a translation review & correct workflow, not a multi-track editor. Brainstormed into a written design spec, then a full TDD plan, then executed via subagent-driven development (fresh implementer + fresh reviewer subagent per task, plus a final whole-branch review before merge) — a different process than every prior phase's hand-planned work-package cycle. Full reasoning: `docs/superpowers/specs/2026-07-08-translation-review-design.md`
+* `PATCH /transcripts/translations/{id}`: correct a segment's Khmer translation text or mark it reviewed, mirroring the existing `PATCH /projects/{id}` partial-update convention exactly. Editing the text deletes that segment's existing synthesized TTS audio in the same transaction (a new narrow `delete_tts_outputs_for_translation` repository method, scoped to one translation rather than a whole transcript) — re-running the `tts` queue stage remains the only way to resynthesize; no on-demand re-synthesis endpoint was built this phase
+* Full Electron IPC proxy for the new endpoint, following the established per-endpoint pattern (no generic passthrough exists in this app)
+* Frontend: `useUpdateTranslation` (invalidate-on-success only, matching every other mutation hook in this app), `useVideoWaveform` (derives ADR-0010's waveform peaks from the already-fetched video assets, no new network request), a new SVG `WaveformViewer` (not `<canvas>` — this frontend's test suite has no canvas-mocking dependency), and `EditableSegmentList` (an editable evolution of the existing read-only segment list)
+* The pre-existing, previously-empty "Timeline" nav entry/page (scaffolded early, never filled in — discovered only during plan-writing, not brainstorming) becomes a video list; a new nested route `/timeline/:videoId` is the actual review editor. No new nav entry was added
+* Explicitly deferred to a later phase: editing source English text or segment timing, a real multi-track drag/split/merge timeline, a synced video-player preview, click-to-seek on the waveform, search/replace, and on-demand re-synthesis
+* Quality gates: backend `ruff` clean, `mypy` 18 pre-existing/verified-benign errors (up from 16; one new instance of an already-established untyped-test-JSON idiom, zero new problem classes), `pytest` 351 passed; frontend `npm test` 722/722 (up from 721), `tsc -b` clean
+* The final whole-branch review (run on the most capable available model, after all 10 tasks were individually reviewed clean) caught one real bug no per-task review could have: `WaveformViewer` scaled bar heights assuming 8-bit PCM samples, but the backend actually emits signed 16-bit PCM peaks, so every real-audio waveform rendered as a solid block rather than a silhouette. Fixed and re-reviewed clean before merge — full narrative in `TASKS.md`'s Current Sprint Notes
+
+---
+
 # Phase Completion Rules
 
 A phase is considered complete only when:
@@ -334,9 +356,10 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 14 — Timeline Editor**
+**Phase 15**
 
-Primary deliverables are defined in `TASKS.md` when the phase is planned.
+Not yet planned. Primary deliverables will be defined in `TASKS.md`
+when the phase is planned.
 
 Implementation details are defined in:
 

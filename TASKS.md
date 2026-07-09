@@ -20,7 +20,8 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 13 — Text-to-Speech**
+**Phase 14 — Translation Review** (delivered at a scope narrower than
+ROADMAP.md's "Timeline Editor" name — see Sprint Goal)
 
 Status
 
@@ -30,156 +31,140 @@ Status
 
 # Sprint Goal
 
-Give the pipeline its sixth real stage per handbook parts 07/08/19/23
-and ADR-0015: a `TTSProvider` layer (part 08) with an `MmsTtsProvider`
-implementation (`facebook/mms-tts-khm`, a Hugging Face VITS model
-genuinely trained on Khmer — chosen over part 23's recommended XTTS
-after verifying XTTS does not officially support Khmer at all), a real
-`tts` stage worker replacing the Phase 6 no-op, the first writes to
-the Phase 4 `tts_outputs` table, a TTS-outputs read API, and an
-extension of the transcript viewer with an inline audio player per
-synthesized segment (IMPLEMENTATION_SPEC.md's Phase 10/"Speech
-Synthesis" Definition of Done: "Natural Khmer speech generated").
-Voice Selection (part 07 Stage 12) is explicitly NOT built this phase
-— MMS-TTS has exactly one voice, so there is nothing to select among
-yet (ADR-0015); `VoiceAssignment` stays unwritten until a second voice
-or voice-cloning engine exists.
+Deliver a translation review & correct workflow, not the full
+multi-track "Timeline Editor" ROADMAP.md's phase name suggests.
+Brainstormed and scoped down deliberately (the same posture every
+prior phase since 6 has taken toward the handbook's aspirational
+spec) — full scope reasoning is recorded in
+`docs/superpowers/specs/2026-07-08-translation-review-design.md`.
+Users can now correct a segment's Khmer translation text and mark it
+reviewed, from a new `/timeline/:videoId` page that also shows the
+segment's waveform (ADR-0010's peak data, generated a phase early
+specifically for this). Explicitly deferred to a later phase: editing
+source English text or segment timing, a real multi-track drag/split/
+merge timeline, a synced video-player preview, click-to-seek on the
+waveform, search/replace, and on-demand re-synthesis (re-running the
+existing `tts` queue stage remains the only way to regenerate audio
+after a text edit).
 
-**Real, project-level risk carried by this phase's design (surfaced
-to and accepted by the user before any code was written)**:
-`facebook/mms-tts-khm` is licensed **CC-BY-NC-4.0 (non-commercial)**.
-Shipping it as the default TTS provider means this app cannot rely on
-it commercially without either a different license arrangement or
-replacing the default model before any commercial release. Accepted
-for the project's current non-commercial phase; must be revisited
-before any commercial launch decision.
+This phase used a different process than Phases 6–13: brainstormed
+into a written design spec, then a full TDD implementation plan
+(`docs/superpowers/plans/2026-07-08-translation-review.md`), then
+executed via subagent-driven development (fresh implementer + fresh
+reviewer subagent per task, all 10 tasks individually reviewed clean,
+plus a final whole-branch review on the most capable available model)
+rather than this file's usual hand-planned work-package cycle. Work
+packages below are recorded after the fact for continuity with prior
+phases' format.
 
 Definition of Done
 
-* A `TTSProvider` ABC (`synthesize(text) -> SynthesizedAudio`, part
-  08) and an `MmsTtsProvider` wrapping `transformers.VitsModel`/
-  `AutoTokenizer` loaded from `facebook/mms-tts-khm`, with lazy
-  lock-guarded model load, CUDA→CPU fallback (mirroring
-  `FasterWhisperProvider`'s established pattern), and an injectable
-  model factory (tests never load the real ~145 MB checkpoint).
-* `Settings.mms_tts_model`/`mms_tts_device` (defaults
-  `facebook/mms-tts-khm`/`auto`).
-* **No graceful degrade** (ADR-0015, matching ADR-0013's translation
-  posture, not ADR-0012's diarization posture): any
-  `TtsUnavailableError` maps to the existing retryable
-  `PROVIDER_UNAVAILABLE` code with nothing persisted from the run — an
-  incomplete dub (even one missing segment's audio) is not usable.
-* Real `TtsWorker` for `Stage.TTS`: reads the canonical transcript,
-  its segments, and each segment's `Translation` (Phase 11/12's final,
-  refined Khmer text — never the English original); synthesizes each
-  segment's translation individually (no batching — VITS has no
-  cross-segment batching benefit), writes each to
-  `<data_directory>/media/<video_id>/tts/<segment_id>.wav` (extending
-  ADR-0010's media-directory convention), computes its checksum via
-  the existing ADR-0009 `compute_sha256` helper, and persists one
-  `TtsOutput` row per segment in one all-or-nothing transaction.
-  No-transcript/zero-segments/zero-translations skip continues the
-  established chain; re-run replaces via delete-then-insert (nothing
-  yet references `tts_outputs.id`).
-* `GET /transcripts/{id}/tts-outputs` per ADR-0015 (mirrors the
-  `/segments`/`/speakers`/`/translations` sub-resource pattern),
-  returning each output's `id`/`segment_id`/`duration_ms`/a uniform
-  base64 `content_base64` of the raw WAV bytes (ADR-0010's established
-  asset-delivery convention, reused exactly); no write endpoints.
-* `transcript:get-tts-outputs` IPC proxy; the read-only transcript
-  viewer gains an inline `<audio>` player per segment that has a
-  synthesized output (a `data:audio/wav;base64,...` URL) — still
-  read-only, no re-synthesis/voice UI (a later-phase concern).
-* Both quality gates green; live check in Electron passes with real
-  local MMS-TTS inference (same environmental limitation as Phases
-  9/11/12 — no real-speech test audio, so the live check will likely
-  need the same direct-component supplementary verification for the
-  primary synthesis path, this time actually producing and confirming
-  real audible Khmer audio bytes).
+* `PATCH /transcripts/translations/{id}` (backend): partial update
+  (`translated_text`/`reviewed`, `model_fields_set` semantics mirroring
+  `PATCH /projects/{id}`), 422 `VALIDATION_ERROR` on blank text, 404
+  `TRANSLATION_NOT_FOUND` on an unknown id. Editing `translated_text`
+  deletes that segment's existing `TtsOutput` row in the same
+  transaction (a new narrow `delete_tts_outputs_for_translation`
+  repository method, scoped to one translation — not the whole
+  transcript) — the UI then shows "not yet synthesized" until the
+  `tts` stage re-runs. Toggling `reviewed` alone never touches TTS.
+* Electron IPC proxy for the new endpoint (`transcript:update-translation`),
+  following the exact per-endpoint pattern every other backend
+  endpoint in this app already uses — no generic passthrough exists.
+* Frontend: `useUpdateTranslation` mutation hook (invalidate-on-success
+  only, matching every other mutation hook in this app — no optimistic
+  updates), `useVideoWaveform` (derives ADR-0010's waveform asset from
+  the already-fetched video-assets list, no new network request), a new
+  SVG `WaveformViewer` component (not `<canvas>` — this frontend's test
+  suite has no canvas-mocking dependency), and `EditableSegmentList`
+  (an editable evolution of `video-list-item.tsx`'s read-only segment
+  list: Khmer text becomes a textarea saved on blur, plus a "reviewed"
+  checkbox saved on toggle).
+* Routing: the pre-existing, previously-empty `/timeline` nav
+  entry/page (scaffolded early, never filled in) becomes a video list;
+  a new nested route `/timeline/:videoId` is the actual review editor.
+  `video-list-item.tsx` gains a second "Review & Edit" entry point per
+  video row. No new nav entry was added — this was a mid-execution
+  correction after brainstorming missed the existing placeholder (see
+  Current Sprint Notes).
+* Both quality gates green: 351 backend / 722 frontend tests. One
+  genuine bug caught only by the final whole-branch review (not any
+  per-task review): `WaveformViewer` scaled bar heights assuming 8-bit
+  PCM samples, but the backend emits signed 16-bit PCM peaks — every
+  real waveform rendered as a solid block. Fixed (divisor 128→32768)
+  and re-reviewed clean before merge.
 
 ---
 
 # Work Packages
 
-Work is split into packages assigned to sub-agents. Packages must respect
-the folder structure in handbook parts 03/05 (`providers/`, `workers/`),
-the stage/vocabulary rulings in ADR-0008, and ADR-0015's rulings.
+Recorded after the fact — see Sprint Goal for why this phase used
+subagent-driven development instead of the usual work-package
+sub-agent cycle. Task numbers match
+`docs/superpowers/plans/2026-07-08-translation-review.md`.
 
-## WP-1 — TTS Provider Foundation ✅
+## Backend: PATCH endpoint (Tasks 1–2) ✅
 
-* [x] `backend/app/providers/`: `TTSProvider` ABC
-  (`synthesize(text: str) -> SynthesizedAudio`, a frozen dataclass
-  carrying raw PCM samples + sample rate), `TtsUnavailableError`
-  (mirroring `ModelUnavailableError`/`DiarizationUnavailableError`/
-  `TranslationUnavailableError`'s shape), registered in the existing
-  registry (`ProviderCategory.TTS`)
-* [x] `transformers` pinned in `pyproject.toml` (verified no version
-  conflict with existing `faster-whisper`/`pyannote.audio` pins);
-  `MmsTtsProvider` with lazy lock-guarded model load (`asyncio.to_thread`,
-  same pattern as `FasterWhisperProvider`), CUDA→CPU fallback, an
-  injectable model factory; a stdlib `wave`-based WAV writer (mirroring
-  Phase 8's `waveform.py` reading conventions in reverse) turning the
-  model's raw float samples into a real WAV file
-* [x] `Settings.mms_tts_model`/`mms_tts_device` (defaults
-  `facebook/mms-tts-khm`/`auto`)
-* [x] Tests: provider contract against a fake model (correct sample
-  rate/duration, WAV file written and readable), lazy-load/idempotence,
-  CUDA-fallback path, model/inference failure raises
-  `TtsUnavailableError`, registry resolution — no test ever loads the
-  real model
+* [x] `TranslationRepository.delete_tts_outputs_for_translation` (abstract
+  + SQLite impl) — narrower than the existing
+  `delete_tts_outputs_for_transcript`, scoped to one translation
+* [x] `TranslationNotFoundError`, `translation_commands.update_translation`
+  (dataclass + `replace`, mirroring `project_commands.update_project`
+  exactly), `TranslationUpdateRequest` (Pydantic `field_validator`
+  rejecting blank text → 422, mirroring `ProjectCreateRequest.validate_name`)
+* [x] `PATCH /transcripts/translations/{id}` route; module docstring
+  updated (this router stopped being all-read-only)
+* [x] Tests: partial-update semantics, TTS deletion on text change only,
+  TTS preservation on reviewed-only change, 422 on blank text, 404 on
+  unknown id — all via real `TestClient`, no mocks
 
-## WP-2 — TTS Stage (depends on WP-1) ✅
+## IPC plumbing (Task 3) ✅
 
-* [x] Real `TtsWorker` (`workers/`) registered in
-  `default_stage_registry()` for `Stage.TTS` only: loads the job's
-  canonical transcript+segments+each segment's `Translation`,
-  synthesizes each translation's Khmer text individually, writes each
-  WAV under `<data_directory>/media/<video_id>/tts/<segment_id>.wav`,
-  computes its checksum, persists one `TtsOutput` per segment in one
-  transaction
-* [x] No-transcript/zero-segments/zero-translations skip (continues
-  the established chain); re-run deletes the transcript's existing
-  `TtsOutput` rows before inserting the new set; any synthesis failure
-  aborts the whole run atomically → `FAILED`/`PROVIDER_UNAVAILABLE`
-  (existing code, no new one) with nothing persisted — no graceful
-  degrade (ADR-0015)
-* [x] Tests: full stage run against a fake provider (WAV files
-  written, checksums correct, `TtsOutput` rows persisted per segment,
-  re-run replaces cleanly), no-transcript/zero-segments/
-  zero-translations skips, a mid-batch synthesis failure leaves zero
-  `TtsOutput` rows (not a partial set)
+* [x] `transcript:update-translation` channel + type + `KhmerDubApi`
+  method (`contract.ts`), payload validator (`transcript-payloads.ts`),
+  `ipcMain.handle` registration + cleanup (`handlers.ts`), exposed
+  method (`preload.ts`), route-table entry (`ipc-client.ts`) — full
+  per-endpoint proxy pattern, mirroring `backend:update-project`
+* [x] Tests across all 3 layers (handler malformed-payload/untrusted-sender
+  cases, preload invocation + method whitelist, ipc-client routing)
 
-## WP-3 — TTS Outputs API (depends on WP-2) ✅
+## Frontend data layer (Tasks 4–5) ✅
 
-* [x] `GET /transcripts/{id}/tts-outputs` per ADR-0015 (mirrors the
-  existing `/segments`/`/speakers`/`/translations` sub-resources):
-  `{id, segment_id, duration_ms, content_base64}` per output,
-  `TRANSCRIPT_NOT_FOUND` on an unknown id
-* [x] Integration tests: happy path (multiple synthesized segments,
-  base64 content round-trips to the original WAV bytes), unknown
-  transcript 404, zero-output case (transcript exists but the `tts`
-  stage hasn't run yet)
+* [x] `updateTranslation` service function + `useUpdateTranslation`
+  mutation hook — invalidate-on-success only (translations always,
+  TTS-outputs only when `translatedText` was part of the request)
+* [x] `waveformPeaksSchema`/`WaveformPeaks` type + `useVideoWaveform`
+  hook, deriving from `useVideoAssets` rather than a new fetch
 
-## WP-4 — TTS Outputs IPC & Viewer Extension (depends on WP-3) ✅
+## Frontend components (Tasks 6–7) ✅
 
-* [x] `transcript:get-tts-outputs` IPC data proxy — typed,
-  sender-validated, following the established conventions, wired
-  through `ipc-client.ts`'s route table
-* [x] Extend the read-only transcript viewer: each segment with a
-  synthesized output gets an inline `<audio>` player (a
-  `data:audio/wav;base64,...` URL); segments without one yet show
-  nothing extra — still read-only, no re-synthesis/voice-selection UI
-  (a later-phase concern per ADR-0015)
-* [x] Unit and component tests
+* [x] `WaveformViewer` (SVG bars from ADR-0010 peaks + segment/speaker
+  region overlays, purely visual — no click-to-seek this phase)
+* [x] `EditableSegmentList` (textarea + reviewed checkbox per segment,
+  TTS player or "not yet synthesized")
+
+## Pages & routing (Tasks 8–10) ✅
+
+* [x] `useVideo(videoId)` hook (wraps existing `getVideoRecord`)
+* [x] `TimelineVideoPage` at `/timeline/:videoId`, composing the
+  waveform + editable segment list for one video
+* [x] `TimelinePage` rewritten from an empty placeholder into a video
+  list linking into the review page (deliberately does not pre-filter
+  to videos with translations — `TimelineVideoPage` handles the
+  "no transcript yet" empty state itself)
+* [x] `video-list-item.tsx` gains a "Review & Edit" link
 
 ---
 
 # Low Priority
 
-* [ ] Fix the pre-existing mypy --strict errors (16 as of Phase 10 WP-1,
-  up from 10 at Phase 7 WP-1) in `tests/unit/test_value_objects.py`,
-  `tests/unit/test_resource_manager.py`, `tests/integration/
-  test_videos_api.py`, and `tests/integration/test_queue_api.py`
+* [ ] Fix the pre-existing mypy --strict errors (18 in 6 files as of
+  Phase 14, up from 16 at Phase 10 WP-1, up from 10 at Phase 7 WP-1) in
+  `tests/unit/test_value_objects.py`, `tests/unit/test_resource_manager.py`,
+  `tests/integration/test_videos_api.py`, `tests/integration/test_queue_api.py`,
+  and (new, Phase 14) `tests/integration/test_transcripts_api.py` — one
+  `no-any-return` finding on `response.json()`, the same established
+  untyped-JSON idiom already present in the other files on this list
   (outside the canonical gate, which checks `backend.app` only)
 * [ ] Improve developer documentation (carried from Phase 1)
 * [ ] Optimize startup time (carried from Phase 1)
@@ -187,8 +172,19 @@ the stage/vocabulary rulings in ADR-0008, and ADR-0015's rulings.
   is down escapes `runApplication` as an unhandled rejection (shell still
   quits cleanly; reported by Phase 3 WP-2)
 * [ ] Timeline preview-strip thumbnails (10-second intervals, part 22) —
-  deferred until Phase 14 (Timeline Editor) actually consumes them
-  (ADR-0010)
+  still not consumed; Phase 14 delivered only the review workflow, not
+  a real multi-track timeline. Deferred further, to whichever future
+  phase builds that (ADR-0010).
+* [ ] (Phase 14) `formatDuration`/`formatTimestamp` now duplicated
+  across `editable-segment-list.tsx`, `video-list-item.tsx`, and
+  `waveform-viewer.tsx` — extract to a shared `utils/` helper when a
+  4th copy would otherwise appear, per the final whole-branch review.
+* [ ] (Phase 14) `TranslationRow`'s local textarea state doesn't resync
+  if the `translation` prop changes without the component unmounting
+  (e.g. a concurrent edit landing mid-session) — latent edge case, not
+  exercised by any test, out of this phase's single-user-desktop-app
+  scope but worth a test if multi-window/concurrent-edit support is
+  ever added.
 
 ---
 
@@ -1921,6 +1917,75 @@ Phase 13 notes:
   later phases replace them one at a time — "completed" means
   "dubbed into Khmer speech (single voice, no timing alignment yet),"
   not "fully processed."
+* **Phase 14 used a different process than every prior phase**:
+  brainstormed into a written design spec
+  (`docs/superpowers/specs/2026-07-08-translation-review-design.md`),
+  then a full TDD implementation plan
+  (`docs/superpowers/plans/2026-07-08-translation-review.md`), then
+  executed via subagent-driven development in an isolated worktree —
+  a fresh implementer subagent per task, a fresh reviewer subagent per
+  task (spec compliance + code quality, both verdicts required), then
+  one final whole-branch review on the most capable available model
+  before merge. Full task-by-task ledger:
+  `.superpowers/sdd/progress.md` inside that worktree (git-ignored
+  scratch, not committed — this note is the durable summary).
+* **Route reconciliation, found only during plan-writing, not
+  brainstorming**: the app already had an empty "Timeline" nav
+  entry/page scaffolded early (`frontend/src/pages/timeline-page.tsx`,
+  describing the full aspirational multi-track vision) that
+  brainstorming missed. Reconciled by reusing it — `/timeline` became
+  the video list, a new nested `/timeline/:videoId` became the actual
+  editor — rather than adding a second, competing nav entry. Two more
+  design-doc corrections surfaced the same way, before any code was
+  written: this codebase's mutation hooks are uniformly
+  invalidate-on-success only (no optimistic updates anywhere), and
+  this frontend test suite has no `@testing-library/jest-dom`
+  dependency (`toHaveAttribute` doesn't exist here — several task
+  implementers independently caught and correctly substituted native
+  `getAttribute()` assertions before the plan's own remaining
+  occurrences were proactively fixed mid-execution).
+* **One implementer subagent committed to `main` instead of the
+  isolated worktree** (Task 1) — a working-directory framing bug in
+  the dispatch prompt, not a subagent misbehaving. Recovered
+  non-destructively: `git revert` on `main` (user-authorized, since
+  `git revert`/`reset` on `main` requires explicit consent under this
+  environment's permission policy), then `git cherry-pick` the same
+  commit into the correct worktree. Every dispatch after that pinned
+  the working directory explicitly (`git -C <path>`, `cd <path> && ...`
+  in one call, a `pwd`/branch-name confirmation as the first
+  command) and the issue did not recur across the remaining 9 tasks.
+* **The final whole-branch review caught a real bug no per-task
+  review could have**: `WaveformViewer` (Task 6) scaled bar heights
+  assuming 8-bit PCM samples (`/128`), but the backend
+  (`waveform.py`) emits signed 16-bit PCM peaks (`/32768`) — every
+  real-audio waveform rendered as one solid block. Task 6's own
+  review didn't catch it because its test fixtures used small,
+  amplitude-agnostic peak values ([-10,10]) that happen to render
+  fine either way; only reviewing the whole branch against the real
+  backend producer surfaced the mismatch. Fixed (one-line divisor
+  change + a regression test using realistic ±30000 amplitudes,
+  verified to actually fail under the old divisor) and re-reviewed
+  clean before merge — the value of the final broad-review pass
+  beyond the per-task gates.
+* Phase 14 closure: all 10 tasks reviewed clean (2 required a
+  DONE_WITH_CONCERNS→verified-benign round: a plan-doc test-count
+  miscount, and a pre-existing mypy idiom repeated in new
+  brief-mandated test code), plus one merge-blocking finding from the
+  final review, fixed and re-reviewed. Combined final gate: backend
+  `ruff` clean, `mypy` 18 pre-existing/verified-benign errors (up from
+  16, one new instance of an established untyped-test-JSON idiom, zero
+  new *classes* of problem), `pytest` 351 passed; frontend `npm test`
+  722/722, `tsc -b` clean.
+* This phase's Definition of Done deliberately does not include a
+  live Electron/CDP check — the synthetic pure-tone test video used by
+  every prior phase's live check produces zero real segments, so
+  there is nothing for a UI-driven check to exercise here beyond what
+  Phases 8–13 already established works (real segments/translations/
+  TTS outputs exist once a job with real speech has run). The backend
+  API round-trip (`update_translation` → `TestClient` → response
+  reflects the edit → `TtsOutput` row genuinely deleted) was verified
+  directly instead, the same compensating technique used every phase
+  since 8.
 
 Do not store permanent documentation here.
 
@@ -1928,9 +1993,11 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 14 — Timeline Editor** (per `ROADMAP.md` v2.0)
-
-Do not begin this phase until Phase 13 is complete.
+**Phase 15** — not yet planned. `ROADMAP.md` v2.0's remaining
+milestones (beyond the narrower Phase 14 review workflow that
+actually shipped) still include the full multi-track timeline editor,
+GPU-accelerated rendering, and cross-platform packaging — see
+`ROADMAP.md` for the canonical remaining list.
 
 ---
 
