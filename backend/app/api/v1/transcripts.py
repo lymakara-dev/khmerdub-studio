@@ -1,18 +1,27 @@
-"""Transcript read endpoints (part 20 accepted extension; ADR-0011/ADR-0012).
+"""Transcript endpoints (part 20 accepted extension; ADR-0011/ADR-0012).
 
-Routes are thin wrappers around ``backend.app.application.queries.transcript``
-— no persistence or business logic lives here (part 05, Application Layer).
-There are no write endpoints: transcripts are produced by the pipeline only.
+Most routes are thin wrappers around
+``backend.app.application.queries.transcript`` — transcripts, segments,
+speakers, and TTS outputs are pipeline-produced and read-only here.
+Phase 14 adds one write endpoint, ``PATCH /translations/{id}``, backed
+by ``backend.app.application.commands.translation``: the review
+workflow's only mutation, letting a user correct a segment's Khmer text
+or mark it reviewed after the ``translation`` stage has produced it.
 """
 
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.app.api.schemas import ErrorResponse, SuccessResponse
-from backend.app.application.errors import TranscriptNotFoundError, VideoNotFoundError
+from backend.app.application.commands import translation as translation_commands
+from backend.app.application.errors import (
+    TranscriptNotFoundError,
+    TranslationNotFoundError,
+    VideoNotFoundError,
+)
 from backend.app.application.queries import transcript as transcript_queries
 from backend.app.domain.entities.transcript import (
     Speaker,
@@ -90,6 +99,29 @@ class TranslationData(BaseModel):
     provider: str
     reviewed: bool
     glossary_version: str | None
+
+
+class TranslationUpdateRequest(BaseModel):
+    """Partial update for a translation (Phase 14 review workflow).
+
+    Editing ``translated_text`` invalidates any existing synthesized
+    audio for the segment — ``update_translation`` deletes it in the
+    same transaction. The caller re-runs the ``tts`` queue stage to
+    synthesize again. Unknown fields are rejected.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    translated_text: str | None = Field(default=None, min_length=1)
+    reviewed: bool | None = None
+
+    @field_validator("translated_text")
+    @classmethod
+    def validate_translated_text(cls, value: str | None) -> str | None:
+        """Reject blank translations."""
+        if value is not None and not value.strip():
+            raise ValueError("translated_text must not be blank")
+        return value
 
 
 def _to_data(transcript: Transcript) -> TranscriptData:
@@ -170,6 +202,18 @@ def _transcript_not_found() -> HTTPException:
         detail={
             "code": "TRANSCRIPT_NOT_FOUND",
             "message": "The requested transcript does not exist.",
+            "recoverable": True,
+        },
+    )
+
+
+def _translation_not_found() -> HTTPException:
+    """Build the structured 404 error for a missing translation."""
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail={
+            "code": "TRANSLATION_NOT_FOUND",
+            "message": "The requested translation does not exist.",
             "recoverable": True,
         },
     )
@@ -293,3 +337,29 @@ def get_transcript_tts_outputs(
     except TranscriptNotFoundError as exc:
         raise _transcript_not_found() from exc
     return SuccessResponse(data=[_tts_output_to_data(output) for output in outputs])
+
+
+@router.patch(
+    "/translations/{translation_id}",
+    response_model=SuccessResponse[TranslationData],
+    responses={status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}},
+    summary="Update a translation",
+)
+def update_translation(
+    translation_id: UUID, payload: TranslationUpdateRequest
+) -> SuccessResponse[TranslationData]:
+    """Correct a segment's Khmer translation or mark it reviewed (Phase 14).
+
+    Editing ``translated_text`` deletes the segment's existing TTS
+    output, if any — the frontend then shows the segment as "not yet
+    synthesized" until the ``tts`` stage re-runs.
+    """
+    updates = translation_commands.TranslationUpdates(
+        translated_text=payload.translated_text,
+        reviewed=payload.reviewed,
+    )
+    try:
+        translation = translation_commands.update_translation(translation_id, updates)
+    except TranslationNotFoundError as exc:
+        raise _translation_not_found() from exc
+    return SuccessResponse(data=_translation_to_data(translation))
