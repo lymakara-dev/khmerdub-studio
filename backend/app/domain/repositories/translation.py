@@ -57,6 +57,18 @@ class TranslationRepository(ABC):
         """
 
     @abstractmethod
+    def delete_tts_outputs_for_translation(self, translation_id: UUID) -> None:
+        """Delete a single translation's ``TtsOutput`` rows, if any.
+
+        Narrower than :meth:`delete_tts_outputs_for_transcript`: used
+        when one translation's text is edited (Phase 14 review
+        workflow) and only that translation's stale synthesized audio
+        must be invalidated — every other translation in the same
+        transcript is untouched. A no-op when the translation has no
+        TTS outputs.
+        """
+
+    @abstractmethod
     def delete(self, translation_id: UUID) -> None:
         """Delete a translation and its TTS outputs in dependency order.
 

@@ -92,6 +92,7 @@ describe("exposed surface", () => {
         "getTranscriptSpeakers",
         "getTranscriptTranslations",
         "getTranscriptTtsOutputs",
+        "updateTranslation",
         "resolveDroppedFiles",
         "showOpenProjectDialog",
         "showSaveProjectDialog",
@@ -121,6 +122,7 @@ describe("request methods invoke their contract channels", () => {
   const JOB_ID = "7f1c2d3e-4b5a-4c6d-8e9f-0a1b2c3d4e5f";
   const VIDEO_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
   const TRANSCRIPT_ID = "9c8b7a6f-5e4d-4c3b-8a1f-0e2d3c4b5a6f";
+  const TRANSLATION_ID = "9d8c7b6a-5f4e-4d3c-8b2a-1f0e2d3c4b5a";
   const createPayload = {
     name: "Demo Project",
     root_path: "/media/demo",
@@ -158,6 +160,11 @@ describe("request methods invoke their contract channels", () => {
       IPC_CHANNELS.backendDeleteProject,
       [PROJECT_ID],
       () => api.deleteProjectRecord(PROJECT_ID),
+    ],
+    [
+      IPC_CHANNELS.transcriptUpdateTranslation,
+      [TRANSLATION_ID, { reviewed: true }],
+      () => api.updateTranslation(TRANSLATION_ID, { reviewed: true }),
     ],
     [
       IPC_CHANNELS.projectCreate,

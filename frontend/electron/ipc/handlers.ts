@@ -42,6 +42,7 @@ import { checkJobIdArgs, checkListJobsArgs } from "./queue-payloads";
 import {
   checkListTranscriptsArgs,
   checkTranscriptIdArgs,
+  checkUpdateTranslationArgs,
 } from "./transcript-payloads";
 import {
   checkListVideosArgs,
@@ -536,6 +537,30 @@ export function registerIpcHandlers(
       client.get(`/transcripts/${transcriptId}/tts-outputs`, apiTimeoutMs),
   );
 
+  ipcMain.handle(
+    IPC_CHANNELS.transcriptUpdateTranslation,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkUpdateTranslationArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(
+          malformedPayloadResult(
+            IPC_CHANNELS.transcriptUpdateTranslation,
+            check.reason,
+          ),
+        );
+      }
+      const { translationId, updates } = check.value;
+      return client.patch(
+        `/transcripts/translations/${translationId}`,
+        updates,
+        apiTimeoutMs,
+      );
+    },
+  );
+
   // WP-1 native file dialogs (part 12, File Dialogs). Each handler
   // validates the sender, rejects unexpected payloads (the channels are
   // zero-argument), and parents the dialog to the focused window when
@@ -790,6 +815,7 @@ export function unregisterIpcHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.transcriptGetSpeakers);
   ipcMain.removeHandler(IPC_CHANNELS.transcriptGetTranslations);
   ipcMain.removeHandler(IPC_CHANNELS.transcriptGetTtsOutputs);
+  ipcMain.removeHandler(IPC_CHANNELS.transcriptUpdateTranslation);
   ipcMain.removeHandler(IPC_CHANNELS.dialogOpenProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogSaveProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogImportVideos);

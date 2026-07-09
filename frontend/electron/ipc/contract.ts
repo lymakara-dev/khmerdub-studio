@@ -77,6 +77,17 @@ export interface ProjectUpdatePayload {
 }
 
 /**
+ * Partial update for `transcript:update-translation` (Phase 14 review
+ * workflow; `PATCH /api/v1/transcripts/translations/{id}`). Editing
+ * `translated_text` invalidates any existing synthesized audio for the
+ * segment server-side.
+ */
+export interface TranslationUpdatePayload {
+  readonly translated_text?: string;
+  readonly reviewed?: boolean;
+}
+
+/**
  * Pending UI edits flushed by `project:save` (ADR-0007: save is an
  * explicit flush through PATCH, not a file write). Deliberately excludes
  * the `mark_opened` recency trigger — saving is not opening.
@@ -257,11 +268,13 @@ export const IPC_CHANNELS = {
    */
   videoGetAssets: "video:get-assets",
   // Transcript data proxy channels (part 20, /transcripts; ADR-0011
-  // "Transcript read API"; Phase 9 WP-4). Read-only — the pipeline is the
-  // only writer (ADR-0011) — so there is no transcript:create/update/
-  // delete channel, following the same per-endpoint proxy pattern as the
-  // project/job/video data proxies. Raw envelopes forwarded unvalidated;
-  // Zod validation lives in the renderer service layer (this same WP).
+  // "Transcript read API"; Phase 9 WP-4). Mostly read-only — transcripts,
+  // segments, speakers, and TTS outputs are pipeline-produced — following
+  // the same per-endpoint proxy pattern as the project/job/video data
+  // proxies. Phase 14 adds one write channel,
+  // `transcript:update-translation`, for the review workflow. Raw
+  // envelopes forwarded unvalidated; Zod validation lives in the
+  // renderer service layer.
   /**
    * Proxies `GET /api/v1/transcripts?video_id=` (ADR-0011). Unknown video
    * id maps to `VIDEO_NOT_FOUND`; a video with no transcript yet returns
@@ -294,6 +307,13 @@ export const IPC_CHANNELS = {
    * `tts` stage hasn't run yet.
    */
   transcriptGetTtsOutputs: "transcript:get-tts-outputs",
+  /**
+   * Proxies `PATCH /api/v1/transcripts/translations/{id}` (Phase 14
+   * review workflow). Editing `translated_text` deletes the segment's
+   * existing TTS output server-side. 404 `TRANSLATION_NOT_FOUND` for an
+   * unknown id.
+   */
+  transcriptUpdateTranslation: "transcript:update-translation",
   // Native file dialog channels (part 12, File Dialogs). Dialogs run in
   // the main process only; each channel takes no payload and returns a
   // DialogFileResult / DialogFilesResult inside the IpcResult envelope.
@@ -392,6 +412,8 @@ export type TranscriptGetTranslationsChannel =
   typeof IPC_CHANNELS.transcriptGetTranslations;
 export type TranscriptGetTtsOutputsChannel =
   typeof IPC_CHANNELS.transcriptGetTtsOutputs;
+export type TranscriptUpdateTranslationChannel =
+  typeof IPC_CHANNELS.transcriptUpdateTranslation;
 export type DialogOpenProjectChannel = typeof IPC_CHANNELS.dialogOpenProject;
 export type DialogSaveProjectChannel = typeof IPC_CHANNELS.dialogSaveProject;
 export type DialogImportVideosChannel = typeof IPC_CHANNELS.dialogImportVideos;
@@ -559,6 +581,16 @@ export interface KhmerDubApi {
    */
   getTranscriptTtsOutputs(
     transcriptId: string,
+  ): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * `transcript:update-translation`: proxy
+   * `PATCH /api/v1/transcripts/translations/{id}` (Phase 14 review
+   * workflow). 404 `TRANSLATION_NOT_FOUND` for an unknown id; 422
+   * `VALIDATION_ERROR` for a blank `translated_text`.
+   */
+  updateTranslation(
+    translationId: string,
+    updates: TranslationUpdatePayload,
   ): Promise<IpcResult<BackendHttpResponse>>;
   /**
    * Resolve dropped renderer `File` objects to real filesystem paths via

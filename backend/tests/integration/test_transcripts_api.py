@@ -701,3 +701,164 @@ def test_get_transcript_tts_outputs_skips_missing_audio_file(
     assert len(data) == 1
     assert data[0]["segment_id"] == str(segments[0].id)
     assert base64.b64decode(data[0]["content_base64"]) == present_audio
+
+
+# -- PATCH /transcripts/translations/{id} (Phase 14 review workflow) ------
+
+
+def test_update_translation_text_persists_and_leaves_reviewed_intact(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """Editing translated_text persists and leaves reviewed untouched."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            segments = _seed_segments(transcript.id, count=1)
+            translation = _seed_translation(
+                transcript.id,
+                segments[0].id,
+                translated_text="ការបកប្រែ",
+                reviewed=True,
+            )
+            response = await client.patch(
+                f"/api/v1/transcripts/translations/{translation.id}",
+                json={"translated_text": "ការបកប្រែថ្មី"},
+            )
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload["success"] is True
+    data = payload["data"]
+    assert data["translated_text"] == "ការបកប្រែថ្មី"
+    assert data["reviewed"] is True
+
+
+def test_update_translation_reviewed_flag_only(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """Toggling reviewed alone leaves translated_text untouched."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            segments = _seed_segments(transcript.id, count=1)
+            translation = _seed_translation(
+                transcript.id, segments[0].id, translated_text="ដើម", reviewed=False
+            )
+            response = await client.patch(
+                f"/api/v1/transcripts/translations/{translation.id}",
+                json={"reviewed": True},
+            )
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    data = payload["data"]
+    assert data["translated_text"] == "ដើម"
+    assert data["reviewed"] is True
+
+
+def test_update_translation_text_deletes_existing_tts_output(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """Editing translated_text deletes that segment's stale TTS output."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            segments = _seed_segments(transcript.id, count=1)
+            translation = _seed_translation(transcript.id, segments[0].id)
+            _seed_tts_output(translation.id, tmp_path / "out.wav", b"RIFF....WAVEfake")
+            patch_response = await client.patch(
+                f"/api/v1/transcripts/translations/{translation.id}",
+                json={"translated_text": "ការកែប្រែ"},
+            )
+            outputs_response = await client.get(
+                f"/api/v1/transcripts/{transcript.id}/tts-outputs"
+            )
+        return patch_response.status_code, outputs_response.json()
+
+    status_code, outputs_payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert outputs_payload["data"] == []
+
+
+def test_update_translation_reviewed_only_keeps_existing_tts_output(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """Toggling reviewed alone does not touch an existing TTS output."""
+
+    async def scenario() -> dict[str, Any]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            segments = _seed_segments(transcript.id, count=1)
+            translation = _seed_translation(transcript.id, segments[0].id)
+            _seed_tts_output(translation.id, tmp_path / "out.wav", b"RIFF....WAVEfake")
+            await client.patch(
+                f"/api/v1/transcripts/translations/{translation.id}",
+                json={"reviewed": True},
+            )
+            outputs_response = await client.get(
+                f"/api/v1/transcripts/{transcript.id}/tts-outputs"
+            )
+        return outputs_response.json()
+
+    outputs_payload = asyncio.run(scenario())
+
+    assert len(outputs_payload["data"]) == 1
+
+
+def test_update_translation_blank_text_returns_validation_error(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """A whitespace-only translated_text fails validation with 422."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            video_id = _seed_video(tmp_path)
+            transcript = _seed_transcript(video_id)
+            segments = _seed_segments(transcript.id, count=1)
+            translation = _seed_translation(transcript.id, segments[0].id)
+            response = await client.patch(
+                f"/api/v1/transcripts/translations/{translation.id}",
+                json={"translated_text": "   "},
+            )
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 422
+    assert payload["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_update_translation_unknown_id_returns_not_found(settings: Settings) -> None:
+    """An unknown translation id returns 404 TRANSLATION_NOT_FOUND."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            response = await client.patch(
+                f"/api/v1/transcripts/translations/{uuid4()}",
+                json={"reviewed": True},
+            )
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 404
+    assert payload == {
+        "success": False,
+        "error": {
+            "code": "TRANSLATION_NOT_FOUND",
+            "message": "The requested translation does not exist.",
+            "recoverable": True,
+        },
+    }

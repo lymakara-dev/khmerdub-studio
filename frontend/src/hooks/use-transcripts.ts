@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   getTranscriptSegments,
@@ -6,14 +6,18 @@ import {
   getTranscriptTranslations,
   getTranscriptTtsOutputs,
   listTranscripts,
+  updateTranslation,
 } from "@/services/transcript-service";
 
 /**
  * Transcript server state (handbook part 06, "State Management": server
- * state in TanStack Query; ADR-0011). Read-only — the pipeline is the
- * transcript's only writer — so there are no mutations here, mirroring
+ * state in TanStack Query; ADR-0011). Mostly read-only — the pipeline is
+ * the writer for transcripts/segments/speakers/TTS-outputs — mirroring
  * `use-videos.ts`'s `useVideoAssets` query pattern (each row fetches its
- * own transcript data independently rather than threading it down).
+ * own transcript data independently). Phase 14 adds `useUpdateTranslation`
+ * for the review workflow, following this app's uniform mutation
+ * convention (`useCreateProject`, `useRenameProject`,
+ * `useImportVideos`): invalidate-on-success, no optimistic updates.
  */
 
 /** Base key for every transcript query, keyed by video id. */
@@ -107,5 +111,36 @@ export function useTranscriptTtsOutputs(transcriptId: string | null) {
     queryFn: ({ signal }) =>
       getTranscriptTtsOutputs(transcriptId as string, signal),
     enabled: transcriptId !== null,
+  });
+}
+
+interface UpdateTranslationInput {
+  readonly translationId: string;
+  readonly translatedText?: string;
+  readonly reviewed?: boolean;
+}
+
+/**
+ * Correct a segment's Khmer translation or mark it reviewed (Phase 14
+ * review workflow). On success, invalidates the transcript's
+ * translations query; additionally invalidates its TTS-outputs query
+ * when `translatedText` was part of the request, since editing text
+ * deletes the segment's existing synthesized audio server-side.
+ */
+export function useUpdateTranslation(transcriptId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ translationId, translatedText, reviewed }: UpdateTranslationInput) =>
+      updateTranslation(translationId, { translatedText, reviewed }),
+    onSuccess: async (_data, variables) => {
+      await queryClient.invalidateQueries({
+        queryKey: transcriptTranslationsQueryKey(transcriptId),
+      });
+      if (variables.translatedText !== undefined) {
+        await queryClient.invalidateQueries({
+          queryKey: transcriptTtsOutputsQueryKey(transcriptId),
+        });
+      }
+    },
   });
 }

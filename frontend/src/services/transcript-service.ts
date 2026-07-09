@@ -1,10 +1,11 @@
-import { apiGet } from "@/services/api-client";
+import { apiGet, apiPatch } from "@/services/api-client";
 import {
   speakerListSchema,
   transcriptListSchema,
   transcriptSchema,
   transcriptSegmentListSchema,
   translationListSchema,
+  translationSchema,
   ttsOutputListSchema,
   type Speaker,
   type Transcript,
@@ -14,13 +15,14 @@ import {
 } from "@/types/transcript";
 
 /**
- * Service functions for the transcript read data plane (`/api/v1/transcripts`,
+ * Service functions for the transcript data plane (`/api/v1/transcripts`,
  * handbook part 20; ADR-0011 "Transcript read API"). Mirrors
  * `video-service.ts`: every function goes through the transport-agnostic
- * `apiGet` helper, which routes over IPC inside Electron (see the
- * `ipc-client.ts` route table) and falls back to direct HTTP in a plain
- * browser or test. Read-only — the pipeline is the transcript's only
- * writer (ADR-0011) — so there are no mutation functions here.
+ * `apiGet`/`apiPatch` helpers, which route over IPC inside Electron (see
+ * the `ipc-client.ts` route table) and fall back to direct HTTP in a
+ * plain browser or test. Mostly read-only — the pipeline is the writer
+ * for everything except translations — Phase 14 adds `updateTranslation`
+ * for the review workflow's text-correction/mark-reviewed mutation.
  */
 
 /**
@@ -108,6 +110,32 @@ export function getTranscriptTtsOutputs(
   return apiGet(
     `/transcripts/${transcriptId}/tts-outputs`,
     ttsOutputListSchema,
+    { signal },
+  );
+}
+
+/**
+ * Correct a segment's Khmer translation or mark it reviewed (Phase 14
+ * review workflow). Editing `translatedText` deletes the segment's
+ * existing TTS output server-side — the caller should also invalidate
+ * TTS-outputs queries (see `useUpdateTranslation`). Throws
+ * `TRANSLATION_NOT_FOUND` for an unknown id, `VALIDATION_ERROR` for a
+ * blank `translatedText`.
+ */
+export function updateTranslation(
+  translationId: string,
+  updates: { translatedText?: string; reviewed?: boolean },
+  signal?: AbortSignal,
+): Promise<Translation> {
+  return apiPatch(
+    `/transcripts/translations/${translationId}`,
+    {
+      ...(updates.translatedText !== undefined
+        ? { translated_text: updates.translatedText }
+        : {}),
+      ...(updates.reviewed !== undefined ? { reviewed: updates.reviewed } : {}),
+    },
+    translationSchema,
     { signal },
   );
 }

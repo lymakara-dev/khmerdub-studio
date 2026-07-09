@@ -33,3 +33,11 @@ class TranscriptNotFoundError(Exception):
     def __init__(self, transcript_id: UUID) -> None:
         super().__init__(f"Transcript {transcript_id} does not exist")
         self.transcript_id = transcript_id
+
+
+class TranslationNotFoundError(Exception):
+    """Raised when a use case references a translation that does not exist."""
+
+    def __init__(self, translation_id: UUID) -> None:
+        super().__init__(f"Translation {translation_id} does not exist")
+        self.translation_id = translation_id
