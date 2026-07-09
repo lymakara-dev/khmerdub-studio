@@ -127,20 +127,6 @@ class SqliteTranslationRepository(SqliteRepository, TranslationRepository):
         )
         self._session.flush()
 
-    def delete_tts_outputs_for_translation(self, translation_id: UUID) -> None:
-        """Delete a single translation's ``TtsOutput`` rows, if any.
-
-        Narrower than ``delete_tts_outputs_for_transcript``: only the
-        given translation's audio is removed, not its transcript
-        siblings'. A no-op when the translation has no TTS outputs.
-        """
-        self._session.execute(
-            delete(models.TtsOutput).where(
-                models.TtsOutput.translation_id == translation_id
-            )
-        )
-        self._session.flush()
-
     def delete(self, translation_id: UUID) -> None:
         """Delete a translation and its TTS outputs in dependency order."""
         self._session.execute(
