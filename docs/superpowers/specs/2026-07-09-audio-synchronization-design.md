@@ -97,9 +97,15 @@ align_audio(source_wav: Path, target_duration_ms: int, ceiling_ms: int,
 
 1. Read the source WAV's actual duration (mirrors `audio_extraction.py`'s
    WAV-reading conventions).
-2. `ratio = target_duration_ms / actual_duration_ms`, clamped to
+2. `ratio = actual_duration_ms / target_duration_ms`, clamped to
    `[1 - max_stretch_ratio, 1 + max_stretch_ratio]` (i.e. `[0.85, 1.15]`
-   at the default).
+   at the default). This is `atempo`'s *speed* multiplier, not a
+   duration ratio: `atempo=2.0` plays twice as fast (half the
+   duration), so `new_duration = old_duration / atempo`. Solving for
+   the `atempo` value that turns `actual_duration_ms` into
+   `target_duration_ms` gives `actual/target`, not `target/actual` —
+   audio that's shorter than its target needs to play *slower*
+   (`atempo < 1`), which only falls out of the `actual/target` form.
 3. If `ratio != 1.0`, apply ffmpeg's `atempo` filter at that ratio via a
    synchronous `subprocess.run` — `align_audio` itself is a plain sync
    function, exactly like `extract_audio`/`generate_waveform`/
