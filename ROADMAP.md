@@ -38,7 +38,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 11    | Translation Engine             | ✅ Complete    |
 | 12    | Khmer Refinement               | ✅ Complete    |
 | 13    | Text-to-Speech                 | ✅ Complete    |
-| 14    | Timeline Editor                | ⬜ Not Started |
+| 14    | Timeline Editor                | ✅ Complete    |
 | 15    | Audio Synchronization          | ⬜ Not Started |
 | 16    | Rendering Pipeline             | ⬜ Not Started |
 | 17    | Asset Management               | ⬜ Not Started |
@@ -56,16 +56,13 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 15**
+**Phase 15 — Audio Synchronization**
 
 Status
 
 ⬜ Not Started
 
-Not yet planned. See `TASKS.md`'s Next Phase section for the remaining
-ROADMAP.md v2.0 milestones (full multi-track timeline editor,
-GPU-accelerated rendering, cross-platform packaging) still ahead of
-v1.0.
+The active implementation tasks for this phase are tracked in `TASKS.md`.
 
 ---
 
@@ -309,15 +306,15 @@ Deliverables
 
 ---
 
-## Phase 14 — Translation Review
+## Phase 14 — Timeline Editor
 
 Status
 
-✅ Complete
+✅ Complete (at a scope narrower than the milestone name — see below)
 
 Deliverables
 
-* Delivered at a scope deliberately narrower than this milestone's "Timeline Editor" name: a translation review & correct workflow, not a multi-track editor. Brainstormed into a written design spec, then a full TDD plan, then executed via subagent-driven development (fresh implementer + fresh reviewer subagent per task, plus a final whole-branch review before merge) — a different process than every prior phase's hand-planned work-package cycle. Full reasoning: `docs/superpowers/specs/2026-07-08-translation-review-design.md`
+* **Delivered a translation review & correct workflow, not a multi-track editor.** A full drag/split/merge timeline with a synced video-player preview remains unbuilt; that remaining scope is tracked as a Low Priority `TASKS.md` item (`Timeline preview-strip thumbnails ... deferred further, to whichever future phase builds that`) rather than a numbered phase of its own, since ROADMAP.md v2.0's phase numbering is canonical and not renumbered here — revisit and schedule the full editor explicitly if/when it's needed, rather than assuming Phase 14 covers it. Brainstormed into a written design spec, then a full TDD plan, then executed via subagent-driven development (fresh implementer + fresh reviewer subagent per task, plus a final whole-branch review before merge) — a different process than every prior phase's hand-planned work-package cycle. Full reasoning: `docs/superpowers/specs/2026-07-08-translation-review-design.md`
 * `PATCH /transcripts/translations/{id}`: correct a segment's Khmer translation text or mark it reviewed, mirroring the existing `PATCH /projects/{id}` partial-update convention exactly. Editing the text deletes that segment's existing synthesized TTS audio in the same transaction (a new narrow `delete_tts_outputs_for_translation` repository method, scoped to one translation rather than a whole transcript) — re-running the `tts` queue stage remains the only way to resynthesize; no on-demand re-synthesis endpoint was built this phase
 * Full Electron IPC proxy for the new endpoint, following the established per-endpoint pattern (no generic passthrough exists in this app)
 * Frontend: `useUpdateTranslation` (invalidate-on-success only, matching every other mutation hook in this app), `useVideoWaveform` (derives ADR-0010's waveform peaks from the already-fetched video assets, no new network request), a new SVG `WaveformViewer` (not `<canvas>` — this frontend's test suite has no canvas-mocking dependency), and `EditableSegmentList` (an editable evolution of the existing read-only segment list)
@@ -356,10 +353,9 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 15**
+**Phase 15 — Audio Synchronization**
 
-Not yet planned. Primary deliverables will be defined in `TASKS.md`
-when the phase is planned.
+Primary deliverables are defined in `TASKS.md` when the phase is planned.
 
 Implementation details are defined in:
 

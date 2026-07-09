@@ -20,8 +20,8 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 14 — Translation Review** (delivered at a scope narrower than
-ROADMAP.md's "Timeline Editor" name — see Sprint Goal)
+**Phase 14 — Timeline Editor** (delivered at a scope narrower than
+the milestone name — see Sprint Goal)
 
 Status
 
@@ -1993,11 +1993,9 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 15** — not yet planned. `ROADMAP.md` v2.0's remaining
-milestones (beyond the narrower Phase 14 review workflow that
-actually shipped) still include the full multi-track timeline editor,
-GPU-accelerated rendering, and cross-platform packaging — see
-`ROADMAP.md` for the canonical remaining list.
+**Phase 15 — Audio Synchronization** (per `ROADMAP.md` v2.0)
+
+Do not begin this phase until Phase 14 is complete.
 
 ---
 
