@@ -22,6 +22,7 @@ import {
   useTranscriptTranslations,
   useTranscriptTtsOutputs,
   useTranscripts,
+  useUpdateTranslation,
 } from "@/hooks/use-transcripts";
 import { ApiError } from "@/services/api-error";
 import {
@@ -30,6 +31,7 @@ import {
   getTranscriptTranslations,
   getTranscriptTtsOutputs,
   listTranscripts,
+  updateTranslation,
 } from "@/services/transcript-service";
 import type {
   Speaker,
@@ -45,6 +47,7 @@ vi.mock("@/services/transcript-service", () => ({
   getTranscriptTranslations: vi.fn(),
   getTranscriptTtsOutputs: vi.fn(),
   listTranscripts: vi.fn(),
+  updateTranslation: vi.fn(),
 }));
 
 const listTranscriptsMock = vi.mocked(listTranscripts);
@@ -52,6 +55,7 @@ const getTranscriptSegmentsMock = vi.mocked(getTranscriptSegments);
 const getTranscriptSpeakersMock = vi.mocked(getTranscriptSpeakers);
 const getTranscriptTranslationsMock = vi.mocked(getTranscriptTranslations);
 const getTranscriptTtsOutputsMock = vi.mocked(getTranscriptTtsOutputs);
+const updateTranslationMock = vi.mocked(updateTranslation);
 
 const transcript: Transcript = {
   id: "transcript-1",
@@ -97,6 +101,7 @@ const ttsOutput: TtsOutput = {
 
 function createWrapper(): {
   wrapper: ({ children }: { readonly children: ReactNode }) => ReactNode;
+  queryClient: QueryClient;
 } {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -106,7 +111,7 @@ function createWrapper(): {
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     );
   }
-  return { wrapper: Wrapper };
+  return { wrapper: Wrapper, queryClient };
 }
 
 beforeEach(() => {
@@ -404,5 +409,80 @@ describe("query key helpers", () => {
       "transcript-1",
       "tts-outputs",
     ]);
+  });
+});
+
+describe("useUpdateTranslation", () => {
+  it("patches through the service and invalidates translations", async () => {
+    updateTranslationMock.mockResolvedValue({
+      ...translation,
+      translatedText: "ការបកប្រែថ្មី",
+    });
+    const { wrapper, queryClient } = createWrapper();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    const { result } = renderHook(() => useUpdateTranslation(transcript.id), {
+      wrapper,
+    });
+    result.current.mutate({
+      translationId: translation.id,
+      translatedText: "ការបកប្រែថ្មី",
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(updateTranslationMock).toHaveBeenCalledExactlyOnceWith(
+      translation.id,
+      { translatedText: "ការបកប្រែថ្មី" },
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: transcriptTranslationsQueryKey(transcript.id),
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: transcriptTtsOutputsQueryKey(transcript.id),
+    });
+  });
+
+  it("does not invalidate TTS outputs when only reviewed changes", async () => {
+    updateTranslationMock.mockResolvedValue({ ...translation, reviewed: true });
+    const { wrapper, queryClient } = createWrapper();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    const { result } = renderHook(() => useUpdateTranslation(transcript.id), {
+      wrapper,
+    });
+    result.current.mutate({ translationId: translation.id, reviewed: true });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: transcriptTranslationsQueryKey(transcript.id),
+    });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: transcriptTtsOutputsQueryKey(transcript.id),
+    });
+  });
+
+  it("surfaces a service failure as the mutation's error state", async () => {
+    updateTranslationMock.mockRejectedValue(
+      new ApiError({
+        code: "TRANSLATION_NOT_FOUND",
+        message: "The requested translation does not exist.",
+        recoverable: true,
+      }),
+    );
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useUpdateTranslation(transcript.id), {
+      wrapper,
+    });
+    result.current.mutate({ translationId: translation.id, reviewed: true });
+
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+    expect(result.current.error).toBeInstanceOf(ApiError);
   });
 });
