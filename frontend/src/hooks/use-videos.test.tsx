@@ -17,6 +17,7 @@ import {
   useImportVideoFolder,
   useImportVideos,
   useVideoAssets,
+  useVideoWaveform,
   useVideos,
   videoAssetsQueryKey,
   videosQueryKey,
@@ -265,5 +266,41 @@ describe("video import/delete mutations", () => {
 describe("videosQueryKey", () => {
   it("scopes the query key to the project id", () => {
     expect(videosQueryKey("proj-1")).toEqual([...VIDEOS_QUERY_KEY_PREFIX, "proj-1"]);
+  });
+});
+
+describe("useVideoWaveform", () => {
+  const waveformPeaks = { sampleRate: 16_000, durationMs: 2_000, peaks: [[-10, 10], [-5, 5]] };
+  const waveformAsset: VideoAsset = {
+    id: "asset-1",
+    assetType: "waveform",
+    contentBase64: btoa(JSON.stringify(waveformPeaks)),
+  };
+  const thumbnailAsset: VideoAsset = {
+    id: "asset-2",
+    assetType: "thumbnail",
+    contentBase64: "irrelevant",
+  };
+
+  it("parses the waveform asset's base64 JSON payload", async () => {
+    getVideoAssetsMock.mockResolvedValue([thumbnailAsset, waveformAsset]);
+    const { wrapper } = createWrapper();
+    const { result } = renderHook(() => useVideoWaveform("video-1"), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.data).toEqual(waveformPeaks);
+  });
+
+  it("resolves to undefined data when no waveform asset exists yet", async () => {
+    getVideoAssetsMock.mockResolvedValue([thumbnailAsset]);
+    const { wrapper } = createWrapper();
+    const { result } = renderHook(() => useVideoWaveform("video-1"), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.data).toBeUndefined();
   });
 });

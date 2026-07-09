@@ -7,7 +7,7 @@ import {
   importVideos,
   listVideoRecords,
 } from "@/services/video-service";
-import type { VideoImportResponse } from "@/types/video";
+import { waveformPeaksSchema, type VideoImportResponse, type WaveformPeaks } from "@/types/video";
 
 /**
  * Video library server state (handbook part 06, "State Management": server
@@ -99,4 +99,27 @@ export function useVideoAssets(videoId: string) {
     queryFn: ({ signal }) => getVideoAssets(videoId, signal),
     enabled: Boolean(videoId),
   });
+}
+
+/**
+ * Derive a video's decoded waveform peaks from its already-fetched
+ * asset list (ADR-0010). No separate network request — this composes
+ * `useVideoAssets`'s query result rather than issuing a second fetch,
+ * since a video's assets are already a single small list. `data` is
+ * `undefined` until the `extract_audio` stage has produced a waveform
+ * asset (a silent video never will — ADR-0010: "a video with no audio
+ * track... skips extraction/waveform entirely").
+ */
+export function useVideoWaveform(videoId: string) {
+  const assetsQuery = useVideoAssets(videoId);
+  const waveformAsset = assetsQuery.data?.find(
+    (asset) => asset.assetType === "waveform",
+  );
+  const data: WaveformPeaks | undefined =
+    waveformAsset === undefined
+      ? undefined
+      : waveformPeaksSchema.parse(
+          JSON.parse(atob(waveformAsset.contentBase64)) as unknown,
+        );
+  return { ...assetsQuery, data };
 }

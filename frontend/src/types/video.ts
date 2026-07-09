@@ -113,3 +113,17 @@ export type VideoAsset = z.output<typeof videoAssetSchema>;
 
 /** Asset list payload of `GET /videos/{id}/assets`; empty when none exist yet. */
 export const videoAssetListSchema = z.array(videoAssetSchema);
+
+/**
+ * ADR-0010's waveform asset payload: JSON peaks at a fixed bucket count
+ * (1000), decoded from a `waveform`-type `VideoAsset.contentBase64`.
+ * Chosen over a fixed-resolution image so it can redraw at arbitrary
+ * zoom levels (Phase 14's `WaveformViewer`, an SVG renderer).
+ */
+export const waveformPeaksSchema = z.object({
+  sampleRate: z.number(),
+  durationMs: z.number(),
+  peaks: z.array(z.tuple([z.number(), z.number()])),
+});
+
+export type WaveformPeaks = z.output<typeof waveformPeaksSchema>;
