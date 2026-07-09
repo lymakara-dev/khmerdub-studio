@@ -9,8 +9,10 @@ with canned results — never a real model (part 08: "Testability through
 mocks").
 """
 
+import array
 import asyncio
 import json
+import logging
 import wave
 from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
@@ -62,6 +64,7 @@ from backend.app.providers.speech import (
 )
 from backend.app.providers.translation import TranslationProvider
 from backend.app.providers.tts import SynthesizedAudio, TTSProvider
+from backend.app.workers.audio_alignment_worker import AudioAlignmentWorker
 from backend.app.workers.context import StageContext
 from backend.app.workers.extract_audio_worker import ExtractAudioWorker
 from backend.app.workers.speaker_detection_worker import SpeakerDetectionWorker
@@ -1557,6 +1560,340 @@ def test_tts_worker_fails_when_job_record_missing() -> None:
     provider = FakeTtsProvider()
 
     result, _progress_calls = _run_tts_worker(provider, uuid4())
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "INVALID_MEDIA"
+
+
+# -- AudioAlignmentWorker -----------------------------------------------
+
+
+def _seed_alignment_video(
+    tmp_path: Path,
+    segments: list[tuple[int, int, str]],
+    *,
+    video_duration_ms: int = 10_000,
+) -> tuple[UUID, UUID, UUID]:
+    """Seed a video + job + transcript+segments for the alignment stage."""
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"irrelevant")
+    with session_scope() as session:
+        project = SqliteProjectRepository(session).save(
+            Project(name="Demo", root_path="/projects/demo")
+        )
+        video = SqliteVideoRepository(session).save(
+            Video(
+                project_id=project.id,
+                filename=source.name,
+                source_path=str(source),
+                width=64,
+                height=48,
+                fps=10.0,
+                duration_ms=video_duration_ms,
+                video_codec="h264",
+                audio_codec="aac",
+                checksum="abc123",
+            )
+        )
+    job_id = _seed_job(video.id, stage=Stage.AUDIO_ALIGNMENT)
+    transcript_id = _seed_transcript(video.id, segments)
+    return video.id, job_id, transcript_id
+
+
+def _seed_alignment_translation_and_tts_output(
+    transcript_id: UUID,
+    segment_id: UUID,
+    tmp_path: Path,
+    *,
+    sample_count: int = 16_000,
+    sample_rate: int = 16_000,
+    label: str,
+) -> tuple[Translation, TtsOutput]:
+    """Persist one Translation + a real WAV file + its TtsOutput row.
+
+    Mirrors what real translation/tts stage runs would already have
+    persisted before the alignment stage runs — a real, readable WAV
+    file (not a byte-string placeholder), since ``align_audio`` actually
+    reads it.
+    """
+    with session_scope() as session:
+        segment = next(
+            s
+            for s in SqliteTranscriptRepository(session).list_segments(
+                transcript_id
+            )
+            if s.id == segment_id
+        )
+        translation = SqliteTranslationRepository(session).save(
+            Translation(
+                transcript_id=transcript_id,
+                segment_id=segment_id,
+                source_text=segment.text,
+                translated_text=f"khmer-{label}",
+                provider="fake-tts",
+            )
+        )
+    wav_path = tmp_path / f"tts-{label}.wav"
+    samples = array.array("h", [1000] * sample_count)
+    with wave.open(str(wav_path), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(samples.tobytes())
+    with session_scope() as session:
+        tts_output = SqliteTranslationRepository(session).save_tts_output(
+            TtsOutput(
+                translation_id=translation.id,
+                audio_path=str(wav_path),
+                duration_ms=round(sample_count / sample_rate * 1000),
+                checksum=compute_sha256(wav_path),
+            )
+        )
+    return translation, tts_output
+
+
+def _run_audio_alignment_worker(
+    job_id: UUID,
+) -> tuple[StageResult, list[float]]:
+    """Run the worker recording every progress call."""
+    progress_calls: list[float] = []
+    context = StageContext(
+        job_id=job_id,
+        stage=Stage.AUDIO_ALIGNMENT,
+        attempt=1,
+        report_progress=progress_calls.append,
+        is_cancelled=lambda: False,
+    )
+    result = asyncio.run(AudioAlignmentWorker().run(context))
+    return result, progress_calls
+
+
+def test_audio_alignment_worker_refines_tts_output_in_place(
+    tmp_path: Path,
+) -> None:
+    """A successful alignment overwrites the same TtsOutput row's audio/duration."""
+    _video_id, job_id, transcript_id = _seed_alignment_video(
+        tmp_path, [(0, 1_100, "hello")]
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    translation, tts_output = _seed_alignment_translation_and_tts_output(
+        transcript_id,
+        segments[0].id,
+        tmp_path,
+        sample_count=16_000,  # 1000ms source, target is 1100ms (segment span)
+        label="a",
+    )
+    original_id = tts_output.id
+    original_path = tts_output.audio_path
+
+    result, progress_calls = _run_audio_alignment_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert progress_calls[0] == 0.0
+    assert progress_calls[-1] == 1.0
+    with session_scope() as session:
+        outputs = SqliteTranslationRepository(session).list_tts_outputs(
+            translation.id
+        )
+    assert len(outputs) == 1
+    refined = outputs[0]
+    assert refined.id == original_id  # same row, refined in place
+    assert refined.audio_path != original_path  # new file under audio_alignment/
+    assert Path(refined.audio_path).is_file()
+    assert abs(refined.duration_ms - 1_100) <= 100
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata == {"aligned_count": 1}
+
+
+def test_audio_alignment_worker_uses_next_segment_start_as_ceiling(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A segment's ceiling is the next segment's start_ms, not the video's end.
+
+    Segment 1 spans 0-900ms with a 2000ms source WAV. Even at the max
+    15% compression bound (floor ~1739ms — well beyond ffmpeg's rounding
+    tolerance either side of that estimate), the aligned audio still
+    overflows the 1000ms gap before segment 2 starts, but comfortably
+    fits before the video's 10000ms end. The worker only logs an
+    overflow warning when the aligned audio exceeds its *ceiling*; if it
+    used the video's duration as that ceiling instead of the next
+    segment's start_ms, no warning would fire. Asserting the warning
+    DOES fire — via `caplog`, since `within_ceiling` isn't otherwise
+    exposed outside the worker — proves the neighbor-based ceiling was
+    actually used.
+    """
+    _video_id, job_id, transcript_id = _seed_alignment_video(
+        tmp_path,
+        [(0, 900, "first"), (1_000, 2_000, "second")],
+        video_duration_ms=10_000,
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    _translation, _tts_output = _seed_alignment_translation_and_tts_output(
+        transcript_id, segments[0].id, tmp_path, sample_count=32_000, label="first"
+    )
+
+    with caplog.at_level(logging.WARNING):
+        result, _progress_calls = _run_audio_alignment_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert any(
+        "overflows past its sync ceiling" in record.message
+        for record in caplog.records
+    )
+
+
+def test_audio_alignment_worker_last_segment_uses_video_duration_as_ceiling(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The last (only) segment's ceiling falls back to the video's duration_ms.
+
+    There is no next segment to supply a ceiling, so this segment's
+    aligned audio must be checked against `video_duration_ms` instead.
+    The source WAV is 2000ms against a 1000ms target — even at the max
+    15% compression bound (floor ~1739ms), it deliberately overflows a
+    video duration set to 1500ms. If the worker instead used no ceiling
+    (or an unbounded one) for the last segment, no warning would fire;
+    asserting it DOES fire proves `video_duration_ms` was actually used.
+    """
+    _video_id, job_id, transcript_id = _seed_alignment_video(
+        tmp_path, [(0, 1_000, "only")], video_duration_ms=1_500
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    translation, _tts_output = _seed_alignment_translation_and_tts_output(
+        transcript_id, segments[0].id, tmp_path, sample_count=32_000, label="only"
+    )
+
+    with caplog.at_level(logging.WARNING):
+        result, _progress_calls = _run_audio_alignment_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        outputs = SqliteTranslationRepository(session).list_tts_outputs(
+            translation.id
+        )
+    assert len(outputs) == 1
+    assert any(
+        "overflows past its sync ceiling" in record.message
+        for record in caplog.records
+    )
+
+
+def test_audio_alignment_worker_degrades_gracefully_on_one_segment_failure(
+    tmp_path: Path,
+) -> None:
+    """One segment's alignment failure leaves its TtsOutput untouched, others proceed.
+
+    Forces a failure by pointing one segment's TtsOutput.audio_path at a
+    nonexistent file (align_audio raises AudioAlignmentError reading it)
+    while a second, valid segment succeeds normally.
+    """
+    _video_id, job_id, transcript_id = _seed_alignment_video(
+        tmp_path,
+        [(0, 1_000, "broken"), (2_000, 3_000, "ok")],
+        video_duration_ms=10_000,
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    broken_translation, broken_output = _seed_alignment_translation_and_tts_output(
+        transcript_id, segments[0].id, tmp_path, sample_count=16_000, label="broken"
+    )
+    ok_translation, _ok_output = _seed_alignment_translation_and_tts_output(
+        transcript_id, segments[1].id, tmp_path, sample_count=16_000, label="ok"
+    )
+    # Corrupt the first segment's audio file after seeding so align_audio
+    # fails reading it (wave.Error), while the DB row still points at it.
+    Path(broken_output.audio_path).write_bytes(b"not-a-real-wav")
+
+    result, _progress_calls = _run_audio_alignment_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED  # stage itself still completes
+    with session_scope() as session:
+        repository = SqliteTranslationRepository(session)
+        broken_outputs = repository.list_tts_outputs(broken_translation.id)
+        ok_outputs = repository.list_tts_outputs(ok_translation.id)
+    assert len(broken_outputs) == 1
+    assert broken_outputs[0].id == broken_output.id
+    assert broken_outputs[0].audio_path == broken_output.audio_path  # untouched
+    assert len(ok_outputs) == 1
+    assert Path(ok_outputs[0].audio_path).is_file()
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata == {"aligned_count": 1}  # only the "ok" segment counted
+
+
+def test_audio_alignment_worker_skips_segment_with_no_translation(
+    tmp_path: Path,
+) -> None:
+    """A segment with no Translation yet is skipped, not an error."""
+    _video_id, job_id, _transcript_id = _seed_alignment_video(
+        tmp_path, [(0, 1_000, "untranslated")]
+    )
+
+    result, _progress_calls = _run_audio_alignment_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata == {"aligned_count": 0}
+
+
+def test_audio_alignment_worker_skips_segment_with_no_tts_output(
+    tmp_path: Path,
+) -> None:
+    """A segment with a Translation but no TtsOutput yet is skipped, not an error."""
+    _video_id, job_id, transcript_id = _seed_alignment_video(
+        tmp_path, [(0, 1_000, "no-audio-yet")]
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+        SqliteTranslationRepository(session).save(
+            Translation(
+                transcript_id=transcript_id,
+                segment_id=segments[0].id,
+                source_text="no-audio-yet",
+                translated_text="khmer-text",
+                provider="fake-translation",
+            )
+        )
+
+    result, _progress_calls = _run_audio_alignment_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata == {"aligned_count": 0}
+
+
+def test_audio_alignment_worker_skips_when_no_transcript(tmp_path: Path) -> None:
+    """A video with no transcript at all completes with nothing aligned."""
+    source = tmp_path / "silent.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec=None)
+    job_id = _seed_job(video_id, stage=Stage.AUDIO_ALIGNMENT)
+
+    result, _progress_calls = _run_audio_alignment_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata == {"aligned_count": 0}
+
+
+def test_audio_alignment_worker_skips_when_transcript_has_zero_segments(
+    tmp_path: Path,
+) -> None:
+    """A transcript with zero segments completes with nothing aligned."""
+    _video_id, job_id, _transcript_id = _seed_alignment_video(tmp_path, [])
+
+    result, _progress_calls = _run_audio_alignment_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata == {"aligned_count": 0}
+
+
+def test_audio_alignment_worker_fails_when_job_record_missing() -> None:
+    """A nonexistent job id fails with INVALID_MEDIA, not a crash."""
+    result, _progress_calls = _run_audio_alignment_worker(uuid4())
 
     assert result.outcome is StageOutcome.FAILED
     assert result.error_code == "INVALID_MEDIA"
