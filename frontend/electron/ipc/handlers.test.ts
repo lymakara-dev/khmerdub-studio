@@ -30,6 +30,7 @@ import type { BackendManager } from "../backend-manager";
 import type { ShellConfig } from "../config";
 import {
   IPC_CHANNELS,
+  type BackendHttpResponse,
   type BackendStatus,
   type IpcResult,
 } from "./contract";
@@ -139,6 +140,14 @@ function register(config: ShellConfig = createConfig()): ActiveProjectStore {
 }
 
 const PROJECT_ID = "0b6f39c4-8a9e-4a8c-9c1e-2f7d4b1a5e3d";
+const TRANSLATION_ID = "22222222-2222-2222-2222-222222222222";
+const proxiedTranslation: IpcResult<BackendHttpResponse> = {
+  ok: true,
+  data: {
+    status: 200,
+    payload: { success: true, data: { id: TRANSLATION_ID } },
+  },
+};
 const OTHER_PROJECT_ID = "7f1c2d3e-4b5a-4c6d-8e9f-0a1b2c3d4e5f";
 
 /** Part 20 project record as returned by the backend (WP-1 shape). */
@@ -251,6 +260,7 @@ const IMPLEMENTED_CHANNELS = [
   IPC_CHANNELS.transcriptGetSpeakers,
   IPC_CHANNELS.transcriptGetTranslations,
   IPC_CHANNELS.transcriptGetTtsOutputs,
+  IPC_CHANNELS.transcriptUpdateTranslation,
   IPC_CHANNELS.dialogOpenProject,
   IPC_CHANNELS.dialogSaveProject,
   IPC_CHANNELS.dialogImportVideos,
@@ -499,6 +509,53 @@ describe("project data proxy channels", () => {
     );
     expect(result).toEqual(proxiedProject);
   });
+
+  it("transcript:update-translation patches the validated updates with the API timeout", async () => {
+    register();
+    const updates = { translated_text: "ការបកប្រែថ្មី", reviewed: true };
+    mocks.clientPatch.mockResolvedValueOnce(proxiedTranslation);
+
+    const result = await invoke(
+      IPC_CHANNELS.transcriptUpdateTranslation,
+      trustedEvent(),
+      TRANSLATION_ID,
+      updates,
+    );
+
+    expect(mocks.clientPatch).toHaveBeenCalledExactlyOnceWith(
+      `/transcripts/translations/${TRANSLATION_ID}`,
+      updates,
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxiedTranslation);
+  });
+
+  const MALFORMED_TRANSLATION_UPDATE_CASES = [
+    ["not-a-uuid", { reviewed: true }],
+    [TRANSLATION_ID, "not-an-object"],
+    [TRANSLATION_ID, { translated_text: "" }],
+    [TRANSLATION_ID, { translated_text: 7 }],
+    [TRANSLATION_ID, { reviewed: "yes" }],
+    [TRANSLATION_ID, { unexpected: true }],
+  ] as const;
+
+  it.each(MALFORMED_TRANSLATION_UPDATE_CASES)(
+    "transcript:update-translation rejects %s / %j with IPC_INVALID_PAYLOAD",
+    async (translationId, updates) => {
+      register();
+      const result = await invoke(
+        IPC_CHANNELS.transcriptUpdateTranslation,
+        trustedEvent(),
+        translationId,
+        updates,
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "IPC_INVALID_PAYLOAD" },
+      });
+      expect(mocks.clientPatch).not.toHaveBeenCalled();
+    },
+  );
 
   it("backend:delete-project proxies DELETE /projects/{id} with the API timeout", async () => {
     register();

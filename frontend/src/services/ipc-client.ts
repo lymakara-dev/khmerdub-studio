@@ -7,6 +7,7 @@ import type {
   KhmerDubApi,
   ProjectCreatePayload,
   ProjectUpdatePayload,
+  TranslationUpdatePayload,
   VideoImportPayload,
 } from "../../electron/ipc/contract";
 
@@ -129,6 +130,8 @@ const IPC_ROUTES: Readonly<Record<string, IpcRouteInvoke>> = {
     api.getTranscriptTranslations(params.id),
   "GET /transcripts/:id/tts-outputs": (api, params) =>
     api.getTranscriptTtsOutputs(params.id),
+  "PATCH /transcripts/translations/:id": (api, params, body) =>
+    api.updateTranslation(params.id, body as TranslationUpdatePayload),
 };
 
 /** A route resolved for a concrete request path. */

@@ -59,6 +59,7 @@ function createApi(overrides: Partial<KhmerDubApi> = {}): KhmerDubApi {
     getTranscriptSpeakers: vi.fn().mockResolvedValue(okResult()),
     getTranscriptTranslations: vi.fn().mockResolvedValue(okResult()),
     getTranscriptTtsOutputs: vi.fn().mockResolvedValue(okResult()),
+    updateTranslation: vi.fn().mockResolvedValue(okResult()),
     resolveDroppedFiles: vi.fn().mockReturnValue([]),
     showOpenProjectDialog: vi.fn(),
     showSaveProjectDialog: vi.fn(),
@@ -187,6 +188,22 @@ describe("ipcRequest project data-proxy routing", () => {
 
     expect(api.updateProjectRecord).toHaveBeenCalledExactlyOnceWith(
       "proj-2",
+      body,
+    );
+  });
+
+  it("routes PATCH /transcripts/translations/{id} with id and body to transcript:update-translation", async () => {
+    const api = createApi();
+    const body = { translated_text: "ការបកប្រែថ្មី" };
+
+    await ipcRequest(api, {
+      method: "PATCH",
+      path: "/transcripts/translations/translation-1",
+      body,
+    });
+
+    expect(api.updateTranslation).toHaveBeenCalledExactlyOnceWith(
+      "translation-1",
       body,
     );
   });
