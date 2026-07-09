@@ -20,8 +20,7 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 14 — Timeline Editor** (delivered at a scope narrower than
-the milestone name — see Sprint Goal)
+**Phase 15 — Audio Synchronization**
 
 Status
 
@@ -31,68 +30,67 @@ Status
 
 # Sprint Goal
 
-Deliver a translation review & correct workflow, not the full
-multi-track "Timeline Editor" ROADMAP.md's phase name suggests.
-Brainstormed and scoped down deliberately (the same posture every
-prior phase since 6 has taken toward the handbook's aspirational
-spec) — full scope reasoning is recorded in
-`docs/superpowers/specs/2026-07-08-translation-review-design.md`.
-Users can now correct a segment's Khmer translation text and mark it
-reviewed, from a new `/timeline/:videoId` page that also shows the
-segment's waveform (ADR-0010's peak data, generated a phase early
-specifically for this). Explicitly deferred to a later phase: editing
-source English text or segment timing, a real multi-track drag/split/
-merge timeline, a synced video-player preview, click-to-seek on the
-waveform, search/replace, and on-demand re-synthesis (re-running the
-existing `tts` queue stage remains the only way to regenerate audio
-after a text edit).
+Replace the `Stage.AUDIO_ALIGNMENT` no-op placeholder (ADR-0008's
+reserved 7th of 9 pipeline stages) with a real worker: conservatively
+stretch or compress each segment's already-synthesized Khmer TTS audio
+toward its original segment duration, pad with silence if still short,
+never truncate if still long. Full scope reasoning is recorded in
+`docs/superpowers/specs/2026-07-09-audio-synchronization-design.md`.
+This phase's own name already matches what shipped — no scope-name
+caveat needed the way Phase 14's did.
 
-This phase used a different process than Phases 6–13: brainstormed
+Backend-only: no new schema, no new `Settings`, no new API endpoint, no
+new IPC channel. `GET /transcripts/{id}/tts-outputs` and the Phase 14
+review UI already transparently serve whatever `TtsOutput.audio_path`
+currently points to once this stage runs.
+
+This phase used the same process Phase 14 introduced: brainstormed
 into a written design spec, then a full TDD implementation plan
-(`docs/superpowers/plans/2026-07-08-translation-review.md`), then
+(`docs/superpowers/plans/2026-07-09-audio-synchronization.md`), then
 executed via subagent-driven development (fresh implementer + fresh
-reviewer subagent per task, all 10 tasks individually reviewed clean,
-plus a final whole-branch review on the most capable available model)
-rather than this file's usual hand-planned work-package cycle. Work
-packages below are recorded after the fact for continuity with prior
-phases' format.
+reviewer subagent per task, both tasks individually reviewed clean,
+plus a final whole-branch review on the most capable available model —
+zero Critical/Important findings this time, no fix cycle needed, unlike
+Phase 14's one blocking finding).
 
 Definition of Done
 
-* `PATCH /transcripts/translations/{id}` (backend): partial update
-  (`translated_text`/`reviewed`, `model_fields_set` semantics mirroring
-  `PATCH /projects/{id}`), 422 `VALIDATION_ERROR` on blank text, 404
-  `TRANSLATION_NOT_FOUND` on an unknown id. Editing `translated_text`
-  deletes that segment's existing `TtsOutput` row in the same
-  transaction (a new narrow `delete_tts_outputs_for_translation`
-  repository method, scoped to one translation — not the whole
-  transcript) — the UI then shows "not yet synthesized" until the
-  `tts` stage re-runs. Toggling `reviewed` alone never touches TTS.
-* Electron IPC proxy for the new endpoint (`transcript:update-translation`),
-  following the exact per-endpoint pattern every other backend
-  endpoint in this app already uses — no generic passthrough exists.
-* Frontend: `useUpdateTranslation` mutation hook (invalidate-on-success
-  only, matching every other mutation hook in this app — no optimistic
-  updates), `useVideoWaveform` (derives ADR-0010's waveform asset from
-  the already-fetched video-assets list, no new network request), a new
-  SVG `WaveformViewer` component (not `<canvas>` — this frontend's test
-  suite has no canvas-mocking dependency), and `EditableSegmentList`
-  (an editable evolution of `video-list-item.tsx`'s read-only segment
-  list: Khmer text becomes a textarea saved on blur, plus a "reviewed"
-  checkbox saved on toggle).
-* Routing: the pre-existing, previously-empty `/timeline` nav
-  entry/page (scaffolded early, never filled in) becomes a video list;
-  a new nested route `/timeline/:videoId` is the actual review editor.
-  `video-list-item.tsx` gains a second "Review & Edit" entry point per
-  video row. No new nav entry was added — this was a mid-execution
-  correction after brainstorming missed the existing placeholder (see
-  Current Sprint Notes).
-* Both quality gates green: 351 backend / 722 frontend tests. One
-  genuine bug caught only by the final whole-branch review (not any
-  per-task review): `WaveformViewer` scaled bar heights assuming 8-bit
-  PCM samples, but the backend emits signed 16-bit PCM peaks — every
-  real waveform rendered as a solid block. Fixed (divisor 128→32768)
-  and re-reviewed clean before merge.
+* `align_audio` (new `infrastructure/ffmpeg/audio_alignment.py`): reads
+  a WAV's duration, computes ffmpeg `atempo`'s speed multiplier as
+  `actual_duration_ms / target_duration_ms` (not the reverse — caught
+  and fixed once while writing the plan, then independently re-verified
+  three separate times across both task reviews and the final review),
+  clamped to `[0.85, 1.15]`; applies `atempo` via a real subprocess
+  call; pads with trailing silence if still short of the target; never
+  truncates if still long, instead returning a `within_ceiling` flag
+  the caller uses to log a sync warning.
+* `AudioAlignmentWorker` (new `workers/audio_alignment_worker.py`)
+  replaces the stage's no-op in `default_stage_registry()`. Each
+  segment is aligned independently toward its own `start_ms`/`end_ms`
+  window — no cross-segment cascading timeline adjustment. A segment's
+  "ceiling" is the next segment's `start_ms`, or the video's
+  `duration_ms` for the last segment. On success, that segment's
+  existing `TtsOutput` row is refined in place (same `id`, new
+  `audio_path`/`duration_ms`/checksum under a new
+  `media/<video_id>/audio_alignment/` subdirectory) — mirroring Phase
+  12's in-place refinement of `Translation.translated_text`. On a
+  per-segment failure, the stage gracefully degrades (Phase 12's
+  posture, not Phase 13's TTS all-or-nothing posture): logs a warning,
+  leaves that segment's `TtsOutput` completely untouched, continues to
+  the next segment — the stage itself always completes.
+* Skip conditions continue the established chain: no transcript, zero
+  segments, a segment with no `Translation` yet, a segment with no
+  `TtsOutput` yet — all skip without failing.
+* Quality gates: backend `ruff` clean, `mypy` 18 pre-existing/
+  verified-benign errors (same set as Phase 14, zero new), `pytest` 367
+  passed (up from 351).
+* Live check: same environmental limitation as every phase since 8 (the
+  synthetic test video has no real speech, so this stage's zero-segments
+  skip path is what the live UI exercises) — compensated by the same
+  direct-component verification technique: real `AudioAlignmentWorker`
+  + real `align_audio` + real database against a real synthesized
+  segment, confirming the `TtsOutput` row's audio genuinely changed
+  duration/checksum.
 
 ---
 
@@ -101,68 +99,48 @@ Definition of Done
 Recorded after the fact — see Sprint Goal for why this phase used
 subagent-driven development instead of the usual work-package
 sub-agent cycle. Task numbers match
-`docs/superpowers/plans/2026-07-08-translation-review.md`.
+`docs/superpowers/plans/2026-07-09-audio-synchronization.md`.
 
-## Backend: PATCH endpoint (Tasks 1–2) ✅
+## Task 1: `align_audio` ffmpeg wrapper ✅
 
-* [x] `TranslationRepository.delete_tts_outputs_for_translation` (abstract
-  + SQLite impl) — narrower than the existing
-  `delete_tts_outputs_for_transcript`, scoped to one translation
-* [x] `TranslationNotFoundError`, `translation_commands.update_translation`
-  (dataclass + `replace`, mirroring `project_commands.update_project`
-  exactly), `TranslationUpdateRequest` (Pydantic `field_validator`
-  rejecting blank text → 422, mirroring `ProjectCreateRequest.validate_name`)
-* [x] `PATCH /transcripts/translations/{id}` route; module docstring
-  updated (this router stopped being all-read-only)
-* [x] Tests: partial-update semantics, TTS deletion on text change only,
-  TTS preservation on reviewed-only change, 422 on blank text, 404 on
-  unknown id — all via real `TestClient`, no mocks
+* [x] `AudioAlignmentError`, `AlignedAudio` (frozen dataclass:
+  `output_path`/`duration_ms`/`within_ceiling`), `align_audio()` — pure
+  I/O, mirrors `audio_extraction.py`/`waveform.py`'s established
+  ffmpeg-wrapper conventions exactly (argument-list `subprocess.run`,
+  explicit timeout, structured exception with a short generic reason)
+* [x] Tests: within-bound stretch, within-bound compress,
+  pad-with-silence when the bound can't close the gap,
+  overflow-within-ceiling (never truncated), overflow-past-ceiling
+  (flagged, still never truncated), exact-match needs no stretch,
+  missing-source raises a structured error — all against real tiny WAV
+  fixtures and real `ffmpeg atempo` subprocess calls, no mocks
 
-## IPC plumbing (Task 3) ✅
+## Task 2: `AudioAlignmentWorker` ✅
 
-* [x] `transcript:update-translation` channel + type + `KhmerDubApi`
-  method (`contract.ts`), payload validator (`transcript-payloads.ts`),
-  `ipcMain.handle` registration + cleanup (`handlers.ts`), exposed
-  method (`preload.ts`), route-table entry (`ipc-client.ts`) — full
-  per-endpoint proxy pattern, mirroring `backend:update-project`
-* [x] Tests across all 3 layers (handler malformed-payload/untrusted-sender
-  cases, preload invocation + method whitelist, ipc-client routing)
-
-## Frontend data layer (Tasks 4–5) ✅
-
-* [x] `updateTranslation` service function + `useUpdateTranslation`
-  mutation hook — invalidate-on-success only (translations always,
-  TTS-outputs only when `translatedText` was part of the request)
-* [x] `waveformPeaksSchema`/`WaveformPeaks` type + `useVideoWaveform`
-  hook, deriving from `useVideoAssets` rather than a new fetch
-
-## Frontend components (Tasks 6–7) ✅
-
-* [x] `WaveformViewer` (SVG bars from ADR-0010 peaks + segment/speaker
-  region overlays, purely visual — no click-to-seek this phase)
-* [x] `EditableSegmentList` (textarea + reviewed checkbox per segment,
-  TTS player or "not yet synthesized")
-
-## Pages & routing (Tasks 8–10) ✅
-
-* [x] `useVideo(videoId)` hook (wraps existing `getVideoRecord`)
-* [x] `TimelineVideoPage` at `/timeline/:videoId`, composing the
-  waveform + editable segment list for one video
-* [x] `TimelinePage` rewritten from an empty placeholder into a video
-  list linking into the review page (deliberately does not pre-filter
-  to videos with translations — `TimelineVideoPage` handles the
-  "no transcript yet" empty state itself)
-* [x] `video-list-item.tsx` gains a "Review & Edit" link
+* [x] Per-segment independent alignment loop, ceiling computed from the
+  next segment's `start_ms` (or the video's `duration_ms` for the
+  last), in-place `TtsOutput` refinement via the existing
+  `save_tts_output` (same `id` — an update, not an insert), graceful
+  per-segment degrade on `AudioAlignmentError`
+* [x] Registered in `default_stage_registry()`; docstring updated
+  "six"→"seven" real workers
+* [x] Tests: in-place refinement, ceiling-source correctness (two
+  `caplog`-based regression guards — independently re-derived and
+  confirmed non-tautological by both the task reviewer and the final
+  reviewer), graceful degrade leaves a failing segment's row untouched
+  while a sibling segment still succeeds, all four skip conditions,
+  missing-job-record failure
 
 ---
 
 # Low Priority
 
-* [ ] Fix the pre-existing mypy --strict errors (18 in 6 files as of
-  Phase 14, up from 16 at Phase 10 WP-1, up from 10 at Phase 7 WP-1) in
+* [ ] Fix the pre-existing mypy --strict errors (18 in 6 files, unchanged
+  since Phase 14 — Phase 15 introduced zero new ones — up from 16 at
+  Phase 10 WP-1, up from 10 at Phase 7 WP-1) in
   `tests/unit/test_value_objects.py`, `tests/unit/test_resource_manager.py`,
   `tests/integration/test_videos_api.py`, `tests/integration/test_queue_api.py`,
-  and (new, Phase 14) `tests/integration/test_transcripts_api.py` — one
+  and (since Phase 14) `tests/integration/test_transcripts_api.py` — one
   `no-any-return` finding on `response.json()`, the same established
   untyped-JSON idiom already present in the other files on this list
   (outside the canonical gate, which checks `backend.app` only)
@@ -185,6 +163,17 @@ sub-agent cycle. Task numbers match
   exercised by any test, out of this phase's single-user-desktop-app
   scope but worth a test if multi-window/concurrent-edit support is
   ever added.
+* [ ] (Phase 15) `align_audio`'s intermediate `.stretched.wav` temp file
+  is orphaned if `_read_wav` raises right after a successful `atempo`
+  call (the `unlink` on the next line is skipped) — low likelihood,
+  harmless (overwritten by `-y` on the next run), a `try/finally` would
+  close the gap cleanly if this file is touched again.
+* [ ] (Phase 15) The original `tts/` WAV becomes an orphan once
+  `audio_alignment/` has the aligned copy — intentional (mirrors
+  ADR-0010's "a stray directory of derived cache files is a harmless
+  leak" precedent, confirmed by both task-level and final review), not
+  an oversight; each full pipeline run leaves one stale `tts/` file per
+  segment. Revisit only if disk growth ever becomes a real concern.
 
 ---
 
@@ -1986,6 +1975,51 @@ Phase 13 notes:
   reflects the edit → `TtsOutput` row genuinely deleted) was verified
   directly instead, the same compensating technique used every phase
   since 8.
+* **Phase 15 caught and fixed a real bug during plan-writing itself,
+  before any implementation started**: the design spec's `atempo`
+  ratio formula was initially written as `target_duration_ms /
+  actual_duration_ms`. While drafting the actual `align_audio` code for
+  the implementation plan, re-deriving the arithmetic surfaced that
+  ffmpeg's `atempo` is a *speed* multiplier, not a duration ratio
+  (`atempo=2.0` plays twice as fast, i.e. half the duration) — the
+  correct formula is `actual/target`, the inverse of what the spec
+  said. Fixed in the spec before the plan was written, so the plan's
+  code (and everything downstream) was correct from the start. The
+  formula was independently re-verified three more times after that:
+  once by Task 1's own implementer (whose docstring explicitly
+  re-derives *why* it's `actual/target`), once by Task 1's reviewer
+  (algebraic re-derivation plus cross-checking the test file's own
+  worked numbers), and once more by the final whole-branch reviewer
+  tracing the value all the way from the worker's `target_duration_ms =
+  segment.end_ms - segment.start_ms` through to `align_audio`'s
+  internals.
+* Two integration tests were caught as vacuous during the plan's own
+  self-review (before any subagent ever saw them) and rewritten to use
+  pytest's `caplog` fixture: a segment's alignment "ceiling" (the point
+  past which aligned audio is flagged as overflowing, though never
+  truncated) only affects a *logged warning*, not the audio content
+  itself, so the original draft tests asserted nothing that could
+  actually fail if the ceiling were computed wrong. Rewritten to
+  construct a deterministic overflow scenario and assert the warning's
+  exact substring fires only when the correct ceiling source (the next
+  segment's `start_ms`, or the video's `duration_ms` for the last
+  segment) is used — both were independently confirmed non-tautological
+  by the task reviewer and the final reviewer.
+* Phase 15 closure: both tasks reviewed clean on the first pass (no
+  DONE_WITH_CONCERNS round, unlike Phase 14's Task 2). The final
+  whole-branch review returned **zero Critical/Important findings** —
+  the first phase since this process began (Phase 14) not to need a
+  post-review fix cycle before merge. Combined final gate: backend
+  `ruff` clean, `mypy` 18 pre-existing/verified-benign errors (same set
+  as Phase 14, zero new), `pytest` 367 passed (up from 351). This phase
+  has no frontend surface at all — no `npm test`/`tsc -b` gate to run.
+* Live check: same environmental limitation as every phase since 8 (no
+  real-speech test audio, so this stage's zero-segments skip path is
+  what the live UI would exercise) — compensated by the same
+  direct-component verification technique used every phase since 8:
+  real `AudioAlignmentWorker` + real `align_audio` + real database
+  against a real synthesized segment, confirming the `TtsOutput` row's
+  audio genuinely changed duration and checksum.
 
 Do not store permanent documentation here.
 
@@ -1993,9 +2027,9 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 15 — Audio Synchronization** (per `ROADMAP.md` v2.0)
+**Phase 16 — Rendering Pipeline** (per `ROADMAP.md` v2.0)
 
-Do not begin this phase until Phase 14 is complete.
+Do not begin this phase until Phase 15 is complete.
 
 ---
 

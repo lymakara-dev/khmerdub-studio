@@ -39,7 +39,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 12    | Khmer Refinement               | ✅ Complete    |
 | 13    | Text-to-Speech                 | ✅ Complete    |
 | 14    | Timeline Editor                | ✅ Complete    |
-| 15    | Audio Synchronization          | ⬜ Not Started |
+| 15    | Audio Synchronization          | ✅ Complete    |
 | 16    | Rendering Pipeline             | ⬜ Not Started |
 | 17    | Asset Management               | ⬜ Not Started |
 | 18    | Settings & Provider Management | ⬜ Not Started |
@@ -56,7 +56,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 15 — Audio Synchronization**
+**Phase 16 — Rendering Pipeline**
 
 Status
 
@@ -325,6 +325,22 @@ Deliverables
 
 ---
 
+## Phase 15 — Audio Synchronization
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* Replaces the `Stage.AUDIO_ALIGNMENT` no-op placeholder (ADR-0008's reserved 7th of 9 pipeline stages) with a real worker: conservatively stretches or compresses each segment's already-synthesized Khmer TTS audio toward its original segment duration via ffmpeg's `atempo` filter, pads with trailing silence if still short, never truncates if still long. Backend-only — no new schema, `Settings`, API endpoint, or IPC channel. Full reasoning: `docs/superpowers/specs/2026-07-09-audio-synchronization-design.md`
+* `align_audio` (`infrastructure/ffmpeg/audio_alignment.py`): computes `atempo`'s speed multiplier as `actual_duration_ms / target_duration_ms` (a formula bug — the reverse — was caught and fixed during plan-writing itself, before any implementation, then independently re-verified three more times across both task review and the final whole-branch review), clamped to ±15%; returns a `within_ceiling` flag rather than ever truncating audio
+* `AudioAlignmentWorker` aligns each segment independently toward its own `start_ms`/`end_ms` window (no cross-segment cascading), refines that segment's existing `TtsOutput` row in place on success (mirroring Phase 12's in-place `Translation.translated_text` refinement), and gracefully degrades per segment on failure — logs a warning, leaves that segment's audio untouched, the stage itself always completes (Phase 12's posture, not Phase 13's TTS all-or-nothing posture)
+* Quality gates: backend `ruff` clean, `mypy` 18 pre-existing/verified-benign errors (same set as Phase 14, zero new), `pytest` 367 passed (up from 351); no frontend surface this phase
+* The final whole-branch review returned zero Critical/Important findings — the first phase since this subagent-driven-development process began (Phase 14) not to need a post-review fix cycle before merge
+
+---
+
 # Phase Completion Rules
 
 A phase is considered complete only when:
@@ -353,7 +369,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 15 — Audio Synchronization**
+**Phase 16 — Rendering Pipeline**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 
