@@ -42,7 +42,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 15    | Audio Synchronization          | ✅ Complete    |
 | 16    | Rendering Pipeline             | ✅ Complete    |
 | 17    | Asset Management               | ✅ Complete    |
-| 18    | Export                         | ⬜ Not Started |
+| 18    | Export                         | 🟡 In Progress |
 | 19    | Settings & Provider Management | ⬜ Not Started |
 | 20    | Performance Optimization       | ⬜ Not Started |
 | 21    | Testing & Quality Assurance    | ⬜ Not Started |
@@ -61,7 +61,7 @@ Current Phase
 
 Status
 
-⬜ Not Started
+🟡 In Progress
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 

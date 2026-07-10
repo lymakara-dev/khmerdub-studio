@@ -20,124 +20,116 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 17 — Asset Management**
+**Phase 18 — Export**
 
 Status
 
-✅ Complete
+🟡 In Progress
 
 ---
 
 # Sprint Goal
 
-Deliver the asset work earlier phases explicitly deferred, per
-**ADR-0017**: populate and render project thumbnails (deferred by name
-since Phase 5/ADR-0007 — `projects.thumbnail_path` gets its first
-writer, exactly as `render_jobs` did in Phase 16), and implement parts
-09/22's temporary-file cleanup policy for the derived-media orphans
-Phases 15–16 accumulated. Timeline preview strips stay deferred
-(nothing consumes them — no real timeline exists), and no Assets page
-is added (parts 13/21 define none).
+Complete the pipeline: replace the `Stage.EXPORT` no-op — the LAST of
+ADR-0008's 9 stages — and deliver the user-facing export surface, per
+**ADR-0018**. Two distinct surfaces: the automatic export STAGE
+materializes the small deterministic artifacts (SRT + VTT subtitle
+files in original/khmer/bilingual modes, persisted as the first
+`asset_type='subtitle'` Asset rows, replacement posture), while the
+interactive ExportPage produces user-chosen deliverables on demand
+into a user-chosen folder (MP4 copy, MOV/MKV remux with `-c copy`,
+WAV/MP3 dub-audio extraction, subtitle copies) — heavy containers are
+never pre-produced (ADR-0017's cleanup discipline). The scheduler
+emits part 20's `render.completed` SSE event when a job's export
+stage completes; the electron bridge whitelist gains the ninth event.
 
-No schema migration anywhere. A project's thumbnail is its most
-recently imported video's EXISTING thumbnail asset (reuse, no new
-ffmpeg): `import_videos` assigns it, `delete_video` recomputes it.
-Delivery via `GET /projects/{project_id}/thumbnail` using ADR-0010's
-base64 convention (a 320px JPEG is small — appropriate here, unlike
-ADR-0016's MP4 ruling). Cleanup (`cleanup_derived_media`) runs after
-the rendering worker's success persistence, removes ONLY superseded
-intermediates, resolves its keep-set from live database rows (never
-by filename pattern), and is skippable via a new
-`Settings.preserve_intermediate_media` flag (part 09's "unless
-debugging is enabled").
+No schema migration. New part-20-extension error codes:
+`EXPORT_FAILED` (non-retryable stage failure) and `EXPORT_NOT_READY`
+(recoverable; user export on an unrendered video). ASS format,
+re-encode options (resolution/encoder/bitrate), the Export Wizard
+dialog, and Recent Exports are all deferred (ADR-0018).
 
 Definition of Done
 
-* `import_videos` sets `projects.thumbnail_path` to the newest
-  video's thumbnail path (inside the existing transaction);
-  `delete_video` recomputes it (newest remaining video with a
-  thumbnail, or NULL); a video without a thumbnail is skipped as a
-  candidate, never an error.
-* `GET /projects/{project_id}/thumbnail`: base64 content + mime type;
-  404 `PROJECT_NOT_FOUND` on unknown id; success with null content
-  for a project with no thumbnail or an unreadable path (ADR-0010's
-  harmless-leak posture, not an error).
-* `cleanup_derived_media(video_id)`: removes superseded `tts/*.wav`
-  (segments whose current `TtsOutput` points elsewhere), stray
-  `*.stretched.wav`, and prior-run `rendering/*.dub.wav` +
-  `*.filter_complex` diagnostics; provably never deletes any file a
-  live `TtsOutput.audio_path`/`RenderJob.output_path`/
-  `Asset.file_path` references; best-effort (log-and-swallow, never a
-  stage failure); invoked by `RenderingWorker` after success
-  persistence; skipped entirely when
-  `Settings.preserve_intermediate_media` is true.
-* Project Library cards render the thumbnail (existing placeholder as
-  fallback) via a new IPC data proxy.
-* Quality gates: backend `ruff` clean, `mypy` no new errors beyond
-  the 18 pre-existing/verified-benign, `pytest` all green; frontend
-  `npm test`, `tsc -b`, Vite + Electron builds, oxlint (pre-existing
-  `button.tsx` warning only).
-* Live check: CDP-driven UI pass (import a real video, see the
-  project card gain its real thumbnail) plus direct-component
-  verification of the cleanup path against a real media tree.
+* `ExportWorker` registered ("eight"→"nine" — ALL stages real): six
+  subtitle files under `media/<video_id>/export/` (SRT+VTT × 3
+  modes), UTF-8 (no BOM) with real Khmer text, cue count == segment
+  count, monotonic timestamps, replacement posture on re-run,
+  untranslated segments degrade to original text with a warning, skip
+  chain (no transcript / zero segments).
+* Scheduler emits `render.completed` `{jobId, videoId}` on export-
+  stage success; bridge whitelist + contract updated.
+* `POST /videos/{video_id}/export`: per-artifact partial success
+  (ADR-0009 posture), absolute/existing/writable destination
+  validation (part 15, mirroring import rules), every artifact
+  ffprobe/read-back validated, `EXPORT_NOT_READY` without a completed
+  render, overwrite semantics documented in the response.
+* ExportPage (replacing the placeholder): render-complete videos,
+  artifact checkboxes + subtitle-mode picker, folder via the existing
+  `pickDirectory`, per-artifact results.
+* Quality gates: backend `ruff` clean, `mypy` zero new errors,
+  `pytest` all green; frontend `npm test`, `tsc -b`, both builds,
+  oxlint (pre-existing warning only).
+* Live check: CDP-driven pass over the real app plus direct-component
+  verification (real subtitle generation from real Khmer
+  translations; a real export producing validated files in a real
+  folder).
 
 ---
 
 # Work Packages
 
-Per-WP sub-agent cycle (the default process), dependency order
-WP-1 -> WP-2 -> WP-3; lead reviews the diff, independently reruns the
-quality gates, commits, and merges before the next dispatch.
+Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
 
-## WP-1: Project thumbnails (backend) ✅
+## WP-1: ExportWorker + subtitle generation + render.completed (backend)
 
-* [x] `import_videos`: after a successful import batch, set the
-  project's `thumbnail_path` to the newest imported video's thumbnail
-  asset path (skip videos whose thumbnail generation degraded);
-  inside the existing transaction scope so the assignment can never
-  half-apply
-* [x] `delete_video`: recompute `thumbnail_path` (newest remaining
-  video with a thumbnail asset, or NULL) in the same transaction as
-  the delete
-* [x] `GET /projects/{project_id}/thumbnail` (queries/ +
-  route): ADR-0010 base64 convention; 404 `PROJECT_NOT_FOUND`;
-  null-content success for no-thumbnail/unreadable-path
-* [x] Tests: assignment on import, reassignment/NULL on delete,
-  degraded-thumbnail video skipped as candidate, endpoint content
-  round-trip (byte-for-byte against the real file), 404, null-content
-  cases
+* [ ] `infrastructure/subtitles.py` (or similar; implementer reports
+  placement): pure SRT/VTT text builders from segments+translations,
+  three modes, SRT `HH:MM:SS,mmm` / VTT `HH:MM:SS.mmm`, UTF-8 no BOM
+* [ ] `workers/export_worker.py`: skip chain, graceful degrade for
+  untranslated segments (warn + original text), six files under
+  `media/<video_id>/export/`, Asset-row replacement (narrow delete of
+  the video's prior subtitle assets — extend repository if no
+  existing method fits), validation before completion,
+  `EXPORT_FAILED` (added to the retry policy's non-retryable set)
+* [ ] Registered in `default_stage_registry()` ("eight"→"nine", ALL
+  stages real); module added to the conftest settings-isolation
+  fixture (standing rule)
+* [ ] Scheduler emits `render.completed` `{jobId, videoId}` on
+  export-stage success (scheduler-side, NOT a StageContext seam —
+  ADR-0018)
+* [ ] Tests: real Khmer text round-trip (read the files back, parse
+  timestamps), all modes, degrade case, replacement on re-run, skip
+  conditions, validation failure persists nothing, retry-policy
+  classification, scheduler event emission (race-free — wait on the
+  event, Phase 6's lesson)
 
-## WP-2: Derived-media cleanup (backend) ✅
+## WP-2: User export API (backend)
 
-* [x] `cleanup_derived_media(video_id)` application helper: keep-set
-  resolved from live `TtsOutput`/`RenderJob`/`Asset` rows; removes
-  only superseded `tts/*.wav`, stray `*.stretched.wav`, prior-run
-  `rendering/*.dub.wav` + `*.filter_complex`; best-effort
-  log-and-swallow
-* [x] `Settings.preserve_intermediate_media: bool = False`; cleanup
-  skipped entirely when true
-* [x] `RenderingWorker` invokes it after success persistence (never
-  on failure/skip paths; a cleanup error never fails the stage)
-* [x] Tests (this is the phase's highest-risk surface — ADR-0017
-  Risks): live-referenced files survive EVERY cleanup scenario
-  (dedicated disjointness proof), superseded orphans removed,
-  preserve-flag skip, cleanup error swallowed with the stage still
-  completing, failure/skip paths never clean
+* [ ] `POST /videos/{video_id}/export` `{destination_path,
+  artifacts[], subtitle_mode?}`: MP4 copy, MOV/MKV remux (`-c copy`,
+  new ffmpeg wrapper mirroring conventions), WAV/MP3 dub-audio
+  extraction from the rendered MP4, subtitle copies
+  (`<stem>.<mode>.<ext>`); per-artifact partial success;
+  `EXPORT_NOT_READY` without a completed RenderJob; destination
+  validation per part 15 (absolute, exists, writable, no traversal);
+  every artifact validated (ffprobe for media, read-back for text);
+  overwrite allowed and reported
+* [ ] Tests: full-artifact export against a real rendered fixture,
+  per-artifact failure isolation (e.g. one bad artifact, rest
+  succeed), EXPORT_NOT_READY, destination rejection cases, overwrite
+  reported, exported-file validation (real ffprobe)
 
-## WP-3: Project Library thumbnail surface (frontend) ✅
+## WP-3: ExportPage + IPC (frontend/electron)
 
-* [x] IPC data proxy for the thumbnail endpoint (established
-  `IPC_ROUTES`/preload pattern; sanctioned `ipc-client.test.ts` mock
-  widening if the api type change requires it)
-* [x] Zod schema + project-service method (snake_case wire ->
-  camelCase) + hook
-* [x] Project card renders the thumbnail image with the existing
-  placeholder as fallback (no layout redesign — the card already
-  reserves the slot)
-* [x] Tests: proxy, service/schema, card-with-thumbnail,
-  card-fallback; NO jest-dom matchers (native assertions only)
-
----
+* [ ] IPC: `backend:export-video` data proxy; `render.completed`
+  added to the bridge whitelist + contract + preload events
+* [ ] ExportPage replacing the placeholder: render-complete videos
+  list, artifact checkboxes, subtitle-mode picker, folder via
+  existing `pickDirectory`, per-artifact result display; established
+  component/service/hook patterns; NO jest-dom
+* [ ] Tests: contract/handlers/preload, service/schema (IPC + HTTP
+  fallback), hook, page/component tests incl. per-artifact results
 
 # Low Priority
 
@@ -2404,17 +2396,35 @@ Phase 17 notes:
   Performance Optimization", or "Phase 22 Packaging" use the
   pre-insertion numbering.
 
+Phase 18 notes:
+
+* Scope derivation: Phase 18 — Export was inserted into ROADMAP.md by
+  user decision at Phase 17 closure (`ef94bf2`). Scope from
+  IMPLEMENTATION_SPEC's Export phase (MP4/MOV/MKV/WAV/MP3/SRT/VTT,
+  DoD "All exports validated"), parts 09/22 subtitle sections, part
+  21's Export options, and everything Phases 16–17 parked on this
+  phase. Design rulings in ADR-0018.
+* Pre-ADR verification, done directly: `assets.asset_type` already
+  permits `'subtitle'` (never written); `dialog:select-export-folder`
+  + `pickDirectory` exist since Phases 3/5; the electron event bridge
+  forwards a WHITELIST of eight event names — `render.completed`
+  must be added there (contract + queue-events.ts), not just emitted;
+  the rendered MP4 is the sole video artifact (the dub WAV is deleted
+  on success) so WAV/MP3 extract from it.
+* With this phase, ALL NINE ADR-0008 stages are real — the pipeline
+  is complete end to end.
+* Execution model: default per-WP sub-agent cycle, WP-1 → WP-2 → WP-3.
+
 Do not store permanent documentation here.
 
 ---
 
 # Next Phase
 
-**Phase 18 — Export** (inserted into `ROADMAP.md` on 2026-07-10 by user
-decision, resolving the no-Export-phase gap ADR-0016 surfaced; phases
-after 17 shifted down by one)
+**Phase 19 — Settings & Provider Management** (per `ROADMAP.md`,
+post-insertion numbering)
 
-Do not begin this phase until Phase 17 is complete.
+Do not begin this phase until Phase 18 is complete.
 
 ---
 

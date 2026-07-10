@@ -2708,11 +2708,185 @@ phase's cleanup hooks onto)
 
 ---
 
+# ADR-0018
+
+Title
+
+Export: Subtitle-Producing Export Stage, On-Demand User Export, and
+the `render.completed` Event
+
+Date
+
+2026-07-10
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 18 — Export was inserted into ROADMAP.md by user decision at
+Phase 17 closure (resolving the gap ADR-0016 surfaced). Scope comes
+from IMPLEMENTATION_SPEC's Export phase (formats MP4/MOV/MKV/WAV/MP3/
+SRT/VTT; DoD "All exports validated"), parts 09/22 (Subtitle
+Generation/Export: SRT/VTT/ASS, Original/Khmer/Bilingual), part 21
+(Export options; Export Wizard dialog), and everything Phases 16–17
+parked on this phase: the `Stage.EXPORT` worker (the LAST remaining
+no-op of ADR-0008's 9 stages), part 20's `render.completed` SSE
+event, and the export UX (an empty scaffolded `ExportPage` exists).
+
+Verified directly: `assets.asset_type` already permits `'subtitle'`
+(Phase 4 check constraint, never yet written); `dialog:
+select-export-folder` has existed since Phase 3 with `pickDirectory`
+wrapping it; the electron event bridge forwards a WHITELIST of eight
+event names — `render.completed` must be added there, not just
+emitted; the rendered MP4 (Phase 16) is the sole video artifact and
+its dub audio is recoverable from it via `-vn`/`-map 0:a:0` (the
+intermediate dub WAV is deleted on success).
+
+---
+
+## Decision
+
+**Two distinct export surfaces — a pipeline stage and a user action.**
+The `export` STAGE (automatic, per job) materializes the small,
+deterministic artifacts: subtitle files. The user EXPORT (interactive,
+via the ExportPage) produces the chosen deliverables into a
+user-chosen folder on demand. Heavy containers are NOT pre-produced by
+the stage — five video/audio files per job nobody asked for would be
+the opposite of part 09's temp-file discipline.
+
+**The `ExportWorker` (replacing the last no-op)**: generates SRT and
+VTT subtitle files in all three content modes (original / khmer /
+bilingual — six small text files) from the transcript segments and
+their current translations, under `media/<video_id>/export/`;
+persists each as an `Asset` row (`asset_type='subtitle'`, first
+writer of that type) with replacement posture (delete the video's
+prior subtitle Asset rows + files, insert the new set — one canonical
+set per video, ADR-0016's pattern). Timestamps derive from segment
+`start_ms`/`end_ms` (SRT `HH:MM:SS,mmm`, VTT `HH:MM:SS.mmm`).
+Validation before completion: non-empty output, monotonically
+non-decreasing cues, cue count == segment count. Skip chain: no
+transcript / zero segments → logged no-op; a segment without a
+translation uses its original text in the khmer/bilingual modes with
+a logged warning (graceful degrade — subtitles remain useful).
+Failures report a new `EXPORT_FAILED` code (non-retryable —
+deterministic text generation), extending the part 20 registry under
+the established accepted-extension convention; reusing
+`RENDER_FAILED` was rejected since a subtitle-generation failure is
+not a render failure. ASS format is deferred (parts 09/22
+list it; IMPLEMENTATION_SPEC's canonical format list does not).
+
+**`render.completed` SSE**: emitted by the SCHEDULER (not the worker
+— `StageContext` keeps no event-bus seam, preserving ADR-0016's
+reasoning) when a job's `export` stage completes successfully, i.e.
+when the dubbed deliverable set is fully materialized. Payload
+`{"jobId", "videoId"}`. The electron bridge's whitelist and contract
+gain the ninth event name; the renderer may consume it later (no UI
+obligation this phase beyond existing invalidation).
+
+**User export — `POST /videos/{video_id}/export`**: body
+`{destination_path, artifacts}` where artifacts select from: `mp4`
+(copy the rendered MP4), `mov`/`mkv` (ffmpeg remux `-c copy` of the
+rendered MP4 — no re-encode), `wav`/`mp3` (extract the dub audio from
+the rendered MP4), `srt`/`vtt` (copy the stage's subtitle files —
+plus a `subtitle_mode` field choosing original/khmer/bilingual,
+default khmer). Requires a completed `RenderJob` — a video not yet rendered returns
+a recoverable structured error under a new `EXPORT_NOT_READY` code —
+and, for subtitle artifacts, the stage's Asset rows.
+`destination_path` must be an absolute, existing, writable directory
+— part 15 validation, mirroring the video-import path rules; outputs
+are named `<video_filename_stem>.<ext>` (subtitles
+`<stem>.<mode>.<ext>`). Every produced file is ffprobe/read-back
+validated (DoD: "All exports validated"); the response reports
+per-artifact success/failure (partial success, ADR-0009's batch
+posture). Files written to the user's folder are NOT tracked as
+`Asset` rows — they leave the app's management (same reasoning as
+ADR-0016's metadata-only read API).
+
+**ExportPage (replacing the placeholder)**: list the project's
+render-complete videos, artifact checkboxes + subtitle-mode picker,
+output folder via the existing `pickDirectory`/
+`dialog:select-export-folder`, per-artifact result display. Part 21's
+Resolution/Encoder/Bitrate options are deferred — the export path
+never re-encodes in v1 (rendering owns encode parameters); the
+"Export Wizard" dialog form and "Recent Exports" (needs persistence
+nothing defines) are deferred likewise.
+
+**No schema migration.** `assets` (`'subtitle'`) and the existing
+tables cover everything; the narrow delete extension is
+`delete_subtitle_assets_for_video` (or reuse of existing asset delete
+if one fits — implementer reports).
+
+---
+
+## Alternatives Considered
+
+* **Stage pre-produces all containers (MOV/MKV/WAV/MP3)** — rejected:
+  multiplies disk use for artifacts most users never request,
+  contradicting the cleanup discipline Phase 17 just built.
+* **User export re-encodes to chosen resolution/bitrate** — rejected
+  for v1: rendering owns encode parameters; remux + copy keeps export
+  fast and deterministic. Revisit with part 21's full option set.
+* **`render.completed` emitted from the worker via a StageContext
+  seam** — rejected again (ADR-0016's reasoning stands); the
+  scheduler already knows stage completion.
+* **Tracking user-exported files as Asset rows** — rejected: files in
+  a user-chosen folder are outside the app's lifecycle; a row would
+  go stale the moment the user moves them.
+* **ASS subtitles** — deferred: not in IMPLEMENTATION_SPEC's format
+  list; SRT/VTT cover the DoD.
+
+---
+
+## Migration
+
+None. The stage registry swaps the last no-op exactly as Phases 8–16
+did; with this phase, ALL NINE ADR-0008 stages are real.
+
+---
+
+## Risks
+
+* Khmer text in SRT/VTT requires UTF-8 without BOM for broad player
+  compatibility — encode explicitly, test with real Khmer strings.
+* Remuxing MP4→MOV/MKV with `-c copy` can fail for exotic codec
+  combinations; the per-artifact partial-success posture absorbs this
+  (one artifact fails, others succeed).
+* Writing to a user-chosen directory is this phase's user-facing
+  filesystem surface — path validation must mirror the import rules
+  (absolute, no traversal, writable) and never overwrite silently
+  (fail the artifact if the target file exists? No — overwrite is the
+  expected export UX; document it in the response).
+* The bilingual mode doubles cue text length; long lines are the
+  player's problem, not clipped by us (never truncate content).
+
+---
+
+## Related Documents
+
+07 AI Pipeline (Stage 18) / 09 Video Processing / 20 API & IPC
+Specification / 21 UI Component Specification / 22 FFmpeg Cookbook
+
+ADR-0008 (stage vocabulary — completed by this phase)
+
+ADR-0009 (partial-success batch posture)
+
+ADR-0016 (render artifact this phase exports; the deferred
+`render.completed` now delivered; metadata-only reasoning)
+
+ADR-0017 (cleanup discipline motivating on-demand container
+production)
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0018
+ADR-0019
 
 ...
 
