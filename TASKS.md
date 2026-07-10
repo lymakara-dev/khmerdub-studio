@@ -87,31 +87,31 @@ execution): one work package per dispatch in dependency order
 WP-1 → WP-2 → WP-3; lead reviews the diff, independently reruns the
 quality gates, commits, and merges before the next dispatch.
 
-## WP-1: FFmpeg rendering infrastructure (backend)
+## WP-1: FFmpeg rendering infrastructure (backend) ✅
 
-* [ ] `infrastructure/ffmpeg/render_presets.py`: the four ADR-0016
+* [x] `infrastructure/ffmpeg/render_presets.py`: the four ADR-0016
   presets (`draft`/`standard`/`high_quality`/`archival`) as
   encoder-parameter maps for both `h264_nvenc` and `libx264`;
   `standard` is the default
-* [ ] `infrastructure/ffmpeg/encoder_detection.py`:
+* [x] `infrastructure/ffmpeg/encoder_detection.py`:
   `detect_video_encoder()` — probes `h264_nvenc` with a real tiny test
   encode (not just `-encoders` listing), caches the result per
   process, falls back to `libx264`
-* [ ] `infrastructure/ffmpeg/dub_mix.py`: `mix_dub_track()` — silent
+* [x] `infrastructure/ffmpeg/dub_mix.py`: `mix_dub_track()` — silent
   `anullsrc` base of the video's `duration_ms`, each segment's WAV
   placed at its `start_ms` via `adelay`, `amix` with input
   normalization disabled, `loudnorm` to -16 LUFS, 48 kHz WAV output;
   MUST use `-filter_complex_script` (argv-limit safety) from the start
-* [ ] `infrastructure/ffmpeg/render.py`: `render_video()` — re-encodes
+* [x] `infrastructure/ffmpeg/render.py`: `render_video()` — re-encodes
   the source video with the dub track as AAC 48 kHz into MP4 using the
   detected encoder + preset, subprocess timeout scaled to video
   duration; `validate_render()` — ffprobe the output (readable, ≥1
   video + ≥1 audio stream, duration within ±1000 ms of source)
-* [ ] Structured exceptions and conventions exactly per the existing
+* [x] Structured exceptions and conventions exactly per the existing
   wrappers (`audio_extraction.py`/`audio_alignment.py`: argument-list
   `subprocess.run`, explicit timeout, structured exception with a
   short generic reason, no user paths in messages)
-* [ ] Tests: real ffmpeg subprocess calls against real tiny fixtures
+* [x] Tests: real ffmpeg subprocess calls against real tiny fixtures
   (existing `make_sample_video` lavfi helper + tiny WAVs), no mocks —
   encoder detection (mock only the probe failure path), preset map
   integrity, mix places segments at correct offsets (probe the mixed
@@ -2112,6 +2112,53 @@ Phase 16 notes:
   implementation, no specific process named), WP-1 → WP-2 → WP-3 in
   dependency order, lead review + independent gate rerun + commit +
   merge between dispatches.
+* WP-1 reviewed and accepted (`ca00863`). Lead rulings on the six
+  reported judgment calls, all ratified:
+  * `amix duration=longest` (not `first`) — correct reading of
+    ADR-0016's never-truncate posture; the base still guarantees a
+    minimum of the video's duration. Known consequence, accepted: a
+    dub overflowing >1000 ms past the video's end lengthens the MP4's
+    container duration (verified: `probe_media` prefers `fmt.duration`)
+    and fails `validate_render` — consistent with all-or-nothing, but
+    a WATCH ITEM: Phase 15 deliberately never truncates a final
+    segment's overflow, so a long-running last segment can hard-fail
+    the render. If this bites on real content, relax via an ADR
+    amendment (e.g. tolerance against max(video, dub) duration), not
+    a silent code change.
+  * `__init__.py` not updated for the new ffmpeg modules — matches
+    Phase 15's `audio_alignment.py` precedent; workers import full
+    module paths.
+  * NVENC minimum frame size (~145x49; probe and GPU test use
+    256x144, verified directly against this driver) — noted for WP-2:
+    a real source below NVENC minimums fails the nvenc encode and is
+    absorbed by the worker's documented nvenc→libx264 in-encode
+    fallback.
+  * No `timed_out` flag on the new exceptions — RENDER_FAILED is
+    non-retryable (ADR-0016), so the retry-classification bit that
+    flag feeds is meaningless here; `audio_alignment.py` precedent.
+  * Loudnorm `TP=-1.5:LRA=11` as conventional broadcast constants
+    around the spec's fixed −16 LUFS; single-pass loudnorm verified
+    empirically to land −16.0 on dense audio (gated loudness measures
+    lower on sparse tracks, which is correct meter behavior).
+  * `-movflags +faststart` — accepted, standard playable-MP4
+    practice, squarely within the phase's DoD, not scope creep.
+  * Real GPU nvenc encode test ran for real on this machine (not
+    skipped) — first phase where the preferred hardware path is
+    exercised by the actual test suite.
+  * Lead integration fix at review time (same posture as Phase 4's
+    `.gitignore` fix): the autouse `_isolated_process_settings`
+    conftest fixture was missing Phase 15's
+    `audio_alignment_worker.get_settings`, so every full-suite run
+    leaked `audio_alignment/*.wav` files into the real `backend/data/`
+    tree (the untracked `backend/data/` in git status is this leak's
+    debris). One-line fixture addition; verified the full suite no
+    longer recreates `backend/data/`. NOTE for WP-2's reviewer: the
+    new `rendering_worker` will call `get_settings` too and MUST be
+    added to this same fixture.
+* WP-1 quality gate (lead-verified, independently rerun): `ruff`
+  clean, `mypy` the exact 18 pre-existing errors in the same 6 test
+  files (zero new), `pytest` 412 passed (367 + 45 new; implementer ran
+  twice, lead once more post-conftest-fix — no flakiness).
 
 Do not store permanent documentation here.
 
