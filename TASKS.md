@@ -124,17 +124,17 @@ quality gates, commits, and merges before the next dispatch.
   preserve-flag skip, cleanup error swallowed with the stage still
   completing, failure/skip paths never clean
 
-## WP-3: Project Library thumbnail surface (frontend)
+## WP-3: Project Library thumbnail surface (frontend) ✅
 
-* [ ] IPC data proxy for the thumbnail endpoint (established
+* [x] IPC data proxy for the thumbnail endpoint (established
   `IPC_ROUTES`/preload pattern; sanctioned `ipc-client.test.ts` mock
   widening if the api type change requires it)
-* [ ] Zod schema + project-service method (snake_case wire ->
+* [x] Zod schema + project-service method (snake_case wire ->
   camelCase) + hook
-* [ ] Project card renders the thumbnail image with the existing
+* [x] Project card renders the thumbnail image with the existing
   placeholder as fallback (no layout redesign — the card already
   reserves the slot)
-* [ ] Tests: proxy, service/schema, card-with-thumbnail,
+* [x] Tests: proxy, service/schema, card-with-thumbnail,
   card-fallback; NO jest-dom matchers (native assertions only)
 
 ---
@@ -2339,6 +2339,35 @@ Phase 17 notes:
   new), `pytest` 450 passed (439 + 11; implementer ran twice, lead
   once more — no flakiness), `backend/data/` not recreated. The
   Phase 15 orphaned-`tts/`-WAV Low Priority item is now resolved.
+* WP-3 reviewed and accepted (`1ff0693`). Lead rulings on the seven
+  reported judgment calls, all ratified:
+  * The library row had NO image slot at all — ADR-0017's "existing
+    placeholder as fallback" anticipated one Phase 5 never rendered.
+    The implementer used the dispatch's contingency correctly: the
+    minimal 64px img-with-fallback slot mirroring
+    `video-list-item.tsx` byte-for-byte, no other layout change.
+  * Video import/import-folder/delete mutations invalidate the new
+    thumbnail query family (one file beyond the literal checklist) —
+    ratified as in-scope: those mutations are exactly the writers of
+    `projects.thumbnail_path` (ADR-0017), and the phase DoD's live
+    check expects the card to update immediately after import; a
+    stale 30s window would fail it.
+  * Separate top-level query-key family `["project-thumbnails", id]`
+    — frequent project-list invalidations don't change thumbnails.
+  * `projects-page.test.tsx` mock widening (beyond the sanctioned
+    list) — accepted, same plumbing-only category as the sanctioned
+    `ipc-client.test.ts` widening; rows now call the hook.
+  * Default staleTime + invalidation (mirrors `useVideoAssets`).
+  * Render requires both fields non-null (backend sets both or
+    neither); Clapperboard placeholder icon (video-frame semantics;
+    `FolderOpen` is already the row's Open button).
+  * Hook in `use-projects.ts`; per-row internal fetch with the doc
+    comment amended the same way `video-list-item.tsx`'s is.
+* WP-3 quality gate (lead-verified, independently rerun): backend
+  unchanged and proven (`pytest` 450 passed); frontend `npm test`
+  766/766 (35 files, up from 745), `tsc -b` clean, Vite + Electron
+  builds pass, oxlint clean (pre-existing `button.tsx` warning only),
+  no jest-dom matchers in the new tests.
 
 Do not store permanent documentation here.
 
