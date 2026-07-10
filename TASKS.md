@@ -107,18 +107,18 @@ quality gates, commits, and merges before the next dispatch.
   round-trip (byte-for-byte against the real file), 404, null-content
   cases
 
-## WP-2: Derived-media cleanup (backend)
+## WP-2: Derived-media cleanup (backend) ✅
 
-* [ ] `cleanup_derived_media(video_id)` application helper: keep-set
+* [x] `cleanup_derived_media(video_id)` application helper: keep-set
   resolved from live `TtsOutput`/`RenderJob`/`Asset` rows; removes
   only superseded `tts/*.wav`, stray `*.stretched.wav`, prior-run
   `rendering/*.dub.wav` + `*.filter_complex`; best-effort
   log-and-swallow
-* [ ] `Settings.preserve_intermediate_media: bool = False`; cleanup
+* [x] `Settings.preserve_intermediate_media: bool = False`; cleanup
   skipped entirely when true
-* [ ] `RenderingWorker` invokes it after success persistence (never
+* [x] `RenderingWorker` invokes it after success persistence (never
   on failure/skip paths; a cleanup error never fails the stage)
-* [ ] Tests (this is the phase's highest-risk surface — ADR-0017
+* [x] Tests (this is the phase's highest-risk surface — ADR-0017
   Risks): live-referenced files survive EVERY cleanup scenario
   (dedicated disjointness proof), superseded orphans removed,
   preserve-flag skip, cleanup error swallowed with the stage still
@@ -174,10 +174,9 @@ quality gates, commits, and merges before the next dispatch.
   call (the `unlink` on the next line is skipped) — low likelihood,
   harmless (overwritten by `-y` on the next run), a `try/finally` would
   close the gap cleanly if this file is touched again.
-* [ ] (Phase 15) The original `tts/` WAV becomes an orphan once
-  `audio_alignment/` has the aligned copy — being resolved by this
-  phase's `cleanup_derived_media` (ADR-0017, WP-2); tick when WP-2
-  lands.
+* [x] (Phase 15) The original `tts/` WAV becomes an orphan once
+  `audio_alignment/` has the aligned copy — resolved by
+  `cleanup_derived_media` (ADR-0017, WP-2, `8a4126f`).
 
 ---
 
@@ -2305,6 +2304,41 @@ Phase 17 notes:
   clean, `mypy` the exact 18 pre-existing errors (182 files, zero
   new), `pytest` 439 passed (429 + 10; implementer ran twice, lead
   once more — no flakiness), `backend/data/` not recreated.
+* WP-2 reviewed and accepted (`8a4126f`). The dispatch hit a session
+  limit mid-work and recovered on resume (5/5 lifetime for this
+  recovery). This was the phase's highest-risk surface (file
+  deletion) and the review focused on the tests accordingly: the
+  disjointness proof seeds every live artifact class + every orphan
+  class in one tree and asserts byte-identical survival of the live
+  set with `removed=5 kept=0 failed=0`; the graceful-degrade proof
+  (a `TtsOutput` still pointing INTO `tts/` because alignment never
+  ran survives the `tts/*.wav` pattern) genuinely exercises the
+  keep-set-wins rule. Lead rulings on the eight judgment calls, all
+  ratified:
+  * `application/commands/media.py` placement — commands are named
+    per aggregate; cleanup is a write-side operation.
+  * The first worker→application import (`rendering_worker` →
+    `commands.media`) — inward-pointing, cycle-free (verified), and
+    ADR-0017 explicitly rules the worker invokes it.
+  * Sweep runs after the worker's own dub-WAV unlink (behaviorally
+    equivalent; this run's dub WAV isn't in the keep-set).
+  * The worker's own unconditional dub-WAV unlink is NOT gated by
+    `preserve_intermediate_media` — correct scope reading; the flag
+    gates the new helper only. If debugging ever needs this run's
+    dub WAV too, extend the flag then (noted, not built — YAGNI).
+  * Keep-set walks ALL transcripts (broader = strictly safer) and
+    matches multiple normalized path forms (over-matching can only
+    KEEP a file — the conservative direction).
+  * Symlinked candidates/dirs skipped outright (strictest reading of
+    "never follow symlinks"); bonus test proves an out-of-tree
+    symlink target is never touched.
+  * Failed-unlink warning logs the app-managed path (WP-1 ruling).
+  * Helper returns `None`, counts-only summary log.
+* WP-2 quality gate (lead-verified, independently rerun): `ruff`
+  clean, `mypy` the exact 18 pre-existing errors (184 files, zero
+  new), `pytest` 450 passed (439 + 11; implementer ran twice, lead
+  once more — no flakiness), `backend/data/` not recreated. The
+  Phase 15 orphaned-`tts/`-WAV Low Priority item is now resolved.
 
 Do not store permanent documentation here.
 
