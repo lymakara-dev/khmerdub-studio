@@ -144,20 +144,20 @@ quality gates, commits, and merges before the next dispatch.
   job/video failure, proof that a render re-run never touches
   `TtsOutput`/`Translation` rows
 
-## WP-3: Render-jobs read API, IPC, and Queue-page surface
+## WP-3: Render-jobs read API, IPC, and Queue-page surface ✅
 
-* [ ] `GET /jobs/{job_id}/render-jobs`: the job's render records
+* [x] `GET /jobs/{job_id}/render-jobs`: the job's render records
   (encoder, preset, `output_path`, `completed`,
   `render_duration_ms`, timestamps), `JOB_NOT_FOUND` on unknown id;
   metadata only, no base64 (ADR-0016)
-* [ ] IPC data proxy channel following the established `IPC_ROUTES`
+* [x] IPC data proxy channel following the established `IPC_ROUTES`
   pattern; preload exposure; Zod schema + renderer service
   (snake_case wire → camelCase)
-* [ ] Queue page: a completed job surfaces its latest render output
+* [x] Queue page: a completed job surfaces its latest render output
   (encoder, preset, duration, output path) — minimal display,
   follow existing Queue-page component patterns; richer export UX
   belongs to the future export-stage phase
-* [ ] Tests: API integration tests (real `TestClient`), IPC proxy
+* [x] Tests: API integration tests (real `TestClient`), IPC proxy
   tests, component tests — REMINDER: this repo has NO
   `@testing-library/jest-dom`; use native `getAttribute`/`!== null`
   assertions
@@ -2196,6 +2196,41 @@ Phase 16 notes:
   note: the omission and fallback tests assert real rendered-output
   properties (decoded-MP4 PCM windows, the persisted encoder) beyond
   their `caplog` lines — the Phase 15 non-tautology lesson is holding.
+* WP-3 reviewed and accepted (`94a558a`). Lead rulings on the six
+  reported judgment calls, all ratified:
+  * Query-side job-existence check (raising `JobNotFoundError` inside
+    `list_job_render_jobs`) over `/jobs/{id}/stages`' route-side
+    pre-check — the newer Phase 13 pattern the dispatch named governs;
+    both remain acceptable, new reads should prefer the query-side
+    shape.
+  * Order-insensitive API test assertions (by-encoder map + exact
+    shape set) instead of strict response order — two rows seeded in
+    the same timestamp tick tie on `created_at` and fall back to
+    random-UUID order; a strict-order assertion would reintroduce
+    exactly the polling-a-transient-state flakiness class Phase 6
+    documented. Creation-time ordering itself is repository-tested.
+  * Per-row fetch from inside `JobRow` (mounted only for completed
+    jobs) — `video-list-item.tsx`'s accepted per-row read posture; the
+    row's "purely presentational" doc comment amended the same way.
+  * "Latest" = `.at(-1)` of the creation-time-ordered list —
+    replacement persistence means one row in practice.
+  * Muted error line on fetch failure; nothing while loading or for
+    render-less completed jobs (which legitimately exist: any job
+    completed before Phase 16).
+  * `useJobRenderJobs(jobId | null)` null-disabled, symmetric with
+    `useJob`. Query key shares the jobs prefix so completion events
+    already invalidate it — no new invalidation wiring needed.
+  * Sanctioned `ipc-client.test.ts` mock widening (Phase 5 precedent)
+    used as anticipated; no other renderer test files touched beyond
+    WP-3's own surface.
+* WP-3 quality gate (lead-verified, independently rerun): backend
+  `ruff` clean, `mypy` the exact 18 pre-existing errors (182 files,
+  zero new — the new API test file deliberately avoids the
+  `response.json()` no-any-return idiom), `pytest` 429 passed (425 +
+  4); frontend `npm test` 745/745 (34 files), `tsc -b` clean, Vite +
+  Electron builds pass, oxlint clean (pre-existing `button.tsx`
+  warning only). Verified no jest-dom matchers anywhere in the new
+  test files.
 
 Do not store permanent documentation here.
 
