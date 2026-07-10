@@ -249,6 +249,19 @@ class Scheduler:
             self._event_bus.publish(
                 "stage.completed", {"jobId": str(current.id), "stage": stage.value}
             )
+            if stage is Stage.EXPORT:
+                # The export stage completing means the dubbed deliverable
+                # set is fully materialized — part 20's `render.completed`
+                # SSE event, emitted scheduler-side (ADR-0018: NOT via a
+                # StageContext seam; ADR-0016's reasoning stands). The
+                # video id comes from the Job row already in hand.
+                self._event_bus.publish(
+                    "render.completed",
+                    {
+                        "jobId": str(current.id),
+                        "videoId": str(current.video_id),
+                    },
+                )
             self._publish_progress(current)
 
             upcoming = next_stage(stage)

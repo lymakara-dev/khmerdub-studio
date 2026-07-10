@@ -17,11 +17,20 @@ class ErrorClass(StrEnum):
 # RENDER_FAILED is explicitly non-retryable (ADR-0016): the worker's
 # in-encode NVENC→libx264 fallback already absorbs the transient GPU
 # class, so what remains is deterministic and would loop uselessly.
+# EXPORT_FAILED is likewise non-retryable (ADR-0018): subtitle
+# generation is deterministic text generation — a retry would only
+# rebuild the same failing output.
 _RETRYABLE_ERROR_CODES: frozenset[str] = frozenset(
     {"NETWORK_ERROR", "RATE_LIMITED", "TIMEOUT", "PROVIDER_UNAVAILABLE"}
 )
 _NON_RETRYABLE_ERROR_CODES: frozenset[str] = frozenset(
-    {"INVALID_MEDIA", "CONFIGURATION_ERROR", "SOURCE_FILE_MISSING", "RENDER_FAILED"}
+    {
+        "INVALID_MEDIA",
+        "CONFIGURATION_ERROR",
+        "SOURCE_FILE_MISSING",
+        "RENDER_FAILED",
+        "EXPORT_FAILED",
+    }
 )
 
 

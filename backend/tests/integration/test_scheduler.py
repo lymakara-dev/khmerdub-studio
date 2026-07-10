@@ -243,6 +243,87 @@ def test_full_pipeline_run_persists_every_stage_and_completes(
     assert event_names.count("stage.completed") == len(STAGE_ORDER)
 
 
+def test_scheduler_emits_render_completed_once_on_export_stage_success(
+    tmp_path: Path,
+) -> None:
+    """A full run emits ``render.completed`` exactly once, with the payload.
+
+    Race-free (Phase 6's lesson): the test waits on the
+    ``render.completed`` event itself, then on the terminal
+    ``job.completed`` — after which no further stage can emit — before
+    asserting the exactly-once count. Exactly one emission across nine
+    successful stages also proves the eight non-export completions never
+    trigger it.
+    """
+    video_id = _seed_video(tmp_path)
+    job = _make_waiting_job(video_id)
+    scheduler, events = _make_scheduler()
+
+    async def scenario() -> None:
+        async def body() -> None:
+            await scheduler.wake()
+            await _wait_until(
+                lambda: any(event.name == "render.completed" for event in events)
+            )
+            await _wait_until(
+                lambda: any(event.name == "job.completed" for event in events)
+            )
+
+        await _run_scheduler(scheduler, body)
+
+    asyncio.run(scenario())
+
+    render_completed = [
+        event for event in events if event.name == "render.completed"
+    ]
+    assert len(render_completed) == 1
+    assert render_completed[0].payload == {
+        "jobId": str(job.id),
+        "videoId": str(video_id),
+    }
+    # emitted at export-stage completion, i.e. before the job's terminal event
+    event_names = [event.name for event in events]
+    assert event_names.index("render.completed") < event_names.index(
+        "job.completed"
+    )
+
+
+def test_scheduler_never_emits_render_completed_when_export_stage_fails(
+    tmp_path: Path,
+) -> None:
+    """A failing export stage produces no ``render.completed`` event."""
+    video_id = _seed_video(tmp_path)
+    with session_scope() as session:
+        job = SqliteJobRepository(session).save(
+            Job(
+                video_id=video_id,
+                status=JobStatus.WAITING.value,
+                stage=Stage.EXPORT.value,
+                priority=int(Priority.NORMAL),
+            )
+        )
+    registry = default_stage_registry()
+    registry.register(_AlwaysFailWorker(Stage.EXPORT, "EXPORT_FAILED"))
+    scheduler, events = _make_scheduler(registry=registry)
+
+    async def scenario() -> None:
+        async def body() -> None:
+            await scheduler.wake()
+            await _wait_until(
+                lambda: any(event.name == "job.failed" for event in events)
+            )
+
+        await _run_scheduler(scheduler, body)
+
+    asyncio.run(scenario())
+
+    final = _get_job(job.id)
+    assert final.status == JobStatus.FAILED.value
+    assert final.error_code == "EXPORT_FAILED"
+    assert final.retry_count == 0  # EXPORT_FAILED is non-retryable (ADR-0018)
+    assert not any(event.name == "render.completed" for event in events)
+
+
 def test_scheduler_selects_highest_priority_job_first(tmp_path: Path) -> None:
     """With one AI slot, the higher-priority waiting job starts first."""
     video_id = _seed_video(tmp_path)

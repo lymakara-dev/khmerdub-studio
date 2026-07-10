@@ -63,6 +63,10 @@ def _isolated_process_settings(
         lambda: isolated_settings,
     )
     monkeypatch.setattr(
+        "backend.app.workers.export_worker.get_settings",
+        lambda: isolated_settings,
+    )
+    monkeypatch.setattr(
         "backend.app.application.commands.media.get_settings",
         lambda: isolated_settings,
     )

@@ -71,6 +71,7 @@ from backend.app.providers.translation import TranslationProvider
 from backend.app.providers.tts import SynthesizedAudio, TTSProvider
 from backend.app.workers.audio_alignment_worker import AudioAlignmentWorker
 from backend.app.workers.context import StageContext
+from backend.app.workers.export_worker import ExportWorker
 from backend.app.workers.extract_audio_worker import ExtractAudioWorker
 from backend.app.workers.rendering_worker import RenderingWorker
 from backend.app.workers.speaker_detection_worker import SpeakerDetectionWorker
@@ -2618,3 +2619,363 @@ def test_rendering_worker_skip_path_never_sweeps_derived_media(
     assert _list_render_jobs(job_id) == []
     for orphan in orphans:
         assert orphan.is_file(), f"orphan {orphan.name} was swept on a skip run"
+
+
+# -- ExportWorker (Phase 18 WP-1, ADR-0018) -----------------------------------
+
+_KHMER_HELLO = "ជំរាបសួរ"  # "hello"
+_KHMER_WORLD = "ពិភពលោក"  # "world"
+
+_SUBTITLE_FILENAMES = frozenset(
+    {
+        "original.srt",
+        "original.vtt",
+        "khmer.srt",
+        "khmer.vtt",
+        "bilingual.srt",
+        "bilingual.vtt",
+    }
+)
+
+_DEFAULT_EXPORT_SEGMENTS: list[tuple[int, int, str]] = [
+    (0, 1_000, "hello"),
+    (1_000, 2_500, "world"),
+]
+
+
+def _seed_export_video(
+    tmp_path: Path, segments: list[tuple[int, int, str]]
+) -> tuple[UUID, UUID, UUID]:
+    """Seed a video + export-stage job + transcript, returning their ids."""
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec="aac")
+    job_id = _seed_job(video_id, stage=Stage.EXPORT)
+    transcript_id = _seed_transcript(video_id, segments)
+    return video_id, job_id, transcript_id
+
+
+def _seed_export_translation(
+    transcript_id: UUID, segment_id: UUID, source_text: str, translated_text: str
+) -> None:
+    """Persist one Translation row (real Khmer text) for a segment."""
+    with session_scope() as session:
+        SqliteTranslationRepository(session).save(
+            Translation(
+                transcript_id=transcript_id,
+                segment_id=segment_id,
+                source_text=source_text,
+                translated_text=translated_text,
+                provider="fake-translation",
+            )
+        )
+
+
+def _seed_fully_translated_export_video(
+    tmp_path: Path,
+) -> tuple[UUID, UUID, UUID]:
+    """Seed the default two-segment export fixture with both segments translated."""
+    video_id, job_id, transcript_id = _seed_export_video(
+        tmp_path, _DEFAULT_EXPORT_SEGMENTS
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    _seed_export_translation(transcript_id, segments[0].id, "hello", _KHMER_HELLO)
+    _seed_export_translation(transcript_id, segments[1].id, "world", _KHMER_WORLD)
+    return video_id, job_id, transcript_id
+
+
+def _run_export_worker(job_id: UUID) -> tuple[StageResult, list[float]]:
+    """Run the worker recording every progress call."""
+    progress_calls: list[float] = []
+    context = StageContext(
+        job_id=job_id,
+        stage=Stage.EXPORT,
+        attempt=1,
+        report_progress=progress_calls.append,
+        is_cancelled=lambda: False,
+    )
+    result = asyncio.run(ExportWorker().run(context))
+    return result, progress_calls
+
+
+def _list_subtitle_assets(video_id: UUID) -> list[Asset]:
+    """Return the video's persisted ``subtitle`` asset rows."""
+    with session_scope() as session:
+        return [
+            asset
+            for asset in SqliteVideoRepository(session).list_assets(video_id)
+            if asset.asset_type == "subtitle"
+        ]
+
+
+def _export_media_dir(tmp_path: Path, video_id: UUID) -> Path:
+    """Return the per-video export media directory under the test data dir."""
+    return tmp_path / "data" / "media" / str(video_id) / "export"
+
+
+def test_export_worker_writes_six_subtitle_files_and_asset_rows(
+    tmp_path: Path, database: Settings
+) -> None:
+    """The success path: six files, six subtitle Asset rows, real Khmer text.
+
+    Non-tautological on content: every assertion reads the files back
+    from disk — mode-correct text (Khmer never leaks into ``original``,
+    the original text never leaks into ``khmer``), format-correct
+    timestamps (SRT comma / VTT period), the ``WEBVTT`` header, bilingual
+    two-line cues, and no UTF-8 BOM in the leading bytes.
+    """
+    video_id, job_id, _transcript_id = _seed_fully_translated_export_video(tmp_path)
+
+    result, progress_calls = _run_export_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert progress_calls[0] == 0.0
+    assert progress_calls[-1] == 1.0
+    assert progress_calls == sorted(progress_calls)
+    # coarse milestones: files written, validated
+    assert {0.6, 0.8}.issubset(set(progress_calls))
+
+    export_dir = _export_media_dir(tmp_path, video_id)
+    assert {path.name for path in export_dir.iterdir()} == set(_SUBTITLE_FILENAMES)
+
+    original_srt = (export_dir / "original.srt").read_text(encoding="utf-8")
+    khmer_srt = (export_dir / "khmer.srt").read_text(encoding="utf-8")
+    bilingual_srt = (export_dir / "bilingual.srt").read_text(encoding="utf-8")
+    khmer_vtt = (export_dir / "khmer.vtt").read_text(encoding="utf-8")
+
+    assert "hello" in original_srt
+    assert "world" in original_srt
+    assert _KHMER_HELLO not in original_srt
+    assert _KHMER_HELLO in khmer_srt
+    assert _KHMER_WORLD in khmer_srt
+    assert "hello" not in khmer_srt
+    assert f"hello\n{_KHMER_HELLO}" in bilingual_srt  # two-line bilingual cue
+    assert "00:00:01,000 --> 00:00:02,500" in khmer_srt  # SRT comma
+    assert khmer_vtt.startswith("WEBVTT\n")
+    assert "00:00:01.000 --> 00:00:02.500" in khmer_vtt  # VTT period
+    assert _KHMER_HELLO in khmer_vtt
+    # UTF-8 without BOM (ADR-0018 Risks), asserted on the raw bytes
+    for name in _SUBTITLE_FILENAMES:
+        assert not (export_dir / name).read_bytes().startswith(b"\xef\xbb\xbf")
+
+    assets = _list_subtitle_assets(video_id)
+    assert len(assets) == 6
+    assert {Path(asset.file_path).name for asset in assets} == set(
+        _SUBTITLE_FILENAMES
+    )
+    for asset in assets:
+        assert asset.asset_type == "subtitle"
+        assert Path(asset.file_path).is_file()
+        assert str(database.data_directory) in asset.file_path
+
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata == {
+        "subtitle_file_count": 6,
+        "cue_count": 2,
+        "untranslated_segment_count": 0,
+    }
+
+
+def test_export_worker_rerun_replaces_prior_subtitle_assets(
+    tmp_path: Path,
+) -> None:
+    """Replacement posture: a re-run leaves exactly six rows, stale files gone.
+
+    A pre-existing subtitle Asset row (a legacy filename the new set does
+    not reuse) is deleted along with its file on the first run; the
+    second run replaces the first run's six rows with six fresh ones
+    pointing at the same canonical paths.
+    """
+    video_id, job_id, _transcript_id = _seed_fully_translated_export_video(tmp_path)
+    export_dir = _export_media_dir(tmp_path, video_id)
+    export_dir.mkdir(parents=True, exist_ok=True)
+    legacy_file = export_dir / "legacy.srt"
+    legacy_file.write_text("stale", encoding="utf-8")
+    with session_scope() as session:
+        SqliteVideoRepository(session).save_asset(
+            Asset(
+                video_id=video_id,
+                asset_type="subtitle",
+                file_path=str(legacy_file),
+            )
+        )
+
+    first_result, _calls = _run_export_worker(job_id)
+
+    assert first_result.outcome is StageOutcome.COMPLETED
+    first_assets = _list_subtitle_assets(video_id)
+    assert len(first_assets) == 6
+    assert not legacy_file.exists()  # stale row's file removed best-effort
+    assert all(
+        Path(asset.file_path).name != "legacy.srt" for asset in first_assets
+    )
+
+    second_result, _calls = _run_export_worker(job_id)
+
+    assert second_result.outcome is StageOutcome.COMPLETED
+    second_assets = _list_subtitle_assets(video_id)
+    assert len(second_assets) == 6
+    assert {asset.id for asset in second_assets}.isdisjoint(
+        {asset.id for asset in first_assets}
+    )
+    assert {asset.file_path for asset in second_assets} == {
+        asset.file_path for asset in first_assets
+    }
+    for asset in second_assets:
+        assert Path(asset.file_path).is_file()
+
+
+def test_export_worker_untranslated_segment_degrades_with_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A translation-less segment keeps its original text in khmer/bilingual.
+
+    Non-tautological beyond the log lines: the khmer-mode FILE genuinely
+    contains the untranslated segment's original text (and the translated
+    segment's Khmer), and exactly ONE warning fires per affected mode run
+    (khmer + bilingual = two, never one for the original mode).
+    """
+    video_id, job_id, transcript_id = _seed_export_video(
+        tmp_path, _DEFAULT_EXPORT_SEGMENTS
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    _seed_export_translation(transcript_id, segments[0].id, "hello", _KHMER_HELLO)
+    # segments[1] ("world") deliberately left untranslated
+
+    with caplog.at_level(logging.WARNING):
+        result, _progress_calls = _run_export_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    export_dir = _export_media_dir(tmp_path, video_id)
+    khmer_srt = (export_dir / "khmer.srt").read_text(encoding="utf-8")
+    bilingual_srt = (export_dir / "bilingual.srt").read_text(encoding="utf-8")
+    assert _KHMER_HELLO in khmer_srt
+    assert "world" in khmer_srt  # the degrade: original text stands in
+    assert _KHMER_WORLD not in khmer_srt
+    # the degraded bilingual cue is the single original line, not doubled
+    assert "00:00:01,000 --> 00:00:02,500\nworld\n" in bilingual_srt
+    assert "world\nworld" not in bilingual_srt
+
+    degrade_warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if "no translation" in record.getMessage()
+    ]
+    assert len(degrade_warnings) == 2  # one per affected mode run
+    assert any("khmer mode" in message for message in degrade_warnings)
+    assert any("bilingual mode" in message for message in degrade_warnings)
+    assert not any("original mode" in message for message in degrade_warnings)
+
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata["untranslated_segment_count"] == 1
+    assert metadata["subtitle_file_count"] == 6
+
+
+def test_export_worker_skips_when_no_transcript(tmp_path: Path) -> None:
+    """A video with no transcript completes as a logged no-op, nothing persisted."""
+    source = tmp_path / "silent.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec=None)
+    job_id = _seed_job(video_id, stage=Stage.EXPORT)
+
+    result, progress_calls = _run_export_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert progress_calls[-1] == 1.0
+    assert _list_subtitle_assets(video_id) == []
+    assert not _export_media_dir(tmp_path, video_id).exists()
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata == {"subtitle_file_count": 0}
+
+
+def test_export_worker_skips_when_transcript_has_zero_segments(
+    tmp_path: Path,
+) -> None:
+    """A transcript with zero segments completes with nothing generated."""
+    video_id, job_id, _transcript_id = _seed_export_video(tmp_path, [])
+
+    result, _progress_calls = _run_export_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert _list_subtitle_assets(video_id) == []
+    assert not _export_media_dir(tmp_path, video_id).exists()
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata == {"subtitle_file_count": 0}
+
+
+def test_export_worker_validation_failure_persists_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A validation failure reports EXPORT_FAILED with zero rows persisted.
+
+    Forcing the SRT builder to emit empty documents trips the non-empty
+    check; all-or-nothing means no new rows AND the video's prior
+    canonical subtitle set (row + file) survives untouched — the
+    delete-then-insert never began.
+    """
+    video_id, job_id, _transcript_id = _seed_fully_translated_export_video(tmp_path)
+    prior_file = tmp_path / "prior.srt"
+    prior_file.write_text("the prior canonical set", encoding="utf-8")
+    with session_scope() as session:
+        prior_asset = SqliteVideoRepository(session).save_asset(
+            Asset(
+                video_id=video_id,
+                asset_type="subtitle",
+                file_path=str(prior_file),
+            )
+        )
+    monkeypatch.setattr(
+        "backend.app.workers.export_worker.build_srt", lambda _cues: ""
+    )
+
+    result, _progress_calls = _run_export_worker(job_id)
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "EXPORT_FAILED"
+    assert result.error_message is not None
+    assert "empty" in result.error_message
+    surviving = _list_subtitle_assets(video_id)
+    assert [asset.id for asset in surviving] == [prior_asset.id]
+    assert prior_file.is_file()
+
+
+def test_export_worker_non_monotonic_segments_fail_validation(
+    tmp_path: Path,
+) -> None:
+    """Out-of-order segment start times trip the monotonic cue check.
+
+    A genuine (unmocked) validation failure: the transcript's sequence
+    order disagrees with its timestamps, so every generated file carries
+    non-monotonic cue starts — EXPORT_FAILED, nothing persisted.
+    """
+    video_id, job_id, transcript_id = _seed_export_video(
+        tmp_path, [(1_000, 2_000, "late first"), (0, 500, "early second")]
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    _seed_export_translation(
+        transcript_id, segments[0].id, "late first", _KHMER_HELLO
+    )
+    _seed_export_translation(
+        transcript_id, segments[1].id, "early second", _KHMER_WORLD
+    )
+
+    result, _progress_calls = _run_export_worker(job_id)
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "EXPORT_FAILED"
+    assert result.error_message is not None
+    assert "non-monotonic" in result.error_message
+    assert _list_subtitle_assets(video_id) == []
+
+
+def test_export_worker_fails_when_job_record_missing() -> None:
+    """A job id with no Job row fails with ``INVALID_MEDIA``."""
+    missing_job_id = uuid4()
+
+    result, _progress_calls = _run_export_worker(missing_job_id)
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "INVALID_MEDIA"

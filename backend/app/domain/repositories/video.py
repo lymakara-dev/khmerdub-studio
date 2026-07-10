@@ -40,3 +40,15 @@ class VideoRepository(ABC):
     @abstractmethod
     def list_assets(self, video_id: UUID) -> list[Asset]:
         """Return a video's generated assets ordered by creation time."""
+
+    @abstractmethod
+    def delete_subtitle_assets_for_video(self, video_id: UUID) -> None:
+        """Bulk-delete every ``subtitle`` asset row belonging to a video.
+
+        The narrow delete backing the ``ExportWorker``'s replacement
+        persistence (ADR-0018; the same posture as Phase 13's
+        ``delete_tts_outputs_for_transcript`` and Phase 16's
+        ``delete_render_jobs_for_job``): only the video's subtitle asset
+        rows are removed — never other asset types, the video, or its
+        files. A no-op when the video has no subtitle assets.
+        """

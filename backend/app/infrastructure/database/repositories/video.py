@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from backend.app.domain.entities.video import Asset, Video
 from backend.app.domain.repositories.video import VideoRepository
@@ -123,3 +123,21 @@ class SqliteVideoRepository(SqliteRepository, VideoRepository):
             .order_by(models.Asset.created_at, models.Asset.id)
         )
         return [_asset_to_domain(model) for model in self._session.scalars(statement)]
+
+    def delete_subtitle_assets_for_video(self, video_id: UUID) -> None:
+        """Bulk-delete every ``subtitle`` asset row belonging to a video.
+
+        The narrow delete backing the ``ExportWorker``'s replacement
+        persistence (ADR-0018; the same posture as Phase 13's
+        ``delete_tts_outputs_for_transcript`` and Phase 16's
+        ``delete_render_jobs_for_job``): only the video's subtitle asset
+        rows are removed — never other asset types, the video, or its
+        files. A no-op when the video has no subtitle assets.
+        """
+        self._session.execute(
+            delete(models.Asset).where(
+                models.Asset.video_id == video_id,
+                models.Asset.asset_type == "subtitle",
+            )
+        )
+        self._session.flush()
