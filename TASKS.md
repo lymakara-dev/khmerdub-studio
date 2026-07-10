@@ -2389,17 +2389,20 @@ Phase 17 notes:
   stray `.stretched.wav`, and prior-run dub diagnostics were all
   removed — the ADR-0017 keep-set guarantees hold in a fresh
   non-test environment.
-* **The no-Export-phase roadmap question REMAINS OPEN and is
-  re-surfaced to the user at this closure** (first raised at Phase 16
-  closure, still undecided): ROADMAP.md v2.0 has no Export phase, yet
-  the `export` stage (the last remaining no-op of ADR-0008's 9),
-  IMPLEMENTATION_SPEC's Export deliverables (MOV/MKV/WAV/MP3/SRT/
-  VTT), and everything Phases 16–17 deferred to "the future
-  export-stage phase" (subtitle generation, `render.completed` SSE,
-  export UX — for which an empty scaffolded ExportPage already
-  exists) need an owning phase. Phase 18 (Settings & Provider
-  Management) is likely independent of this too, but the question
-  should not survive a third closure unanswered.
+* **The no-Export-phase roadmap question is RESOLVED** (first raised
+  at Phase 16 closure, decided by the user at Phase 17 closure via
+  AskUserQuestion): a new **Phase 18 — Export** was inserted into
+  ROADMAP.md, shifting the later phases down by one (Settings &
+  Provider Management → 19, Performance Optimization → 20, Testing →
+  21, Plugin System → 22, Packaging → 23, Documentation → 24, Release
+  Candidate → 25). Everything Phases 16–17 deferred to "the future
+  export-stage phase" — the `export` stage worker (the last remaining
+  no-op of ADR-0008's 9), MOV/MKV/WAV/MP3/SRT/VTT formats, subtitle
+  generation, `render.completed` SSE, and the export UX (the empty
+  scaffolded ExportPage) — now has its owning phase. Notes written
+  before 2026-07-10 that reference "Phase 18 Settings", "Phase 19
+  Performance Optimization", or "Phase 22 Packaging" use the
+  pre-insertion numbering.
 
 Do not store permanent documentation here.
 
@@ -2407,7 +2410,9 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 18 — Settings & Provider Management** (per `ROADMAP.md` v2.0)
+**Phase 18 — Export** (inserted into `ROADMAP.md` on 2026-07-10 by user
+decision, resolving the no-Export-phase gap ADR-0016 surfaced; phases
+after 17 shifted down by one)
 
 Do not begin this phase until Phase 17 is complete.
 

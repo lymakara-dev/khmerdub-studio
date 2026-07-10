@@ -42,13 +42,14 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 15    | Audio Synchronization          | ✅ Complete    |
 | 16    | Rendering Pipeline             | ✅ Complete    |
 | 17    | Asset Management               | ✅ Complete    |
-| 18    | Settings & Provider Management | ⬜ Not Started |
-| 19    | Performance Optimization       | ⬜ Not Started |
-| 20    | Testing & Quality Assurance    | ⬜ Not Started |
-| 21    | Plugin System                  | ⬜ Not Started |
-| 22    | Packaging & Auto Update        | ⬜ Not Started |
-| 23    | Documentation Finalization     | ⬜ Not Started |
-| 24    | Release Candidate              | ⬜ Not Started |
+| 18    | Export                         | ⬜ Not Started |
+| 19    | Settings & Provider Management | ⬜ Not Started |
+| 20    | Performance Optimization       | ⬜ Not Started |
+| 21    | Testing & Quality Assurance    | ⬜ Not Started |
+| 22    | Plugin System                  | ⬜ Not Started |
+| 23    | Packaging & Auto Update        | ⬜ Not Started |
+| 24    | Documentation Finalization     | ⬜ Not Started |
+| 25    | Release Candidate              | ⬜ Not Started |
 
 ---
 
@@ -56,13 +57,19 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 18 — Settings & Provider Management**
+**Phase 18 — Export**
 
 Status
 
 ⬜ Not Started
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
+
+(Phase 18 — Export was inserted on 2026-07-10 by user decision, resolving
+the gap ADR-0016 surfaced: the original v2.0 table had no Export phase.
+Phases after 17 shifted down by one — references to "Phase 18 Settings",
+"Phase 19 Performance Optimization", or "Phase 22 Packaging" in notes
+written before this date use the pre-insertion numbering.)
 
 ---
 
@@ -401,7 +408,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 18 — Settings & Provider Management**
+**Phase 18 — Export**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 
