@@ -43,3 +43,10 @@ def test_settings_default_mms_tts_configuration() -> None:
 
     assert settings.mms_tts_model == "facebook/mms-tts-khm"
     assert settings.mms_tts_device == "auto"
+
+
+def test_settings_default_preserve_intermediate_media_is_false() -> None:
+    """Derived-media cleanup runs by default; preserving is opt-in (ADR-0017)."""
+    settings = Settings()
+
+    assert settings.preserve_intermediate_media is False

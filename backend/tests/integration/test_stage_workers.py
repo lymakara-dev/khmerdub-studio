@@ -2501,3 +2501,120 @@ def test_rendering_worker_fails_when_job_record_missing() -> None:
     assert result.outcome is StageOutcome.FAILED
     assert result.error_code == "INVALID_MEDIA"
     assert _list_render_jobs(missing_job_id) == []
+
+
+# -- RenderingWorker + cleanup_derived_media (Phase 17 WP-2, ADR-0017) -------
+
+
+def _plant_derived_media_orphans(
+    tmp_path: Path, video_id: UUID, *, tts_name: str
+) -> list[Path]:
+    """Plant prior-run orphans under the video's media dir before a render."""
+    media_dir = tmp_path / "data" / "media" / str(video_id)
+    (media_dir / "tts").mkdir(parents=True, exist_ok=True)
+    (media_dir / "rendering").mkdir(parents=True, exist_ok=True)
+    orphans = [
+        media_dir / "tts" / tts_name,
+        media_dir / "rendering" / f"{uuid4()}.dub.wav",
+        media_dir / "rendering" / f"{uuid4()}.filter_complex",
+    ]
+    for orphan in orphans:
+        orphan.write_bytes(b"orphan-bytes")
+    return orphans
+
+
+def test_rendering_worker_success_sweeps_superseded_derived_media(
+    tmp_path: Path,
+    make_sample_video: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The success path invokes cleanup_derived_media after persistence.
+
+    A superseded ``tts/`` WAV (named for the real segment, as the tts
+    stage would have) plus a prior run's rendering diagnostics all
+    disappear after a successful render, while every live-referenced
+    file — the current TtsOutput WAV and the just-persisted MP4 —
+    survives.
+    """
+    _force_libx264(monkeypatch)
+    video_id, job_id, transcript_id = _seed_rendering_video(
+        tmp_path, make_sample_video, [(0, 800, "hello")], real_duration_s=1.0
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    _translation, tts_output = _seed_rendering_tts_output(
+        transcript_id, segments[0].id, tmp_path, duration_ms=700, label="hello"
+    )
+    orphans = _plant_derived_media_orphans(
+        tmp_path, video_id, tts_name=f"{segments[0].id}.wav"
+    )
+
+    result, _progress_calls = _run_rendering_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    for orphan in orphans:
+        assert not orphan.exists(), f"orphan {orphan.name} survived a success run"
+    # live-referenced files survive the sweep
+    assert Path(tts_output.audio_path).is_file()
+    rows = _list_render_jobs(job_id)
+    assert len(rows) == 1
+    assert Path(rows[0].output_path).is_file()
+
+
+def test_rendering_worker_failure_path_never_sweeps_derived_media(
+    tmp_path: Path,
+    make_sample_video: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A FAILED render must not clean: prior-run orphans all survive.
+
+    Reuses the genuine validation-failure scenario (Video row claims
+    1000 ms, real file lasts 3000 ms) — cleanup is a success-path-only
+    invocation (ADR-0017), and a failed run's own diagnostics must stay
+    (ADR-0016).
+    """
+    _force_libx264(monkeypatch)
+    video_id, job_id, transcript_id = _seed_rendering_video(
+        tmp_path,
+        make_sample_video,
+        [(0, 800, "hello")],
+        real_duration_s=3.0,
+        row_duration_ms=1_000,
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    _seed_rendering_tts_output(
+        transcript_id, segments[0].id, tmp_path, duration_ms=700, label="hello"
+    )
+    orphans = _plant_derived_media_orphans(
+        tmp_path, video_id, tts_name=f"{segments[0].id}.wav"
+    )
+
+    result, _progress_calls = _run_rendering_worker(job_id)
+
+    assert result.outcome is StageOutcome.FAILED
+    for orphan in orphans:
+        assert orphan.is_file(), f"orphan {orphan.name} was swept on a FAILED run"
+    # this run's own dub WAV diagnostics are also preserved (ADR-0016)
+    rendering_dir = _rendering_media_dir(tmp_path, video_id)
+    assert (rendering_dir / f"{job_id}.dub.wav").is_file()
+
+
+def test_rendering_worker_skip_path_never_sweeps_derived_media(
+    tmp_path: Path,
+) -> None:
+    """A skipped (no-transcript) run must not clean: orphans all survive."""
+    source = tmp_path / "silent.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec=None)
+    job_id = _seed_job(video_id, stage=Stage.RENDERING)
+    orphans = _plant_derived_media_orphans(
+        tmp_path, video_id, tts_name="superseded.wav"
+    )
+
+    result, _progress_calls = _run_rendering_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED  # the skip no-op
+    assert _list_render_jobs(job_id) == []
+    for orphan in orphans:
+        assert orphan.is_file(), f"orphan {orphan.name} was swept on a skip run"

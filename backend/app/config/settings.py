@@ -84,6 +84,15 @@ class Settings(BaseSettings):
     mms_tts_model: str = "facebook/mms-tts-khm"
     mms_tts_device: str = "auto"
 
+    # Derived-media cleanup (ADR-0017, Phase 17): when true, the
+    # post-render ``cleanup_derived_media`` pass is skipped entirely —
+    # superseded ``tts/`` WAVs, stray ``.stretched.wav`` files, and
+    # prior-run rendering diagnostics are all preserved for debugging
+    # (part 09's "unless debugging is enabled"). Env-configurable via
+    # ``KHMERDUB_PRESERVE_INTERMEDIATE_MEDIA`` like every other setting;
+    # no UI surface (the Settings phase owns that).
+    preserve_intermediate_media: bool = False
+
     @model_validator(mode="after")
     def resolve_database_url(self) -> Self:
         """Derive the default SQLite URL from the configured data directory."""

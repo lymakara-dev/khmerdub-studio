@@ -32,9 +32,14 @@ small sources).
 
 Temporary files (the mixed dub WAV and its filter script) are removed
 on success and preserved on failure for diagnostics (ADR-0016 / the
-rendering spec's cleanup policy). ``report_progress`` emits coarse
-milestones (mix complete, encode complete, validated) — parsing
-ffmpeg's ``-progress`` stream is deferred (ADR-0016).
+rendering spec's cleanup policy). After its success persistence the
+worker additionally invokes ``cleanup_derived_media`` (ADR-0017, Phase
+17): a best-effort, keep-set-guarded sweep of the video's superseded
+``tts/`` WAVs, stray ``.stretched.wav`` files, and prior-run rendering
+diagnostics — never on failure or skip paths, and never a stage
+failure. ``report_progress`` emits coarse milestones (mix complete,
+encode complete, validated) — parsing ffmpeg's ``-progress`` stream is
+deferred (ADR-0016).
 
 DB work and the blocking ffmpeg subprocess calls are bridged through
 ``asyncio.to_thread`` like every other real worker.
@@ -48,6 +53,7 @@ from functools import partial
 from pathlib import Path
 from uuid import UUID
 
+from backend.app.application.commands.media import cleanup_derived_media
 from backend.app.config.settings import get_settings
 from backend.app.domain.entities.job import RenderJob
 from backend.app.domain.entities.transcript import TranscriptSegment
@@ -397,6 +403,19 @@ class RenderingWorker(StageWorker):
         # Success: remove the intermediate dub WAV (its filter script was
         # already removed by the successful mix).
         await asyncio.to_thread(partial(dub_path.unlink, missing_ok=True))
+        # Derived-media sweep (ADR-0017): superseded tts/ WAVs, stray
+        # .stretched.wav files, prior-run rendering diagnostics. Success
+        # path only — never on failure or skip paths. The helper is
+        # best-effort and never raises; this guard keeps even an
+        # unexpected error from ever failing the stage.
+        try:
+            await asyncio.to_thread(cleanup_derived_media, video_id)
+        except Exception:  # noqa: BLE001 - cleanup must never fail the stage
+            LOGGER.exception(
+                "Derived-media cleanup unexpectedly raised for video %s; "
+                "rendering stage result unaffected",
+                video_id,
+            )
 
         context.report_progress(1.0)
         LOGGER.info(

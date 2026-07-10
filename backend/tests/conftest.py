@@ -62,6 +62,10 @@ def _isolated_process_settings(
         "backend.app.workers.rendering_worker.get_settings",
         lambda: isolated_settings,
     )
+    monkeypatch.setattr(
+        "backend.app.application.commands.media.get_settings",
+        lambda: isolated_settings,
+    )
 
 
 @pytest.fixture
