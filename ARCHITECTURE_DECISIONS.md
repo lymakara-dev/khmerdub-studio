@@ -2882,11 +2882,167 @@ production)
 
 ---
 
+# ADR-0019
+
+Title
+
+Settings & Provider Management: Whitelisted DB Overrides Applied at
+Startup, Provider Health API, and the Settings Page
+
+Date
+
+2026-07-10
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 19 (post-insertion numbering) covers IMPLEMENTATION_SPEC's
+Settings phase (Providers, Queue, Rendering, Theme, Keyboard
+shortcuts; DoD "Settings persist"), part 20's `GET/PATCH /settings`,
+`GET /providers`, `GET /providers/health`, `POST /providers/test`,
+and `settings:get`/`settings:update` IPC commands, and part 21's
+Settings tabs (General/Appearance/Providers/Queue/Rendering/
+Advanced).
+
+Verified directly: the Phase 4 `settings` table + repository (scoped
+key/value/value_type, upsert semantics) exist with no writer; every
+provider already implements `health_check()` (part 08, built in
+Phases 9–13) with lazy model loading; the env-based pydantic
+`Settings` is process-cached (`get_settings()`) and consumed either
+at startup construction (queue engine's RetryPolicy/concurrency) or
+lazily by workers — there is no re-read seam mid-process.
+
+---
+
+## Decision
+
+**Whitelisted, typed DB overrides — applied ONCE at startup.** A
+settings registry (code, not schema) declares which `Settings` fields
+are user-tunable, each with key, type, and validation derived from
+the pydantic field: the queue tuning fields (`queue_max_retries`,
+`queue_ai_concurrency`, `queue_render_concurrency`), provider model/
+device fields (`whisper_model`, `whisper_device`,
+`ollama_translation_model`, `ollama_refinement_model`,
+`ollama_host`, `mms_tts_model`, `mms_tts_device`),
+`preserve_intermediate_media`, and a new frontend-only `ui_theme`
+(`light`/`dark`/`system`, default `system`). At backend startup,
+global-scope DB rows for whitelisted keys are validated and applied
+onto the process-wide `Settings` object BEFORE the engine or any
+provider is constructed. Precedence: pydantic defaults < DB override
+< environment variable (an explicitly set env var is operator intent
+and wins; detected via `Settings.model_fields_set`). Invalid stored
+values are logged and skipped, never fatal. **Changed settings take
+effect on the next app launch** — the API reports this
+(`requires_restart: true` per key) and the UI says so; a live-apply
+seam is deferred until something needs it (YAGNI — a desktop app
+restarts cheaply).
+
+**API**: `GET /settings` returns every whitelisted key with its
+effective value, source (`default`/`database`/`environment`), type,
+and `requires_restart`; `PATCH /settings` upserts a partial
+`{key: value}` map (global scope only this phase — the repository's
+project scope stays dormant until a phase needs per-project
+settings), 422 on unknown keys or type-invalid values, writes via the
+existing repository upsert. `DELETE`-like reset = PATCH with `null`
+(removes the DB row, reverting to default/env).
+
+**Provider API**: `GET /providers` lists the four categories
+(speech/diarization/translation/tts) with id/name from the registry's
+constructed providers — metadata only, never triggers a model load.
+`GET /providers/health` and `POST /providers/test` (body:
+`{provider_id}`) run the existing `health_check()`s — health checks
+may load models (documented; that is what "test" means), run
+on-demand only, never at startup (part 08 says "at startup and on
+demand"; startup checks are deliberately skipped — loading Whisper +
+Pyannote + MMS at boot would hobble launch time, and the queue
+already degrades per-provider at use time).
+
+**Frontend**: the Settings page placeholder becomes real, with part
+21's six tabs: General (read-only app/backend info), Appearance
+(theme picker — `ui_theme` applied client-side via a `dark` class on
+the document root, Tailwind's convention, resolved against the OS
+for `system`), Providers (list + health/test buttons + model/device
+fields), Queue (retries/concurrency), Rendering
+(`preserve_intermediate_media`; the default render preset is NOT yet
+tunable — the worker pins `standard` per ADR-0016 and wiring a
+preset setting through the render path is deferred with the other
+re-encode options), Advanced (raw whitelisted key/value list +
+reset). `settings:get`/`settings:update` IPC per part 20, plus
+provider data proxies. A visible "takes effect after restart" note
+wherever `requires_restart` is true.
+
+**Keyboard shortcuts are deferred AGAIN** (pending since Phase 5):
+no shortcut infrastructure exists; menu accelerators remain the
+entry points. Deferred to whichever phase builds command-palette/
+shortcut infrastructure, not silently dropped.
+
+---
+
+## Alternatives Considered
+
+* **Live re-resolution of settings mid-process** — rejected for v1:
+  `get_settings()` is cached and consumed at construction time in the
+  queue engine; a reactive settings bus is real architecture nothing
+  yet requires. Restart-to-apply is honest and cheap on desktop.
+* **DB wins over env** — rejected: an explicitly set env var is
+  deliberate operator/developer intent (and the only way to recover
+  from a bad DB value without deleting rows).
+* **Free-form settings API (any key)** — rejected: unvalidated keys
+  rot; the whitelist keeps every stored setting typed, validated,
+  and actually consumed by something.
+* **Startup provider health checks** — rejected: triple model load
+  at boot for information the UI can request on demand.
+* **Per-project settings surface** — deferred: the repository
+  supports it; no feature consumes project scope yet.
+
+---
+
+## Migration
+
+None. First writer of the Phase 4 `settings` table (the same
+first-writer pattern as `render_jobs` in Phase 16 and
+`projects.thumbnail_path` in Phase 17).
+
+---
+
+## Risks
+
+* A bad-but-type-valid stored value (e.g. a nonexistent Ollama model
+  name) surfaces at use time as the established provider-unavailable
+  behavior, not at PATCH time — the settings API validates types, not
+  reachability; the Providers tab's test button is the reachability
+  check.
+* Startup override application must run before ANYTHING consumes
+  `get_settings()` — ordering is load-bearing; a dedicated test must
+  pin it.
+* `ui_theme` is stored backend-side but consumed only by the
+  renderer — acceptable; it keeps one settings store rather than
+  inventing a second client-side one.
+
+---
+
+## Related Documents
+
+08 Provider System / 20 API & IPC Specification / 21 UI Component
+Specification
+
+ADR-0007 (settings upsert ruling this phase finally exercises)
+
+ADR-0016/0017 (first-writer precedent; the deferred render-preset
+setting)
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0019
+ADR-0020
 
 ...
 

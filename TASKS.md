@@ -20,60 +20,56 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 18 — Export**
+**Phase 19 — Settings & Provider Management**
 
 Status
 
-✅ Complete
+🟡 In Progress
 
 ---
 
 # Sprint Goal
 
-Complete the pipeline: replace the `Stage.EXPORT` no-op — the LAST of
-ADR-0008's 9 stages — and deliver the user-facing export surface, per
-**ADR-0018**. Two distinct surfaces: the automatic export STAGE
-materializes the small deterministic artifacts (SRT + VTT subtitle
-files in original/khmer/bilingual modes, persisted as the first
-`asset_type='subtitle'` Asset rows, replacement posture), while the
-interactive ExportPage produces user-chosen deliverables on demand
-into a user-chosen folder (MP4 copy, MOV/MKV remux with `-c copy`,
-WAV/MP3 dub-audio extraction, subtitle copies) — heavy containers are
-never pre-produced (ADR-0017's cleanup discipline). The scheduler
-emits part 20's `render.completed` SSE event when a job's export
-stage completes; the electron bridge whitelist gains the ninth event.
-
-No schema migration. New part-20-extension error codes:
-`EXPORT_FAILED` (non-retryable stage failure) and `EXPORT_NOT_READY`
-(recoverable; user export on an unrendered video). ASS format,
-re-encode options (resolution/encoder/bitrate), the Export Wizard
-dialog, and Recent Exports are all deferred (ADR-0018).
+Deliver user-tunable settings and provider management per
+**ADR-0019**: a whitelisted, typed settings layer over the Phase 4
+`settings` table (its first writer) — DB overrides validated and
+applied ONCE at backend startup onto the process-wide `Settings`,
+precedence defaults < database < environment (env wins via
+`model_fields_set`), changes take effect on next launch
+(`requires_restart` reported per key) — plus part 20's provider
+endpoints running the existing `health_check()`s on demand (never at
+startup), and the real Settings page with part 21's six tabs
+including a working theme picker. Keyboard shortcuts deferred again
+(no shortcut infrastructure; pending since Phase 5).
 
 Definition of Done
 
-* `ExportWorker` registered ("eight"→"nine" — ALL stages real): six
-  subtitle files under `media/<video_id>/export/` (SRT+VTT × 3
-  modes), UTF-8 (no BOM) with real Khmer text, cue count == segment
-  count, monotonic timestamps, replacement posture on re-run,
-  untranslated segments degrade to original text with a warning, skip
-  chain (no transcript / zero segments).
-* Scheduler emits `render.completed` `{jobId, videoId}` on export-
-  stage success; bridge whitelist + contract updated.
-* `POST /videos/{video_id}/export`: per-artifact partial success
-  (ADR-0009 posture), absolute/existing/writable destination
-  validation (part 15, mirroring import rules), every artifact
-  ffprobe/read-back validated, `EXPORT_NOT_READY` without a completed
-  render, overwrite semantics documented in the response.
-* ExportPage (replacing the placeholder): render-complete videos,
-  artifact checkboxes + subtitle-mode picker, folder via the existing
-  `pickDirectory`, per-artifact results.
+* Settings registry (whitelist): queue tuning (`queue_max_retries`,
+  `queue_ai_concurrency`, `queue_render_concurrency`), provider
+  model/device fields (whisper/ollama/mms), `preserve_intermediate_
+  media`, and the new `ui_theme` (light/dark/system, default system).
+* `GET /settings` (effective value + source + type +
+  requires_restart per key) and `PATCH /settings` (partial map,
+  upsert; `null` resets to default/env; 422 on unknown keys or
+  type-invalid values; global scope only).
+* Startup override application runs BEFORE the engine/providers are
+  constructed — ordering pinned by a dedicated test; invalid stored
+  values logged and skipped, never fatal.
+* `GET /providers` (metadata only, no model loads),
+  `GET /providers/health`, `POST /providers/test {provider_id}` —
+  on-demand health checks only.
+* Settings page: General / Appearance (theme via `dark` root class,
+  `system` resolves the OS preference) / Providers (health + test +
+  model fields) / Queue / Rendering / Advanced (raw list + reset);
+  `settings:get`/`settings:update` IPC per part 20; restart notes
+  where applicable.
 * Quality gates: backend `ruff` clean, `mypy` zero new errors,
   `pytest` all green; frontend `npm test`, `tsc -b`, both builds,
   oxlint (pre-existing warning only).
-* Live check: CDP-driven pass over the real app plus direct-component
-  verification (real subtitle generation from real Khmer
-  translations; a real export producing validated files in a real
-  folder).
+* Live check: CDP-driven pass (change a setting via the real UI,
+  verify the DB row and the restart note; toggle the theme and see
+  the class flip) plus direct-component verification of the startup
+  override application.
 
 ---
 
@@ -81,55 +77,47 @@ Definition of Done
 
 Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
 
-## WP-1: ExportWorker + subtitle generation + render.completed (backend) ✅
+## WP-1: Settings registry, API, and startup overrides (backend)
 
-* [x] `infrastructure/subtitles.py` (or similar; implementer reports
-  placement): pure SRT/VTT text builders from segments+translations,
-  three modes, SRT `HH:MM:SS,mmm` / VTT `HH:MM:SS.mmm`, UTF-8 no BOM
-* [x] `workers/export_worker.py`: skip chain, graceful degrade for
-  untranslated segments (warn + original text), six files under
-  `media/<video_id>/export/`, Asset-row replacement (narrow delete of
-  the video's prior subtitle assets — extend repository if no
-  existing method fits), validation before completion,
-  `EXPORT_FAILED` (added to the retry policy's non-retryable set)
-* [x] Registered in `default_stage_registry()` ("eight"→"nine", ALL
-  stages real); module added to the conftest settings-isolation
-  fixture (standing rule)
-* [x] Scheduler emits `render.completed` `{jobId, videoId}` on
-  export-stage success (scheduler-side, NOT a StageContext seam —
-  ADR-0018)
-* [x] Tests: real Khmer text round-trip (read the files back, parse
-  timestamps), all modes, degrade case, replacement on re-run, skip
-  conditions, validation failure persists nothing, retry-policy
-  classification, scheduler event emission (race-free — wait on the
-  event, Phase 6's lesson)
+* [ ] Settings registry module: whitelisted keys derived from the
+  pydantic fields (type/validation/default), `requires_restart`
+  flags, `ui_theme` addition to `Settings`
+* [ ] Startup application: global-scope DB rows validated and applied
+  onto the process Settings BEFORE engine/provider construction;
+  env-set fields (via `model_fields_set`) never overridden; invalid
+  values logged + skipped
+* [ ] `GET /settings` + `PATCH /settings` (upsert via the existing
+  repository; `null` resets; 422 unknown/invalid; global scope)
+* [ ] Tests: precedence matrix (default/db/env), ordering pin
+  (overrides visible to the engine's construction), invalid-value
+  skip, PATCH round-trip + reset, unknown-key 422, type validation
+  per registered type, first-writer proof (rows actually in the
+  `settings` table)
 
-## WP-2: User export API (backend) ✅
+## WP-2: Provider management API (backend)
 
-* [x] `POST /videos/{video_id}/export` `{destination_path,
-  artifacts[], subtitle_mode?}`: MP4 copy, MOV/MKV remux (`-c copy`,
-  new ffmpeg wrapper mirroring conventions), WAV/MP3 dub-audio
-  extraction from the rendered MP4, subtitle copies
-  (`<stem>.<mode>.<ext>`); per-artifact partial success;
-  `EXPORT_NOT_READY` without a completed RenderJob; destination
-  validation per part 15 (absolute, exists, writable, no traversal);
-  every artifact validated (ffprobe for media, read-back for text);
-  overwrite allowed and reported
-* [x] Tests: full-artifact export against a real rendered fixture,
-  per-artifact failure isolation (e.g. one bad artifact, rest
-  succeed), EXPORT_NOT_READY, destination rejection cases, overwrite
-  reported, exported-file validation (real ffprobe)
+* [ ] `GET /providers`: the four categories with id/name from the
+  registry — constructed lazily, NO model loads (dedicated test
+  guards this)
+* [ ] `GET /providers/health` (all four) and `POST /providers/test`
+  `{provider_id}` (one) — run the existing `health_check()`s
+  on demand; unknown provider id -> 404 extension code per
+  convention (implementer reports choice)
+* [ ] Tests: metadata endpoint loads nothing (mock/instrument the
+  model factories), health endpoints against fake providers
+  (established provider-test patterns), unknown id
 
-## WP-3: ExportPage + IPC (frontend/electron) ✅
+## WP-3: Settings page + IPC (frontend/electron)
 
-* [x] IPC: `backend:export-video` data proxy; `render.completed`
-  added to the bridge whitelist + contract + preload events
-* [x] ExportPage replacing the placeholder: render-complete videos
-  list, artifact checkboxes, subtitle-mode picker, folder via
-  existing `pickDirectory`, per-artifact result display; established
-  component/service/hook patterns; NO jest-dom
-* [x] Tests: contract/handlers/preload, service/schema (IPC + HTTP
-  fallback), hook, page/component tests incl. per-artifact results
+* [ ] IPC: `settings:get`/`settings:update` (part 20 names) +
+  provider data proxies; preload exposure
+* [ ] Settings page with the six part 21 tabs; theme applied via
+  root `dark` class with `system` resolving `prefers-color-scheme`
+  and reacting to OS changes; restart notes from `requires_restart`;
+  Providers tab health/test flows; Advanced raw list + reset
+* [ ] Tests: contract/handlers/preload, service/schema, theme hook
+  (class flip incl. system resolution), tab components, restart
+  note rendering; NO jest-dom
 
 # Low Priority
 
@@ -2526,16 +2514,34 @@ Phase 18 notes:
   remains (phases 19–25) is configuration/management surface,
   optimization, QA, plugins, packaging, docs, and release.
 
+Phase 19 notes:
+
+* Scope derivation: IMPLEMENTATION_SPEC's Settings phase (its "Phase
+  15", older numbering), part 20's settings/provider endpoints and
+  IPC command names, part 21's six Settings tabs, part 08's provider
+  registry/health responsibilities. Design rulings in ADR-0019.
+* Pre-ADR verification, done directly: the Phase 4 `settings` table +
+  scoped upsert repository exist with no writer (first-writer pattern
+  again); every provider already implements `health_check()` with
+  lazy loading; `get_settings()` is process-cached with NO re-read
+  seam — which is exactly why ADR-0019 chose startup-application +
+  restart-to-apply over a reactive settings bus.
+* Keyboard shortcuts deferred AGAIN (pending since Phase 5) — no
+  shortcut infrastructure; recorded in ADR-0019, not silently
+  dropped.
+* Execution model: default per-WP sub-agent cycle, WP-1 → WP-2 →
+  WP-3.
+
 Do not store permanent documentation here.
 
 ---
 
 # Next Phase
 
-**Phase 19 — Settings & Provider Management** (per `ROADMAP.md`,
+**Phase 20 — Performance Optimization** (per `ROADMAP.md`,
 post-insertion numbering)
 
-Do not begin this phase until Phase 18 is complete.
+Do not begin this phase until Phase 19 is complete.
 
 ---
 
