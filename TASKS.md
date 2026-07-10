@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -391,6 +391,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 14 — Timeline Editor (delivered at a scope narrower than the name — a translation review & correct workflow; design spec + TDD plan + subagent-driven development in an isolated worktree; 351 backend + 722 frontend tests; final whole-branch review caught and fixed the 16-bit waveform scaling bug before merge)
 * [x] Phase 15 — Audio Synchronization (Tasks 1–2: `align_audio` ffmpeg atempo wrapper + `AudioAlignmentWorker` in-place TtsOutput refinement; same spec → plan → subagent-driven process as Phase 14; 367 backend tests; zero Critical/Important findings in the final whole-branch review)
 * [x] Phase 16 — Rendering Pipeline (WP-1 → WP-3: ffmpeg rendering infrastructure, RenderingWorker + render_jobs replacement persistence, render-jobs read API/IPC/Queue-page surface; ADR-0016; 429 backend + 745 frontend tests; direct-component check rendered a real Khmer-dubbed MP4 via genuine h264_nvenc on this machine's GPU; CDP live check verified the new IPC surface end to end)
+* [x] Phase 17 — Asset Management (WP-1 → WP-3: project thumbnails backend + read endpoint, keep-set-guarded derived-media cleanup with the preserve_intermediate_media flag, Project Library thumbnail surface; ADR-0017; 450 backend + 766 frontend tests; CDP live check imported a real video and saw the project card render its genuine JPEG thumbnail; direct check proved the cleanup disjointness guarantees on a real media tree)
 
 ---
 
@@ -2368,6 +2369,37 @@ Phase 17 notes:
   766/766 (35 files, up from 745), `tsc -b` clean, Vite + Electron
   builds pass, oxlint clean (pre-existing `button.tsx` warning only),
   no jest-dom matchers in the new tests.
+* Phase 17 closure — combined final gate on `main`: backend `ruff`
+  clean, `mypy` 18 pre-existing/verified-benign (184 files, zero
+  new), `pytest` 450 passed; frontend `npm test` 766/766, `tsc -b`
+  clean, Vite + Electron builds pass, oxlint clean.
+* CDP live check (7/7 checks, full end-to-end through the real app,
+  using both Phase 16 environment lessons — `KHMERDUB_PORT=8016` and
+  a fresh `build:electron`): `getProjectThumbnail` on
+  `window.khmerdub`; project created over live IPC (201); thumbnail
+  null-content before any import; a real ffmpeg-generated video
+  imported over live IPC; thumbnail then returned genuine JPEG
+  content (magic-bytes `/9j/` verified, >1000 base64 chars,
+  `image/jpeg`); and the Projects page rendered the real
+  `data:image/jpeg;base64` `<img>` in the "Phase17 Live" project's
+  row — the full renderer→preload→IPC→backend→SQLite→disk path.
+* Direct-component check of the cleanup path outside pytest (real
+  database, real files, real helper): live aligned WAV/thumbnail/
+  render MP4 all survived byte-identical; the superseded `tts/` WAV,
+  stray `.stretched.wav`, and prior-run dub diagnostics were all
+  removed — the ADR-0017 keep-set guarantees hold in a fresh
+  non-test environment.
+* **The no-Export-phase roadmap question REMAINS OPEN and is
+  re-surfaced to the user at this closure** (first raised at Phase 16
+  closure, still undecided): ROADMAP.md v2.0 has no Export phase, yet
+  the `export` stage (the last remaining no-op of ADR-0008's 9),
+  IMPLEMENTATION_SPEC's Export deliverables (MOV/MKV/WAV/MP3/SRT/
+  VTT), and everything Phases 16–17 deferred to "the future
+  export-stage phase" (subtitle generation, `render.completed` SSE,
+  export UX — for which an empty scaffolded ExportPage already
+  exists) need an owning phase. Phase 18 (Settings & Provider
+  Management) is likely independent of this too, but the question
+  should not survive a third closure unanswered.
 
 Do not store permanent documentation here.
 

@@ -41,7 +41,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 14    | Timeline Editor                | ✅ Complete    |
 | 15    | Audio Synchronization          | ✅ Complete    |
 | 16    | Rendering Pipeline             | ✅ Complete    |
-| 17    | Asset Management               | 🟡 In Progress |
+| 17    | Asset Management               | ✅ Complete    |
 | 18    | Settings & Provider Management | ⬜ Not Started |
 | 19    | Performance Optimization       | ⬜ Not Started |
 | 20    | Testing & Quality Assurance    | ⬜ Not Started |
@@ -56,11 +56,11 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 17 — Asset Management**
+**Phase 18 — Settings & Provider Management**
 
 Status
 
-🟡 In Progress
+⬜ Not Started
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 
@@ -357,6 +357,22 @@ Deliverables
 
 ---
 
+## Phase 17 — Asset Management
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* Scope assembled from explicit deferrals (the phase has no IMPLEMENTATION_SPEC counterpart or handbook section; ADR-0017 records the derivation): project thumbnails — deferred by name since Phase 5 — and parts 09/22's temporary-file cleanup policy. Timeline preview strips deferred again (nothing consumes them; no real timeline exists) and no Assets page added (parts 13/21 define none).
+* Project thumbnails (first writer of Phase 4's `projects.thumbnail_path`, as `render_jobs` was in Phase 16): a project's thumbnail is its newest imported video's existing thumbnail asset — reuse, no new ffmpeg work. `import_videos` assigns it atomically alongside each thumbnail asset row; `delete_video` recomputes it idempotently (newest remaining, or NULL). `GET /projects/{id}/thumbnail` delivers the bytes via ADR-0010's base64 convention with null-content success for thumbnail-less projects and dangling paths; IPC data proxy + Project Library card image (64px slot mirroring the video row's, muted placeholder fallback) complete the surface, with the video import/delete mutations invalidating the new thumbnail query family.
+* Derived-media cleanup (`cleanup_derived_media`, resolving the Phase 15 orphaned-`tts/`-WAV item): keep-set resolved FIRST from live `Asset`/`RenderJob`/`TtsOutput` rows across all the video's transcripts, then only pattern-matched orphans strictly inside the video's own media directory are removed (superseded `tts/*.wav`, stray `*.stretched.wav`, prior-run rendering diagnostics); symlinks never followed, every failure logged and swallowed, invoked by the rendering worker after success persistence only, skippable via the new `Settings.preserve_intermediate_media` flag. The disjointness proof and the graceful-degrade proof (a `TtsOutput` still pointing into `tts/` survives the pattern) are dedicated tests.
+* Quality gates: backend `ruff` clean, `mypy` 18 pre-existing/verified-benign errors (zero new), `pytest` 450 passed (up from 429); frontend 766 tests (up from 745), `tsc -b` clean, Vite + Electron builds, oxlint clean (pre-existing warning only).
+* Live checks: CDP-driven end-to-end pass — project created over live IPC, thumbnail null before import, real video imported, thumbnail then present as a genuine JPEG (magic-bytes verified) with the Projects page rendering the real `data:image/jpeg;base64` `<img>`; separate direct-component check proved the cleanup keep-set guarantees against a real media tree outside pytest.
+
+---
+
 # Phase Completion Rules
 
 A phase is considered complete only when:
@@ -385,7 +401,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 17 — Asset Management**
+**Phase 18 — Settings & Provider Management**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 
