@@ -6,7 +6,7 @@ from uuid import UUID
 
 from backend.app.application.errors import JobNotFoundError
 from backend.app.application.queue.engine import get_scheduler
-from backend.app.domain.entities.job import Job, StageCheckpoint
+from backend.app.domain.entities.job import Job, RenderJob, StageCheckpoint
 from backend.app.domain.value_objects.job_status import JobStatus
 from backend.app.domain.value_objects.stage import PipelineKind
 from backend.app.infrastructure.database.repositories import SqliteJobRepository
@@ -51,6 +51,25 @@ def list_job_checkpoints(job_id: UUID) -> list[StageCheckpoint]:
     """Return a job's stage checkpoints ordered by creation time."""
     with session_scope() as session:
         return SqliteJobRepository(session).list_checkpoints(job_id)
+
+
+def list_job_render_jobs(job_id: UUID) -> list[RenderJob]:
+    """Return a job's render records ordered by creation time.
+
+    Backs ``GET /jobs/{id}/render-jobs`` (ADR-0016). Raises
+    :class:`JobNotFoundError` if ``job_id`` does not reference an existing
+    job. A job whose ``rendering`` stage hasn't completed yet legitimately
+    has zero rows — that is a normal empty list, not an error. Metadata
+    only: the rendered MP4's bytes are never read here (ADR-0016
+    deliberately does not reuse ADR-0010's base64 convention).
+    """
+    with session_scope() as session:
+        repository = SqliteJobRepository(session)
+        job_exists = repository.get(job_id) is not None
+        render_jobs = repository.list_render_jobs(job_id) if job_exists else []
+    if not job_exists:
+        raise JobNotFoundError(job_id)
+    return render_jobs
 
 
 @dataclass(frozen=True, slots=True)

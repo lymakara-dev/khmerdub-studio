@@ -79,6 +79,7 @@ describe("exposed surface", () => {
         "getJobRecord",
         "getJobLogs",
         "getJobStages",
+        "getJobRenderJobs",
         "getQueueStatus",
         "importVideos",
         "importVideoFolder",
@@ -195,6 +196,11 @@ describe("request methods invoke their contract channels", () => {
       IPC_CHANNELS.backendGetJobStages,
       [JOB_ID],
       () => api.getJobStages(JOB_ID),
+    ],
+    [
+      IPC_CHANNELS.backendGetJobRenderJobs,
+      [JOB_ID],
+      () => api.getJobRenderJobs(JOB_ID),
     ],
     [IPC_CHANNELS.backendGetQueueStatus, [], () => api.getQueueStatus()],
     [

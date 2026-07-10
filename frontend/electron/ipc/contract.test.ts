@@ -127,6 +127,12 @@ describe("IPC command channels", () => {
     );
   });
 
+  it("includes the render-jobs data proxy channel (Phase 16 WP-3; ADR-0016)", () => {
+    expect(IPC_CHANNELS.backendGetJobRenderJobs).toBe(
+      "backend:get-job-render-jobs",
+    );
+  });
+
   it("includes the import folder picker dialog channel (Phase 7 WP-3)", () => {
     expect(IPC_CHANNELS.dialogSelectImportFolder).toBe(
       "dialog:select-import-folder",

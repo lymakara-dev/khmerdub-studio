@@ -236,6 +236,15 @@ export const IPC_CHANNELS = {
   backendGetJobLogs: "backend:get-job-logs",
   /** Proxies `GET /api/v1/jobs/{id}/stages`; returns the raw envelope. */
   backendGetJobStages: "backend:get-job-stages",
+  /**
+   * Proxies `GET /api/v1/jobs/{id}/render-jobs` (Phase 16 WP-3;
+   * ADR-0016 "Read API and frontend surface"): a job's render records —
+   * encoder, preset, output path, completed, duration. Metadata only:
+   * deliberately NOT ADR-0010's base64 asset convention (a rendered MP4
+   * is far too large to ship over IPC; the point of `output_path` is
+   * that the user can find the file on disk). Raw envelope forwarded.
+   */
+  backendGetJobRenderJobs: "backend:get-job-render-jobs",
   /** Proxies `GET /api/v1/queue/status`; returns the raw envelope. */
   backendGetQueueStatus: "backend:get-queue-status",
   // Video import commands (part 20, /videos; ADR-0009; Phase 7 WP-3).
@@ -395,6 +404,8 @@ export type BackendListJobsChannel = typeof IPC_CHANNELS.backendListJobs;
 export type BackendGetJobChannel = typeof IPC_CHANNELS.backendGetJob;
 export type BackendGetJobLogsChannel = typeof IPC_CHANNELS.backendGetJobLogs;
 export type BackendGetJobStagesChannel = typeof IPC_CHANNELS.backendGetJobStages;
+export type BackendGetJobRenderJobsChannel =
+  typeof IPC_CHANNELS.backendGetJobRenderJobs;
 export type BackendGetQueueStatusChannel = typeof IPC_CHANNELS.backendGetQueueStatus;
 export type VideoImportChannel = typeof IPC_CHANNELS.videoImport;
 export type VideoImportFolderChannel = typeof IPC_CHANNELS.videoImportFolder;
@@ -503,6 +514,14 @@ export interface KhmerDubApi {
   getJobLogs(jobId: string): Promise<IpcResult<BackendHttpResponse>>;
   /** Proxy `GET /api/v1/jobs/{id}/stages`. */
   getJobStages(jobId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * Proxy `GET /api/v1/jobs/{id}/render-jobs` (Phase 16 WP-3; ADR-0016).
+   * Metadata only — no base64 asset delivery; `output_path` is an
+   * application-managed path the user can locate on disk.
+   * 404 `JOB_NOT_FOUND` for an unknown id; empty array when the
+   * `rendering` stage hasn't completed yet.
+   */
+  getJobRenderJobs(jobId: string): Promise<IpcResult<BackendHttpResponse>>;
   /** Proxy `GET /api/v1/queue/status`. */
   getQueueStatus(): Promise<IpcResult<BackendHttpResponse>>;
   // Video import commands (part 20, /videos; ADR-0009; Phase 7 WP-3).

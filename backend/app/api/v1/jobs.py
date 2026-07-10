@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from backend.app.api.schemas import ErrorResponse, SuccessResponse
 from backend.app.application.errors import JobNotFoundError
 from backend.app.application.queries import queue as queue_queries
-from backend.app.domain.entities.job import Job, StageCheckpoint
+from backend.app.domain.entities.job import Job, RenderJob, StageCheckpoint
 from backend.app.domain.value_objects.job_status import JobStatus
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
@@ -39,6 +39,27 @@ class JobStageData(BaseModel):
     completed: bool
     duration_ms: int | None
     metadata_json: str | None
+    created_at: datetime | None
+    updated_at: datetime | None
+
+
+class RenderJobData(BaseModel):
+    """One render record for a job (part 19, render_jobs; ADR-0016).
+
+    Metadata only — ``output_path`` is an application-managed path under
+    the app's own data directory (never a user-personal path), returned so
+    the user can find the rendered MP4 on disk. The file's bytes are
+    deliberately NOT delivered here (no ADR-0010 base64: a rendered MP4 is
+    orders of magnitude too large to ship over IPC).
+    """
+
+    id: UUID
+    job_id: UUID
+    encoder: str
+    preset: str
+    output_path: str
+    completed: bool
+    render_duration_ms: int | None
     created_at: datetime | None
     updated_at: datetime | None
 
@@ -83,6 +104,21 @@ def _stage_to_data(checkpoint: StageCheckpoint) -> JobStageData:
         metadata_json=checkpoint.metadata_json,
         created_at=checkpoint.created_at,
         updated_at=checkpoint.updated_at,
+    )
+
+
+def _render_job_to_data(render_job: RenderJob) -> RenderJobData:
+    """Map a render-job entity to its API representation."""
+    return RenderJobData(
+        id=render_job.id,
+        job_id=render_job.job_id,
+        encoder=render_job.encoder,
+        preset=render_job.preset,
+        output_path=render_job.output_path,
+        completed=render_job.completed,
+        render_duration_ms=render_job.render_duration_ms,
+        created_at=render_job.created_at,
+        updated_at=render_job.updated_at,
     )
 
 
@@ -152,6 +188,28 @@ def get_job_logs(job_id: UUID) -> SuccessResponse[list[JobLogData]]:
     except JobNotFoundError as exc:
         raise _job_not_found() from exc
     return SuccessResponse(data=[_log_to_data(entry) for entry in entries])
+
+
+@router.get(
+    "/{job_id}/render-jobs",
+    response_model=SuccessResponse[list[RenderJobData]],
+    responses={status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}},
+    summary="Get a job's render records",
+)
+def get_job_render_jobs(job_id: UUID) -> SuccessResponse[list[RenderJobData]]:
+    """Return a job's render records ordered by creation time (ADR-0016).
+
+    Returns an empty list (not an error) when the job exists but the
+    ``rendering`` stage hasn't completed yet. Metadata only — the rendered
+    MP4 stays on disk at ``output_path``; no base64 delivery here.
+    """
+    try:
+        render_jobs = queue_queries.list_job_render_jobs(job_id)
+    except JobNotFoundError as exc:
+        raise _job_not_found() from exc
+    return SuccessResponse(
+        data=[_render_job_to_data(render_job) for render_job in render_jobs]
+    )
 
 
 @router.get(

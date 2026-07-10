@@ -1,5 +1,6 @@
 import { Ban, Pause, Play, RotateCcw } from "lucide-react";
 
+import { RenderOutputSummary } from "@/components/queue/render-output";
 import { Button } from "@/components/ui/button";
 import {
   availableJobActions,
@@ -15,7 +16,10 @@ import { cn } from "@/utils/cn";
  * One row of the queue job list (handbook parts 13/21, Queue View /
  * Queue). Purely presentational (part 21: no business logic inside
  * presentation components) — the page owns the action mutations and
- * passes down which action, if any, is in flight for this job.
+ * passes down which action, if any, is in flight for this job. The one
+ * internal read is the completed-job render output (Phase 16 WP-3;
+ * ADR-0016), fetched per row by `RenderOutputSummary` — the same accepted
+ * per-row read posture as `components/videos/video-list-item.tsx`.
  */
 
 interface JobRowProps {
@@ -100,6 +104,7 @@ export function JobRow({ job, pendingAction, onAction }: JobRowProps) {
             {job.errorMessage}
           </p>
         )}
+        {job.status === "completed" && <RenderOutputSummary jobId={job.id} />}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {actions.map((action) => {

@@ -10,6 +10,7 @@ import { getIpcApi } from "@/services/ipc-client";
 import {
   cancelJob,
   getJobRecord,
+  getJobRenderJobs,
   getQueueStatus,
   listJobRecords,
   pauseJob,
@@ -68,6 +69,27 @@ export function useJob(jobId: string | null) {
   return useQuery({
     queryKey: jobQueryKey(jobId ?? "none"),
     queryFn: ({ signal }) => getJobRecord(jobId as string, signal),
+    enabled: jobId !== null,
+  });
+}
+
+/** Query key for a job's render records. */
+export function jobRenderJobsQueryKey(jobId: string) {
+  return [...JOBS_QUERY_KEY_PREFIX, jobId, "render-jobs"] as const;
+}
+
+/**
+ * Query a job's render records (Phase 16 WP-3; ADR-0016): encoder,
+ * preset, output path, completed, duration — metadata only. Disabled when
+ * `jobId` is null, mirroring `useJob` — callers pass null for jobs whose
+ * status cannot have a render output yet. The key shares the
+ * `JOBS_QUERY_KEY_PREFIX` root so the broad invalidation every queue
+ * event already triggers refreshes it when a job completes.
+ */
+export function useJobRenderJobs(jobId: string | null) {
+  return useQuery({
+    queryKey: jobRenderJobsQueryKey(jobId ?? "none"),
+    queryFn: ({ signal }) => getJobRenderJobs(jobId as string, signal),
     enabled: jobId !== null,
   });
 }

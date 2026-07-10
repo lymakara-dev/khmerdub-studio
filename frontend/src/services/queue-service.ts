@@ -7,11 +7,13 @@ import {
   jobSchema,
   jobStageListSchema,
   queueStatusSchema,
+  renderJobListSchema,
   type Job,
   type JobLog,
   type JobStage,
   type JobStatus,
   type QueueStatus,
+  type RenderJob,
 } from "@/types/queue";
 
 /**
@@ -55,6 +57,17 @@ export function getJobStages(
   signal?: AbortSignal,
 ): Promise<JobStage[]> {
   return apiGet(`/jobs/${jobId}/stages`, jobStageListSchema, { signal });
+}
+
+/**
+ * Fetch a job's render records (ADR-0016): encoder, preset, output path,
+ * completed, duration — metadata only, never the rendered MP4's bytes.
+ */
+export function getJobRenderJobs(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<RenderJob[]> {
+  return apiGet(`/jobs/${jobId}/render-jobs`, renderJobListSchema, { signal });
 }
 
 /** Fetch queue occupancy (counts by status, running job ids, waiting count). */

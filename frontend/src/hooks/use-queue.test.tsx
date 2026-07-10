@@ -15,9 +15,11 @@ import {
   JOBS_QUERY_KEY_PREFIX,
   QUEUE_STATUS_QUERY_KEY,
   jobQueryKey,
+  jobRenderJobsQueryKey,
   jobsQueryKey,
   useCancelJob,
   useJob,
+  useJobRenderJobs,
   useJobs,
   usePauseJob,
   useQueueEvents,
@@ -30,6 +32,7 @@ import { ApiError } from "@/services/api-error";
 import {
   cancelJob,
   getJobRecord,
+  getJobRenderJobs,
   getQueueStatus,
   listJobRecords,
   pauseJob,
@@ -37,13 +40,14 @@ import {
   retryJob,
   startJob,
 } from "@/services/queue-service";
-import type { Job, QueueStatus } from "@/types/queue";
+import type { Job, QueueStatus, RenderJob } from "@/types/queue";
 
 import type { KhmerDubApi, Unsubscribe } from "../../electron/ipc/contract";
 
 vi.mock("@/services/queue-service", () => ({
   cancelJob: vi.fn(),
   getJobRecord: vi.fn(),
+  getJobRenderJobs: vi.fn(),
   getQueueStatus: vi.fn(),
   listJobRecords: vi.fn(),
   pauseJob: vi.fn(),
@@ -54,6 +58,7 @@ vi.mock("@/services/queue-service", () => ({
 
 const listJobRecordsMock = vi.mocked(listJobRecords);
 const getJobRecordMock = vi.mocked(getJobRecord);
+const getJobRenderJobsMock = vi.mocked(getJobRenderJobs);
 const getQueueStatusMock = vi.mocked(getQueueStatus);
 const startJobMock = vi.mocked(startJob);
 const pauseJobMock = vi.mocked(pauseJob);
@@ -202,6 +207,53 @@ describe("useJob", () => {
 describe("jobQueryKey", () => {
   it("scopes the query key under the jobs prefix", () => {
     expect(jobQueryKey("job-1")).toEqual([...JOBS_QUERY_KEY_PREFIX, "job-1"]);
+  });
+});
+
+describe("useJobRenderJobs (ADR-0016)", () => {
+  const renderJob: RenderJob = {
+    id: "render-1",
+    jobId: "job-1",
+    encoder: "h264_nvenc",
+    preset: "standard",
+    outputPath: "media/video-1/rendering/job-1.mp4",
+    completed: true,
+    renderDurationMs: 4200,
+    createdAt: "2026-07-10T09:00:00Z",
+    updatedAt: "2026-07-10T09:00:00Z",
+  };
+
+  it("fetches a job's render records through the service layer", async () => {
+    getJobRenderJobsMock.mockResolvedValue([renderJob]);
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useJobRenderJobs("job-1"), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.data).toEqual([renderJob]);
+    expect(getJobRenderJobsMock).toHaveBeenCalledExactlyOnceWith(
+      "job-1",
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("does not fetch when jobId is null", () => {
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useJobRenderJobs(null), { wrapper });
+
+    expect(result.current.fetchStatus).toBe("idle");
+    expect(getJobRenderJobsMock).not.toHaveBeenCalled();
+  });
+
+  it("scopes the query key under the jobs prefix", () => {
+    expect(jobRenderJobsQueryKey("job-1")).toEqual([
+      ...JOBS_QUERY_KEY_PREFIX,
+      "job-1",
+      "render-jobs",
+    ]);
   });
 });
 

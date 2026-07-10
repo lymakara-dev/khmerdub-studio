@@ -377,6 +377,16 @@ export function registerIpcHandlers(
     (jobId) => `/jobs/${jobId}/stages`,
     apiTimeoutMs,
   );
+  // Phase 16 WP-3 render-jobs data proxy (ADR-0016): metadata only —
+  // encoder, preset, output path, completed, duration — never the MP4's
+  // bytes (deliberately not ADR-0010's base64 convention).
+  registerJobIdGetHandler(
+    config,
+    client,
+    IPC_CHANNELS.backendGetJobRenderJobs,
+    (jobId) => `/jobs/${jobId}/render-jobs`,
+    apiTimeoutMs,
+  );
 
   ipcMain.handle(
     IPC_CHANNELS.backendGetQueueStatus,
@@ -802,6 +812,7 @@ export function unregisterIpcHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.backendGetJob);
   ipcMain.removeHandler(IPC_CHANNELS.backendGetJobLogs);
   ipcMain.removeHandler(IPC_CHANNELS.backendGetJobStages);
+  ipcMain.removeHandler(IPC_CHANNELS.backendGetJobRenderJobs);
   ipcMain.removeHandler(IPC_CHANNELS.backendGetQueueStatus);
   ipcMain.removeHandler(IPC_CHANNELS.videoImport);
   ipcMain.removeHandler(IPC_CHANNELS.videoImportFolder);

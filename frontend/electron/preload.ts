@@ -26,6 +26,7 @@ import type {
   BackendGetHealthChannel,
   BackendGetJobChannel,
   BackendGetJobLogsChannel,
+  BackendGetJobRenderJobsChannel,
   BackendGetJobStagesChannel,
   BackendGetProjectChannel,
   BackendGetQueueStatusChannel,
@@ -106,6 +107,8 @@ const BACKEND_LIST_JOBS: BackendListJobsChannel = "backend:list-jobs";
 const BACKEND_GET_JOB: BackendGetJobChannel = "backend:get-job";
 const BACKEND_GET_JOB_LOGS: BackendGetJobLogsChannel = "backend:get-job-logs";
 const BACKEND_GET_JOB_STAGES: BackendGetJobStagesChannel = "backend:get-job-stages";
+const BACKEND_GET_JOB_RENDER_JOBS: BackendGetJobRenderJobsChannel =
+  "backend:get-job-render-jobs";
 const BACKEND_GET_QUEUE_STATUS: BackendGetQueueStatusChannel =
   "backend:get-queue-status";
 const VIDEO_IMPORT: VideoImportChannel = "video:import";
@@ -304,6 +307,11 @@ const api: KhmerDubApi = {
   },
   getJobStages(jobId: string): Promise<IpcResult<BackendHttpResponse>> {
     return ipcRenderer.invoke(BACKEND_GET_JOB_STAGES, jobId) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  getJobRenderJobs(jobId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(BACKEND_GET_JOB_RENDER_JOBS, jobId) as Promise<
       IpcResult<BackendHttpResponse>
     >;
   },

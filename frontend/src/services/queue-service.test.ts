@@ -13,6 +13,7 @@ import {
   cancelJob,
   getJobLogs,
   getJobRecord,
+  getJobRenderJobs,
   getJobStages,
   getQueueStatus,
   listJobRecords,
@@ -72,6 +73,30 @@ const camelStage = {
   metadataJson: null,
   createdAt: "2026-07-06T09:00:00Z",
   updatedAt: "2026-07-06T09:00:05Z",
+};
+
+const wireRenderJob = {
+  id: "33333333-3333-4333-8333-333333333333",
+  job_id: "11111111-1111-4111-8111-111111111111",
+  encoder: "h264_nvenc",
+  preset: "standard",
+  output_path: "media/22222222-2222-4222-8222-222222222222/rendering/out.mp4",
+  completed: true,
+  render_duration_ms: 4200,
+  created_at: "2026-07-10T09:00:00Z",
+  updated_at: "2026-07-10T09:00:00Z",
+};
+
+const camelRenderJob = {
+  id: wireRenderJob.id,
+  jobId: wireRenderJob.job_id,
+  encoder: "h264_nvenc",
+  preset: "standard",
+  outputPath: wireRenderJob.output_path,
+  completed: true,
+  renderDurationMs: 4200,
+  createdAt: "2026-07-10T09:00:00Z",
+  updatedAt: "2026-07-10T09:00:00Z",
 };
 
 const wireLog = {
@@ -210,6 +235,32 @@ describe("IPC transport (preload API present)", () => {
 
     expect(logs).toEqual([wireLog]);
     expect(api.getJobLogs).toHaveBeenCalledExactlyOnceWith(wireJob.id);
+  });
+
+  it("fetches render records through backend:get-job-render-jobs and maps to camelCase (ADR-0016)", async () => {
+    const api = stubIpcApi({
+      getJobRenderJobs: vi
+        .fn()
+        .mockResolvedValue(ipcOk(envelope([wireRenderJob]))),
+    });
+
+    const renderJobs = await getJobRenderJobs(wireJob.id);
+
+    expect(renderJobs).toEqual([camelRenderJob]);
+    expect(api.getJobRenderJobs).toHaveBeenCalledExactlyOnceWith(wireJob.id);
+  });
+
+  it("maps JOB_NOT_FOUND on the render-jobs endpoint onto ApiError", async () => {
+    stubIpcApi({
+      getJobRenderJobs: vi
+        .fn()
+        .mockResolvedValue(ipcOk(notFoundEnvelope, { status: 404 })),
+    });
+
+    const error = await captureRejection(getJobRenderJobs("missing"));
+
+    expect(error.code).toBe("JOB_NOT_FOUND");
+    expect(error.status).toBe(404);
   });
 
   it("fetches queue status through backend:get-queue-status", async () => {
@@ -355,6 +406,21 @@ describe("HTTP fallback transport (no preload API)", () => {
     expect(url).toBe("http://127.0.0.1:8000/api/v1/queue/start");
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body as string)).toEqual({ job_id: wireJob.id });
+  });
+
+  it("fetches render records from GET /api/v1/jobs/{id}/render-jobs", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(envelope([wireRenderJob]))),
+    );
+
+    const renderJobs = await getJobRenderJobs(wireJob.id);
+
+    expect(renderJobs).toEqual([camelRenderJob]);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      `http://127.0.0.1:8000/api/v1/jobs/${wireJob.id}/render-jobs`,
+    );
+    expect(init.method).toBe("GET");
   });
 
   it("fetches queue status from GET /api/v1/queue/status", async () => {

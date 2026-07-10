@@ -92,6 +92,7 @@ const IPC_ROUTES: Readonly<Record<string, IpcRouteInvoke>> = {
   "GET /jobs/:id": (api, params) => api.getJobRecord(params.id),
   "GET /jobs/:id/logs": (api, params) => api.getJobLogs(params.id),
   "GET /jobs/:id/stages": (api, params) => api.getJobStages(params.id),
+  "GET /jobs/:id/render-jobs": (api, params) => api.getJobRenderJobs(params.id),
   "GET /queue/status": (api) => api.getQueueStatus(),
   // Queue action proxies (part 20, /queue/*; WP-2's lead-accepted body
   // shape `{"job_id": "<uuid>"}`, WP-4). Every underlying command acts on

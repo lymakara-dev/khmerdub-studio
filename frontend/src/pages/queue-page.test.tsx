@@ -15,6 +15,7 @@ import { QueuePage } from "@/pages/queue-page";
 import { ApiError } from "@/services/api-error";
 import {
   cancelJob,
+  getJobRenderJobs,
   getQueueStatus,
   listJobRecords,
   pauseJob,
@@ -22,10 +23,11 @@ import {
   retryJob,
   startJob,
 } from "@/services/queue-service";
-import type { Job, QueueStatus } from "@/types/queue";
+import type { Job, QueueStatus, RenderJob } from "@/types/queue";
 
 vi.mock("@/services/queue-service", () => ({
   cancelJob: vi.fn(),
+  getJobRenderJobs: vi.fn(),
   getQueueStatus: vi.fn(),
   listJobRecords: vi.fn(),
   pauseJob: vi.fn(),
@@ -35,6 +37,7 @@ vi.mock("@/services/queue-service", () => ({
 }));
 
 const listJobRecordsMock = vi.mocked(listJobRecords);
+const getJobRenderJobsMock = vi.mocked(getJobRenderJobs);
 const getQueueStatusMock = vi.mocked(getQueueStatus);
 const startJobMock = vi.mocked(startJob);
 const pauseJobMock = vi.mocked(pauseJob);
@@ -79,6 +82,7 @@ function renderPage() {
 beforeEach(() => {
   vi.clearAllMocks();
   getQueueStatusMock.mockResolvedValue(emptyQueueStatus);
+  getJobRenderJobsMock.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -259,5 +263,60 @@ describe("job actions", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("cannot move from");
+  });
+});
+
+describe("completed job render output (Phase 16 WP-3; ADR-0016)", () => {
+  const renderJob: RenderJob = {
+    id: "render-1",
+    jobId: "job-1",
+    encoder: "h264_nvenc",
+    preset: "standard",
+    outputPath: "media/video-1/rendering/job-1.mp4",
+    completed: true,
+    renderDurationMs: 4200,
+    createdAt: "2026-07-10T09:00:00Z",
+    updatedAt: "2026-07-10T09:00:00Z",
+  };
+
+  it("surfaces a completed job's latest render output", async () => {
+    listJobRecordsMock.mockResolvedValue([makeJob({ status: "completed" })]);
+    getJobRenderJobsMock.mockResolvedValue([renderJob]);
+
+    renderPage();
+
+    const list = await screen.findByRole("list", { name: "Jobs" });
+    expect(await screen.findByText("Render output")).toBeDefined();
+    expect(list.textContent).toContain("h264_nvenc");
+    expect(list.textContent).toContain("standard preset");
+    expect(list.textContent).toContain("rendered in 4.2s");
+    expect(list.textContent).toContain("media/video-1/rendering/job-1.mp4");
+    expect(getJobRenderJobsMock).toHaveBeenCalledExactlyOnceWith(
+      "job-1",
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("never fetches render records for a job that is not completed", async () => {
+    listJobRecordsMock.mockResolvedValue([makeJob({ status: "running" })]);
+
+    renderPage();
+
+    await screen.findByRole("list", { name: "Jobs" });
+    expect(getJobRenderJobsMock).not.toHaveBeenCalled();
+    expect(screen.queryByText("Render output")).toBeNull();
+  });
+
+  it("shows no render output block for a completed job without render records", async () => {
+    listJobRecordsMock.mockResolvedValue([makeJob({ status: "completed" })]);
+    getJobRenderJobsMock.mockResolvedValue([]);
+
+    renderPage();
+
+    await screen.findByRole("list", { name: "Jobs" });
+    await waitFor(() => {
+      expect(getJobRenderJobsMock).toHaveBeenCalled();
+    });
+    expect(screen.queryByText("Render output")).toBeNull();
   });
 });

@@ -136,6 +136,43 @@ export type JobStage = z.output<typeof jobStageSchema>;
 
 export const jobStageListSchema = z.array(jobStageSchema);
 
+/**
+ * One render record of `GET /api/v1/jobs/{id}/render-jobs` (part 19,
+ * render_jobs; ADR-0016 "Read API and frontend surface"). Metadata only —
+ * deliberately NOT ADR-0010's base64 asset convention: a rendered MP4 is
+ * far too large to ship over IPC. `outputPath` is an application-managed
+ * path under the app's own data directory, returned so the user can find
+ * the rendered file on disk.
+ */
+export const renderJobSchema = z
+  .object({
+    id: z.string(),
+    job_id: z.string(),
+    encoder: z.string(),
+    preset: z.string(),
+    output_path: z.string(),
+    completed: z.boolean(),
+    render_duration_ms: z.number().int().nullable(),
+    created_at: z.string().nullable(),
+    updated_at: z.string().nullable(),
+  })
+  .transform((raw) => ({
+    id: raw.id,
+    jobId: raw.job_id,
+    encoder: raw.encoder,
+    preset: raw.preset,
+    outputPath: raw.output_path,
+    completed: raw.completed,
+    renderDurationMs: raw.render_duration_ms,
+    createdAt: raw.created_at,
+    updatedAt: raw.updated_at,
+  }));
+
+export type RenderJob = z.output<typeof renderJobSchema>;
+
+/** Render-record list payload, ordered by creation time. */
+export const renderJobListSchema = z.array(renderJobSchema);
+
 /** One synthesized log entry of `GET /api/v1/jobs/{id}/logs`. */
 export const jobLogSchema = z.object({
   timestamp: z.string(),

@@ -247,6 +247,7 @@ const IMPLEMENTED_CHANNELS = [
   IPC_CHANNELS.backendGetJob,
   IPC_CHANNELS.backendGetJobLogs,
   IPC_CHANNELS.backendGetJobStages,
+  IPC_CHANNELS.backendGetJobRenderJobs,
   IPC_CHANNELS.backendGetQueueStatus,
   IPC_CHANNELS.videoImport,
   IPC_CHANNELS.videoImportFolder,
@@ -1115,11 +1116,21 @@ describe("job / queue-status data proxy channels", () => {
     );
   });
 
+  it("backend:get-job-render-jobs proxies GET /jobs/{id}/render-jobs with the API timeout", async () => {
+    register();
+    await invoke(IPC_CHANNELS.backendGetJobRenderJobs, trustedEvent(), JOB_ID);
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      `/jobs/${JOB_ID}/render-jobs`,
+      API_TIMEOUT_MS,
+    );
+  });
+
   const MALFORMED_JOB_ID_CASES = [
     [IPC_CHANNELS.backendGetJob, ["not-a-uuid"]],
     [IPC_CHANNELS.backendGetJob, []],
     [IPC_CHANNELS.backendGetJobLogs, ["not-a-uuid"]],
     [IPC_CHANNELS.backendGetJobStages, [42]],
+    [IPC_CHANNELS.backendGetJobRenderJobs, ["not-a-uuid"]],
   ] as const;
 
   it.each(MALFORMED_JOB_ID_CASES)(

@@ -46,6 +46,7 @@ function createApi(overrides: Partial<KhmerDubApi> = {}): KhmerDubApi {
     getJobRecord: vi.fn().mockResolvedValue(okResult()),
     getJobLogs: vi.fn().mockResolvedValue(okResult()),
     getJobStages: vi.fn().mockResolvedValue(okResult()),
+    getJobRenderJobs: vi.fn().mockResolvedValue(okResult()),
     getQueueStatus: vi.fn().mockResolvedValue(okResult()),
     importVideos: vi.fn().mockResolvedValue(okResult()),
     importVideoFolder: vi.fn().mockResolvedValue(okResult()),
@@ -279,6 +280,15 @@ describe("ipcRequest job / queue-status data-proxy routing", () => {
     await ipcRequest(api, { method: "GET", path: "/jobs/job-1/stages" });
 
     expect(api.getJobStages).toHaveBeenCalledExactlyOnceWith("job-1");
+  });
+
+  it("routes GET /jobs/{id}/render-jobs to backend:get-job-render-jobs (ADR-0016)", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/jobs/job-1/render-jobs" });
+
+    expect(api.getJobRenderJobs).toHaveBeenCalledExactlyOnceWith("job-1");
+    expect(api.getJobRecord).not.toHaveBeenCalled();
   });
 
   it("routes GET /queue/status to backend:get-queue-status", async () => {
