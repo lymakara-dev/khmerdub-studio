@@ -144,6 +144,10 @@ describe("IPC command channels", () => {
       "dialog:select-import-folder",
     );
   });
+
+  it("includes the user export data proxy channel (Phase 18 WP-3; ADR-0018)", () => {
+    expect(IPC_CHANNELS.backendExportVideo).toBe("backend:export-video");
+  });
 });
 
 describe("IPC event channels", () => {
@@ -174,5 +178,9 @@ describe("IPC event channels", () => {
     expect(IPC_EVENTS.stageStarted).toBe("stage.started");
     expect(IPC_EVENTS.stageCompleted).toBe("stage.completed");
     expect(IPC_EVENTS.progressUpdated).toBe("progress.updated");
+  });
+
+  it("includes render.completed as the ninth event (Phase 18; ADR-0018)", () => {
+    expect(IPC_EVENTS.renderCompleted).toBe("render.completed");
   });
 });

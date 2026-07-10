@@ -4,6 +4,11 @@ import { apiDelete, apiGet, apiPost, unwrapBackendEnvelope } from "@/services/ap
 import { ApiError } from "@/services/api-error";
 import { getIpcApi, unwrapIpcResult } from "@/services/ipc-client";
 import {
+  videoExportResponseSchema,
+  type VideoExportRequest,
+  type VideoExportResponse,
+} from "@/types/export";
+import {
   videoAssetListSchema,
   videoImportResponseSchema,
   videoListSchema,
@@ -117,4 +122,32 @@ export function getVideoAssets(
   signal?: AbortSignal,
 ): Promise<VideoAsset[]> {
   return apiGet(`/videos/${videoId}/assets`, videoAssetListSchema, { signal });
+}
+
+/**
+ * Export a video's chosen deliverables into a user-picked folder via
+ * `POST /videos/{id}/export` (ADR-0018 user export). Every requested
+ * artifact is reported individually as succeeded or failed (ADR-0009's
+ * partial-success posture) — this never throws for a per-artifact
+ * failure, only for a request-level one: 404 `VIDEO_NOT_FOUND`, 409
+ * `EXPORT_NOT_READY` (no completed render yet), 422
+ * `EXPORT_DESTINATION_INVALID` (part 15 destination validation).
+ * Exported files are never tracked as Asset rows, so no cached server
+ * state goes stale.
+ */
+export function exportVideo(
+  videoId: string,
+  request: VideoExportRequest,
+  signal?: AbortSignal,
+): Promise<VideoExportResponse> {
+  return apiPost(
+    `/videos/${videoId}/export`,
+    {
+      destination_path: request.destinationPath,
+      artifacts: request.artifacts,
+      subtitle_mode: request.subtitleMode,
+    },
+    videoExportResponseSchema,
+    { signal },
+  );
 }

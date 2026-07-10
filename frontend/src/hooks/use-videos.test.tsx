@@ -15,6 +15,7 @@ import { PROJECT_THUMBNAILS_QUERY_KEY_PREFIX } from "@/hooks/use-projects";
 import {
   VIDEOS_QUERY_KEY_PREFIX,
   useDeleteVideo,
+  useExportVideo,
   useImportVideoFolder,
   useImportVideos,
   useVideoAssets,
@@ -26,15 +27,18 @@ import {
 import { ApiError } from "@/services/api-error";
 import {
   deleteVideoRecord,
+  exportVideo,
   getVideoAssets,
   importVideoFolder,
   importVideos,
   listVideoRecords,
 } from "@/services/video-service";
+import type { VideoExportResponse } from "@/types/export";
 import type { Video, VideoAsset, VideoImportResponse } from "@/types/video";
 
 vi.mock("@/services/video-service", () => ({
   deleteVideoRecord: vi.fn(),
+  exportVideo: vi.fn(),
   getVideoAssets: vi.fn(),
   importVideoFolder: vi.fn(),
   importVideos: vi.fn(),
@@ -46,6 +50,7 @@ const importVideosMock = vi.mocked(importVideos);
 const importVideoFolderMock = vi.mocked(importVideoFolder);
 const deleteVideoRecordMock = vi.mocked(deleteVideoRecord);
 const getVideoAssetsMock = vi.mocked(getVideoAssets);
+const exportVideoMock = vi.mocked(exportVideo);
 
 const video: Video = {
   id: "video-1",
@@ -272,6 +277,83 @@ describe("video import/delete mutations", () => {
       expect(result.current.isError).toBe(true);
     });
     expect((result.current.error as ApiError).code).toBe("PROJECT_NOT_FOUND");
+  });
+});
+
+describe("useExportVideo (ADR-0018)", () => {
+  const exportRequest = {
+    destinationPath: "/exports/out",
+    artifacts: ["mp4", "srt"],
+    subtitleMode: "khmer",
+  } as const;
+
+  const exportResponse: VideoExportResponse = {
+    artifacts: [
+      {
+        artifact: "mp4",
+        success: true,
+        filename: "clip.mp4",
+        overwritten: true,
+        reason: null,
+      },
+      {
+        artifact: "srt",
+        success: false,
+        filename: "clip.khmer.srt",
+        overwritten: false,
+        reason: "No subtitle assets exist for this video yet.",
+      },
+    ],
+  };
+
+  it("exports through the service layer and returns the per-artifact results", async () => {
+    exportVideoMock.mockResolvedValue(exportResponse);
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useExportVideo(), { wrapper });
+    result.current.mutate({ videoId: video.id, request: exportRequest });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(exportVideoMock).toHaveBeenCalledExactlyOnceWith(
+      video.id,
+      exportRequest,
+    );
+    expect(result.current.data).toEqual(exportResponse);
+  });
+
+  it("does not invalidate any query cache (exported files leave the app's management)", async () => {
+    exportVideoMock.mockResolvedValue(exportResponse);
+    const { wrapper, queryClient } = createWrapper();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    const { result } = renderHook(() => useExportVideo(), { wrapper });
+    result.current.mutate({ videoId: video.id, request: exportRequest });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a request-level ApiError failure (EXPORT_NOT_READY)", async () => {
+    exportVideoMock.mockRejectedValue(
+      new ApiError({
+        code: "EXPORT_NOT_READY",
+        message: "The video has no completed render to export yet.",
+        recoverable: true,
+      }),
+    );
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useExportVideo(), { wrapper });
+    result.current.mutate({ videoId: video.id, request: exportRequest });
+
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+    expect((result.current.error as ApiError).code).toBe("EXPORT_NOT_READY");
   });
 });
 

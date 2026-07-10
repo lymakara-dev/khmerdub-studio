@@ -22,7 +22,7 @@ function fakeWindow(destroyed = false): BrowserWindow {
 }
 
 describe("isQueueEventName", () => {
-  it("accepts the eight part 20 / ADR-0008 queue engine events", () => {
+  it("accepts the nine part 20 pipeline events (ADR-0008 + ADR-0018's render.completed)", () => {
     for (const name of [
       "queue.updated",
       "job.created",
@@ -32,6 +32,7 @@ describe("isQueueEventName", () => {
       "stage.started",
       "stage.completed",
       "progress.updated",
+      "render.completed",
     ]) {
       expect(isQueueEventName(name)).toBe(true);
     }
@@ -41,7 +42,6 @@ describe("isQueueEventName", () => {
     expect(isQueueEventName("backend.connected")).toBe(false);
     expect(isQueueEventName("backend.disconnected")).toBe(false);
     expect(isQueueEventName("provider.health")).toBe(false);
-    expect(isQueueEventName("render.completed")).toBe(false);
     expect(isQueueEventName("")).toBe(false);
   });
 });
@@ -56,6 +56,18 @@ describe("createQueueEventForwarder", () => {
     expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(
       "progress.updated",
       { jobId: "1", percentage: 42 },
+    );
+  });
+
+  it("forwards render.completed with its {jobId, videoId} payload (ADR-0018)", () => {
+    const window = fakeWindow();
+    const forward = createQueueEventForwarder(() => window);
+
+    forward("render.completed", { jobId: "1", videoId: "2" });
+
+    expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(
+      "render.completed",
+      { jobId: "1", videoId: "2" },
     );
   });
 
@@ -82,7 +94,7 @@ describe("createQueueEventForwarder", () => {
     const window = fakeWindow();
     const forward = createQueueEventForwarder(() => window);
 
-    forward("render.completed", { any: true });
+    forward("provider.health", { any: true });
 
     expect(window.webContents.send).not.toHaveBeenCalled();
   });

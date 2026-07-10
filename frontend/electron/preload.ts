@@ -23,6 +23,7 @@ import type {
   BackendCreateProjectChannel,
   BackendDeleteProjectChannel,
   BackendDisconnectedEvent,
+  BackendExportVideoChannel,
   BackendGetHealthChannel,
   BackendGetJobChannel,
   BackendGetJobLogsChannel,
@@ -66,6 +67,7 @@ import type {
   QueueRetryChannel,
   QueueStartChannel,
   QueueUpdatedEvent,
+  RenderCompletedEvent,
   StageCompletedEvent,
   StageStartedEvent,
   TranscriptGetChannel,
@@ -78,6 +80,7 @@ import type {
   TranslationUpdatePayload,
   Unsubscribe,
   VideoDeleteChannel,
+  VideoExportPayload,
   VideoFolderImportPayload,
   VideoGetAssetsChannel,
   VideoGetChannel,
@@ -120,6 +123,7 @@ const VIDEO_LIST: VideoListChannel = "video:list";
 const VIDEO_GET: VideoGetChannel = "video:get";
 const VIDEO_DELETE: VideoDeleteChannel = "video:delete";
 const VIDEO_GET_ASSETS: VideoGetAssetsChannel = "video:get-assets";
+const BACKEND_EXPORT_VIDEO: BackendExportVideoChannel = "backend:export-video";
 const TRANSCRIPT_LIST: TranscriptListChannel = "transcript:list";
 const TRANSCRIPT_GET: TranscriptGetChannel = "transcript:get";
 const TRANSCRIPT_GET_SEGMENTS: TranscriptGetSegmentsChannel =
@@ -149,6 +153,7 @@ const JOB_FAILED: JobFailedEvent = "job.failed";
 const STAGE_STARTED: StageStartedEvent = "stage.started";
 const STAGE_COMPLETED: StageCompletedEvent = "stage.completed";
 const PROGRESS_UPDATED: ProgressUpdatedEvent = "progress.updated";
+const RENDER_COMPLETED: RenderCompletedEvent = "render.completed";
 
 function subscribe(
   channel: BackendConnectedEvent | BackendDisconnectedEvent,
@@ -164,10 +169,10 @@ function subscribe(
 }
 
 /**
- * Subscribe to one of the eight ADR-0008 queue engine events (part 20,
- * IPC Events). Payloads are forwarded unvalidated, matching the
- * `backend:*` data proxies — Zod validation stays in the renderer
- * service layer.
+ * Subscribe to one of the nine part 20 pipeline events — ADR-0008's
+ * eight queue engine events plus ADR-0018's `render.completed`.
+ * Payloads are forwarded unvalidated, matching the `backend:*` data
+ * proxies — Zod validation stays in the renderer service layer.
  */
 function subscribeQueueEvent(
   channel:
@@ -178,7 +183,8 @@ function subscribeQueueEvent(
     | JobFailedEvent
     | StageStartedEvent
     | StageCompletedEvent
-    | ProgressUpdatedEvent,
+    | ProgressUpdatedEvent
+    | RenderCompletedEvent,
   listener: (payload: unknown) => void,
 ): Unsubscribe {
   const handler = (_event: IpcRendererEvent, payload: unknown): void => {
@@ -364,6 +370,17 @@ const api: KhmerDubApi = {
       IpcResult<BackendHttpResponse>
     >;
   },
+  // User export data proxy (part 20, /videos/{id}/export; ADR-0018;
+  // Phase 18 WP-3). Raw part 20 envelope; Zod stays in the renderer
+  // service layer.
+  exportVideo(
+    videoId: string,
+    payload: VideoExportPayload,
+  ): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(BACKEND_EXPORT_VIDEO, videoId, payload) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
   // Transcript data proxies (part 20, /transcripts; ADR-0011; WP-4).
   listTranscripts(videoId: string): Promise<IpcResult<BackendHttpResponse>> {
     return ipcRenderer.invoke(TRANSCRIPT_LIST, videoId) as Promise<
@@ -486,6 +503,10 @@ const api: KhmerDubApi = {
   },
   onProgressUpdated(listener): Unsubscribe {
     return subscribeQueueEvent(PROGRESS_UPDATED, listener);
+  },
+  // ADR-0018's render.completed — the ninth forwarded event (Phase 18).
+  onRenderCompleted(listener): Unsubscribe {
+    return subscribeQueueEvent(RENDER_COMPLETED, listener);
   },
 };
 

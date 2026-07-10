@@ -256,6 +256,7 @@ const IMPLEMENTED_CHANNELS = [
   IPC_CHANNELS.videoGet,
   IPC_CHANNELS.videoDelete,
   IPC_CHANNELS.videoGetAssets,
+  IPC_CHANNELS.backendExportVideo,
   IPC_CHANNELS.transcriptList,
   IPC_CHANNELS.transcriptGet,
   IPC_CHANNELS.transcriptGetSegments,
@@ -1497,6 +1498,119 @@ describe("video import channels (Phase 7 WP-3)", () => {
 
     const result = await invoke(IPC_CHANNELS.videoGet, trustedEvent(), VIDEO_ID);
     expect(result).toEqual(notFound);
+  });
+});
+
+describe("user export channel (Phase 18 WP-3; ADR-0018)", () => {
+  const VIDEO_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+
+  const exportEnvelope = {
+    success: true,
+    data: {
+      artifacts: [
+        {
+          artifact: "mp4",
+          success: true,
+          filename: "episode-1.mp4",
+          overwritten: false,
+          reason: null,
+        },
+      ],
+    },
+    meta: {},
+  };
+  const proxiedExport = {
+    ok: true,
+    data: { status: 200, requestId: "req-18", payload: exportEnvelope },
+  };
+
+  const exportPayload = {
+    destination_path: "/exports/episode-1",
+    artifacts: ["mp4", "srt"],
+    subtitle_mode: "khmer",
+  };
+
+  it("backend:export-video posts the validated payload to /videos/{id}/export with the API timeout", async () => {
+    register();
+    mocks.clientPost.mockResolvedValue(proxiedExport);
+
+    const result = await invoke(
+      IPC_CHANNELS.backendExportVideo,
+      trustedEvent(),
+      VIDEO_ID,
+      exportPayload,
+    );
+
+    expect(mocks.clientPost).toHaveBeenCalledExactlyOnceWith(
+      `/videos/${VIDEO_ID}/export`,
+      exportPayload,
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxiedExport);
+  });
+
+  const MALFORMED_EXPORT_ARGS = [
+    ["malformed video id", ["nope", exportPayload]],
+    ["missing payload", [VIDEO_ID]],
+    ["non-object payload", [VIDEO_ID, "not-an-object"]],
+    [
+      "relative destination",
+      [VIDEO_ID, { ...exportPayload, destination_path: "exports/out" }],
+    ],
+    ["empty artifacts", [VIDEO_ID, { ...exportPayload, artifacts: [] }]],
+    [
+      "unknown artifact",
+      [VIDEO_ID, { ...exportPayload, artifacts: ["mp4", "avi"] }],
+    ],
+    [
+      "unknown subtitle mode",
+      [VIDEO_ID, { ...exportPayload, subtitle_mode: "english" }],
+    ],
+    ["unknown field", [VIDEO_ID, { ...exportPayload, re_encode: true }]],
+  ] as const;
+
+  it.each(MALFORMED_EXPORT_ARGS)(
+    "backend:export-video rejects %s with IPC_INVALID_PAYLOAD",
+    async (_label, args) => {
+      register();
+      const result = await invoke(
+        IPC_CHANNELS.backendExportVideo,
+        trustedEvent(),
+        ...args,
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "IPC_INVALID_PAYLOAD" },
+      });
+      expect(mocks.clientPost).not.toHaveBeenCalled();
+    },
+  );
+
+  it("backend:export-video forwards backend error envelopes untouched (EXPORT_NOT_READY)", async () => {
+    register();
+    const notReady = {
+      ok: true,
+      data: {
+        status: 409,
+        payload: {
+          success: false,
+          error: {
+            code: "EXPORT_NOT_READY",
+            message: "The video has no completed render to export yet.",
+            recoverable: true,
+          },
+        },
+      },
+    };
+    mocks.clientPost.mockResolvedValue(notReady);
+
+    const result = await invoke(
+      IPC_CHANNELS.backendExportVideo,
+      trustedEvent(),
+      VIDEO_ID,
+      exportPayload,
+    );
+    expect(result).toEqual(notReady);
   });
 });
 

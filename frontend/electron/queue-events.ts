@@ -3,12 +3,13 @@
  * SSE stream to the renderer (handbook part 12, Event Streaming; part 20,
  * IPC Events). Bridges {@link SseClient} onto `BrowserWindow.webContents`.
  *
- * Only the eight events named in part 20 / ADR-0008 (`queue.updated`,
- * `job.created/started/completed/failed`, `stage.started/completed`,
- * `progress.updated`) are ever forwarded. An unrecognized event name is
- * logged and dropped rather than forwarded blindly, so a future backend
- * event (e.g. `provider.health`, part 20's `render.completed`) does not
- * reach the renderer until a work package adds it to the contract.
+ * Only the nine events named in part 20 / ADR-0008 / ADR-0018
+ * (`queue.updated`, `job.created/started/completed/failed`,
+ * `stage.started/completed`, `progress.updated`, `render.completed`)
+ * are ever forwarded. An unrecognized event name is logged and dropped
+ * rather than forwarded blindly, so a future backend event (e.g.
+ * `provider.health`) does not reach the renderer until a work package
+ * adds it to the contract.
  */
 
 import type { BrowserWindow } from "electron";
@@ -19,7 +20,11 @@ import type { SseEventHandler } from "./sse-client";
 
 const logger = createLogger("queue-events");
 
-/** The eight part 20 / ADR-0008 read-only queue engine event names. */
+/**
+ * The nine part 20 read-only pipeline event names: ADR-0008's eight
+ * queue engine events plus ADR-0018's `render.completed` (Phase 18 —
+ * emitted when a job's export stage completes successfully).
+ */
 const QUEUE_EVENT_NAMES: ReadonlySet<string> = new Set<string>([
   IPC_EVENTS.queueUpdated,
   IPC_EVENTS.jobCreated,
@@ -29,9 +34,10 @@ const QUEUE_EVENT_NAMES: ReadonlySet<string> = new Set<string>([
   IPC_EVENTS.stageStarted,
   IPC_EVENTS.stageCompleted,
   IPC_EVENTS.progressUpdated,
+  IPC_EVENTS.renderCompleted,
 ]);
 
-/** True for one of the eight events this bridge forwards. */
+/** True for one of the nine events this bridge forwards. */
 export function isQueueEventName(name: string): boolean {
   return QUEUE_EVENT_NAMES.has(name);
 }

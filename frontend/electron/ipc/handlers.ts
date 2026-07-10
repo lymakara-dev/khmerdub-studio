@@ -45,6 +45,7 @@ import {
   checkUpdateTranslationArgs,
 } from "./transcript-payloads";
 import {
+  checkExportVideoArgs,
   checkListVideosArgs,
   checkVideoFolderImportArgs,
   checkVideoIdArgs,
@@ -506,6 +507,32 @@ export function registerIpcHandlers(
     client.get(`/videos/${videoId}/assets`, apiTimeoutMs),
   );
 
+  // Phase 18 WP-3 user export data proxy (ADR-0018): a typed,
+  // sender-validated POST proxy mirroring video:import's posture — the
+  // payload is reconstructed field by field by checkExportVideoArgs, so
+  // exactly the checked fields reach the backend, with the part 20 API
+  // timeout (30s), the same timeout the import proxy uses. Logs the
+  // artifact count only — never the destination path (part 15).
+  ipcMain.handle(
+    IPC_CHANNELS.backendExportVideo,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkExportVideoArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(
+          malformedPayloadResult(IPC_CHANNELS.backendExportVideo, check.reason),
+        );
+      }
+      const { videoId, payload } = check.value;
+      logger.info(
+        `video export: ${String(payload.artifacts.length)} artifact(s) for video ${videoId}`,
+      );
+      return client.post(`/videos/${videoId}/export`, payload, apiTimeoutMs);
+    },
+  );
+
   // Phase 9 WP-4 transcript data proxies (part 20, /transcripts;
   // ADR-0011): typed, sender-validated proxies following the project/
   // job/video data-proxy conventions. `transcript:list` needs a
@@ -831,6 +858,7 @@ export function unregisterIpcHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.videoGet);
   ipcMain.removeHandler(IPC_CHANNELS.videoDelete);
   ipcMain.removeHandler(IPC_CHANNELS.videoGetAssets);
+  ipcMain.removeHandler(IPC_CHANNELS.backendExportVideo);
   ipcMain.removeHandler(IPC_CHANNELS.transcriptList);
   ipcMain.removeHandler(IPC_CHANNELS.transcriptGet);
   ipcMain.removeHandler(IPC_CHANNELS.transcriptGetSegments);

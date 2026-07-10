@@ -4,12 +4,14 @@ import { useMemo } from "react";
 import { PROJECT_THUMBNAILS_QUERY_KEY_PREFIX } from "@/hooks/use-projects";
 import {
   deleteVideoRecord,
+  exportVideo,
   getVideoAssets,
   getVideoRecord,
   importVideoFolder,
   importVideos,
   listVideoRecords,
 } from "@/services/video-service";
+import type { VideoExportRequest, VideoExportResponse } from "@/types/export";
 import { waveformPeaksSchema, type VideoImportResponse, type WaveformPeaks } from "@/types/video";
 
 /**
@@ -102,6 +104,24 @@ export function useDeleteVideo() {
     onSuccess: async () => {
       await invalidateVideoMutationQueries(queryClient);
     },
+  });
+}
+
+interface ExportVideoInput {
+  readonly videoId: string;
+  readonly request: VideoExportRequest;
+}
+
+/**
+ * Export a video's chosen deliverables into a user-picked folder
+ * (`POST /videos/{id}/export`; ADR-0018). A mutation — exporting writes
+ * files — but deliberately with no cache invalidation: exported files
+ * leave the app's management (they are never tracked as Asset rows per
+ * ADR-0018), so no cached query goes stale.
+ */
+export function useExportVideo() {
+  return useMutation<VideoExportResponse, Error, ExportVideoInput>({
+    mutationFn: ({ videoId, request }) => exportVideo(videoId, request),
   });
 }
 

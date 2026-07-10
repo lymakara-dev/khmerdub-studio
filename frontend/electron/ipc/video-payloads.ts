@@ -21,7 +21,13 @@
 
 import * as path from "node:path";
 
-import type { VideoFolderImportPayload, VideoImportPayload } from "./contract";
+import type {
+  ExportArtifact,
+  SubtitleMode,
+  VideoExportPayload,
+  VideoFolderImportPayload,
+  VideoImportPayload,
+} from "./contract";
 
 /** Outcome of one payload check: the typed value or a rejection reason. */
 export type PayloadCheck<T> =
@@ -130,6 +136,107 @@ export function checkVideoImportArgs(
     paths.push(normalized);
   }
   return { ok: true, value: { project_id: projectId, paths } };
+}
+
+/** The seven ADR-0018 export artifact names accepted by the backend. */
+const EXPORT_ARTIFACTS: ReadonlySet<string> = new Set<ExportArtifact>([
+  "mp4",
+  "mov",
+  "mkv",
+  "wav",
+  "mp3",
+  "srt",
+  "vtt",
+]);
+
+/** The three ADR-0018 subtitle content modes. */
+const SUBTITLE_MODES: ReadonlySet<string> = new Set<SubtitleMode>([
+  "original",
+  "khmer",
+  "bilingual",
+]);
+
+function isExportArtifact(value: unknown): value is ExportArtifact {
+  return typeof value === "string" && EXPORT_ARTIFACTS.has(value);
+}
+
+function isSubtitleMode(value: unknown): value is SubtitleMode {
+  return typeof value === "string" && SUBTITLE_MODES.has(value);
+}
+
+/** Validated `backend:export-video` arguments. */
+export interface ExportVideoArgs {
+  readonly videoId: string;
+  readonly payload: VideoExportPayload;
+}
+
+/**
+ * Validate `[videoId, payload]` for `backend:export-video` (Phase 18
+ * WP-3; ADR-0018). Mirrors the backend request model and the
+ * `checkVideoImportArgs` posture: UUID video id; a non-empty artifact
+ * list drawn from the seven ADR-0018 names (backend requires
+ * `min_length=1`); an optional subtitle mode from the three ADR-0018
+ * modes; an absolute destination directory (normalized like every
+ * other renderer-supplied path); unknown fields rejected (the API uses
+ * `extra="forbid"`). The payload is reconstructed field by field. The
+ * backend revalidates the destination server-side per part 15
+ * (exists, writable, no symlink escape).
+ */
+export function checkExportVideoArgs(
+  args: readonly unknown[],
+): PayloadCheck<ExportVideoArgs> {
+  if (args.length !== 2) {
+    return rejected("argument-count");
+  }
+  const videoId = args[0];
+  if (!isUuid(videoId)) {
+    return rejected("id-not-uuid");
+  }
+  const candidate = args[1];
+  if (!isPlainObject(candidate)) {
+    return rejected("payload-not-object");
+  }
+  for (const key of Object.keys(candidate)) {
+    if (
+      key !== "destination_path" &&
+      key !== "artifacts" &&
+      key !== "subtitle_mode"
+    ) {
+      return rejected("unexpected-field");
+    }
+  }
+
+  const destinationPath = normalizeAbsolutePath(candidate["destination_path"]);
+  if (destinationPath === null) {
+    return rejected("destination-path-invalid");
+  }
+  const rawArtifacts = candidate["artifacts"];
+  if (!Array.isArray(rawArtifacts)) {
+    return rejected("artifacts-not-array");
+  }
+  if (rawArtifacts.length === 0) {
+    return rejected("artifacts-empty");
+  }
+  const artifacts: ExportArtifact[] = [];
+  for (const rawArtifact of rawArtifacts) {
+    if (!isExportArtifact(rawArtifact)) {
+      return rejected("artifact-unknown");
+    }
+    artifacts.push(rawArtifact);
+  }
+  const payload: {
+    destination_path: string;
+    artifacts: ExportArtifact[];
+    subtitle_mode?: SubtitleMode;
+  } = { destination_path: destinationPath, artifacts };
+  if ("subtitle_mode" in candidate) {
+    const rawMode = candidate["subtitle_mode"];
+    if (!isSubtitleMode(rawMode)) {
+      return rejected("subtitle-mode-unknown");
+    }
+    payload.subtitle_mode = rawMode;
+  }
+  return { ok: true, value: { videoId, payload } };
 }
 
 /**

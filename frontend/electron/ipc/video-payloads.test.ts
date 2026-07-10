@@ -10,6 +10,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  checkExportVideoArgs,
   checkListVideosArgs,
   checkVideoFolderImportArgs,
   checkVideoIdArgs,
@@ -174,6 +175,149 @@ describe("checkVideoImportArgs", () => {
   it("rejects unknown fields (the API uses extra=forbid)", () => {
     expect(
       checkVideoImportArgs([{ ...payload, extra: true }]),
+    ).toEqual({ ok: false, reason: "unexpected-field" });
+  });
+});
+
+describe("checkExportVideoArgs", () => {
+  const payload = {
+    destination_path: "/exports/episode-1",
+    artifacts: ["mp4", "srt"],
+    subtitle_mode: "khmer",
+  };
+
+  it("accepts a well-formed export payload", () => {
+    expect(checkExportVideoArgs([VIDEO_ID, payload])).toEqual({
+      ok: true,
+      value: { videoId: VIDEO_ID, payload },
+    });
+  });
+
+  it("accepts a payload without the optional subtitle_mode (backend defaults to khmer)", () => {
+    expect(
+      checkExportVideoArgs([
+        VIDEO_ID,
+        { destination_path: "/exports/out", artifacts: ["wav"] },
+      ]),
+    ).toEqual({
+      ok: true,
+      value: {
+        videoId: VIDEO_ID,
+        payload: { destination_path: "/exports/out", artifacts: ["wav"] },
+      },
+    });
+  });
+
+  it("accepts all seven ADR-0018 artifacts and all three modes", () => {
+    for (const subtitle_mode of ["original", "khmer", "bilingual"]) {
+      const result = checkExportVideoArgs([
+        VIDEO_ID,
+        {
+          destination_path: "/exports/out",
+          artifacts: ["mp4", "mov", "mkv", "wav", "mp3", "srt", "vtt"],
+          subtitle_mode,
+        },
+      ]);
+      expect(result.ok).toBe(true);
+    }
+  });
+
+  it("normalizes redundant segments in the destination path", () => {
+    const result = checkExportVideoArgs([
+      VIDEO_ID,
+      { destination_path: "/exports/extras/../out", artifacts: ["mp4"] },
+    ]);
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        videoId: VIDEO_ID,
+        payload: { destination_path: "/exports/out", artifacts: ["mp4"] },
+      },
+    });
+  });
+
+  it("rejects an argument count other than two", () => {
+    expect(checkExportVideoArgs([VIDEO_ID])).toEqual({
+      ok: false,
+      reason: "argument-count",
+    });
+    expect(checkExportVideoArgs([VIDEO_ID, payload, payload])).toEqual({
+      ok: false,
+      reason: "argument-count",
+    });
+  });
+
+  it("rejects a malformed video id", () => {
+    expect(checkExportVideoArgs(["not-a-uuid", payload])).toEqual({
+      ok: false,
+      reason: "id-not-uuid",
+    });
+  });
+
+  it("rejects a non-object payload", () => {
+    expect(checkExportVideoArgs([VIDEO_ID, "not-an-object"])).toEqual({
+      ok: false,
+      reason: "payload-not-object",
+    });
+  });
+
+  it("rejects a relative destination path", () => {
+    expect(
+      checkExportVideoArgs([
+        VIDEO_ID,
+        { ...payload, destination_path: "exports/out" },
+      ]),
+    ).toEqual({ ok: false, reason: "destination-path-invalid" });
+  });
+
+  it("rejects a null-byte destination path", () => {
+    expect(
+      checkExportVideoArgs([
+        VIDEO_ID,
+        { ...payload, destination_path: "/exports\0/out" },
+      ]),
+    ).toEqual({ ok: false, reason: "destination-path-invalid" });
+  });
+
+  it("rejects a missing destination path", () => {
+    expect(
+      checkExportVideoArgs([VIDEO_ID, { artifacts: ["mp4"] }]),
+    ).toEqual({ ok: false, reason: "destination-path-invalid" });
+  });
+
+  it("rejects non-array artifacts", () => {
+    expect(
+      checkExportVideoArgs([VIDEO_ID, { ...payload, artifacts: "mp4" }]),
+    ).toEqual({ ok: false, reason: "artifacts-not-array" });
+  });
+
+  it("rejects an empty artifacts array (backend requires min length 1)", () => {
+    expect(
+      checkExportVideoArgs([VIDEO_ID, { ...payload, artifacts: [] }]),
+    ).toEqual({ ok: false, reason: "artifacts-empty" });
+  });
+
+  it("rejects an artifact outside the seven ADR-0018 names", () => {
+    expect(
+      checkExportVideoArgs([
+        VIDEO_ID,
+        { ...payload, artifacts: ["mp4", "avi"] },
+      ]),
+    ).toEqual({ ok: false, reason: "artifact-unknown" });
+  });
+
+  it("rejects a subtitle mode outside the three ADR-0018 modes", () => {
+    expect(
+      checkExportVideoArgs([
+        VIDEO_ID,
+        { ...payload, subtitle_mode: "english" },
+      ]),
+    ).toEqual({ ok: false, reason: "subtitle-mode-unknown" });
+  });
+
+  it("rejects unknown fields (the API uses extra=forbid)", () => {
+    expect(
+      checkExportVideoArgs([VIDEO_ID, { ...payload, re_encode: true }]),
     ).toEqual({ ok: false, reason: "unexpected-field" });
   });
 });

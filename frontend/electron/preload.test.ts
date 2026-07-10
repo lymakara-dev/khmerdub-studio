@@ -88,6 +88,7 @@ describe("exposed surface", () => {
         "getVideo",
         "deleteVideo",
         "getVideoAssets",
+        "exportVideo",
         "listTranscripts",
         "getTranscript",
         "getTranscriptSegments",
@@ -111,6 +112,7 @@ describe("exposed surface", () => {
         "onStageStarted",
         "onStageCompleted",
         "onProgressUpdated",
+        "onRenderCompleted",
       ].sort(),
     );
     for (const value of Object.values(api)) {
@@ -230,6 +232,23 @@ describe("request methods invoke their contract channels", () => {
       IPC_CHANNELS.videoGetAssets,
       [VIDEO_ID],
       () => api.getVideoAssets(VIDEO_ID),
+    ],
+    [
+      IPC_CHANNELS.backendExportVideo,
+      [
+        VIDEO_ID,
+        {
+          destination_path: "/exports/out",
+          artifacts: ["mp4", "srt"],
+          subtitle_mode: "khmer",
+        },
+      ],
+      () =>
+        api.exportVideo(VIDEO_ID, {
+          destination_path: "/exports/out",
+          artifacts: ["mp4", "srt"],
+          subtitle_mode: "khmer",
+        }),
     ],
     [
       IPC_CHANNELS.transcriptList,
@@ -395,6 +414,7 @@ describe("queue event subscriptions (ADR-0008)", () => {
     [IPC_EVENTS.stageStarted, (l) => api.onStageStarted(l)],
     [IPC_EVENTS.stageCompleted, (l) => api.onStageCompleted(l)],
     [IPC_EVENTS.progressUpdated, (l) => api.onProgressUpdated(l)],
+    [IPC_EVENTS.renderCompleted, (l) => api.onRenderCompleted(l)],
   ];
 
   it.each(cases)(

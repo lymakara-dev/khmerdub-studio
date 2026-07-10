@@ -55,6 +55,7 @@ function createApi(overrides: Partial<KhmerDubApi> = {}): KhmerDubApi {
     getVideo: vi.fn().mockResolvedValue(okResult()),
     deleteVideo: vi.fn().mockResolvedValue(okResult()),
     getVideoAssets: vi.fn().mockResolvedValue(okResult()),
+    exportVideo: vi.fn().mockResolvedValue(okResult()),
     listTranscripts: vi.fn().mockResolvedValue(okResult()),
     getTranscript: vi.fn().mockResolvedValue(okResult()),
     getTranscriptSegments: vi.fn().mockResolvedValue(okResult()),
@@ -78,6 +79,7 @@ function createApi(overrides: Partial<KhmerDubApi> = {}): KhmerDubApi {
     onStageStarted: vi.fn(),
     onStageCompleted: vi.fn(),
     onProgressUpdated: vi.fn(),
+    onRenderCompleted: vi.fn(),
     ...overrides,
   };
 }
@@ -413,6 +415,24 @@ describe("ipcRequest video data-proxy routing", () => {
 
     expect(api.getVideoAssets).toHaveBeenCalledExactlyOnceWith("video-1");
     expect(api.getVideo).not.toHaveBeenCalled();
+  });
+
+  it("routes POST /videos/{id}/export with id and body to backend:export-video (ADR-0018)", async () => {
+    const api = createApi();
+    const body = {
+      destination_path: "/exports/out",
+      artifacts: ["mp4", "srt"],
+      subtitle_mode: "khmer",
+    };
+
+    await ipcRequest(api, {
+      method: "POST",
+      path: "/videos/video-1/export",
+      body,
+    });
+
+    expect(api.exportVideo).toHaveBeenCalledExactlyOnceWith("video-1", body);
+    expect(api.importVideos).not.toHaveBeenCalled();
   });
 
   it("does not match a videos id route against a trailing empty segment", async () => {

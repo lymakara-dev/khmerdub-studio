@@ -8,6 +8,7 @@ import type {
   ProjectCreatePayload,
   ProjectUpdatePayload,
   TranslationUpdatePayload,
+  VideoExportPayload,
   VideoImportPayload,
 } from "../../electron/ipc/contract";
 
@@ -122,6 +123,10 @@ const IPC_ROUTES: Readonly<Record<string, IpcRouteInvoke>> = {
   "GET /videos/:id": (api, params) => api.getVideo(params.id),
   "DELETE /videos/:id": (api, params) => api.deleteVideo(params.id),
   "GET /videos/:id/assets": (api, params) => api.getVideoAssets(params.id),
+  // User export data proxy (part 20, /videos/{id}/export; ADR-0018;
+  // Phase 18 WP-3).
+  "POST /videos/:id/export": (api, params, body) =>
+    api.exportVideo(params.id, body as VideoExportPayload),
   // Transcript data proxies (part 20, /transcripts; ADR-0011; WP-4).
   "GET /transcripts": (api, _params, _body, query) =>
     api.listTranscripts(query.get("video_id") ?? ""),

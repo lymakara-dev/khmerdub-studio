@@ -136,6 +136,35 @@ export interface VideoFolderImportPayload {
 }
 
 /**
+ * The seven user-export deliverables (ADR-0018): a copy of the rendered
+ * MP4, MOV/MKV remuxes (`-c copy`, never re-encoded), WAV/MP3 dub-audio
+ * extractions, and copies of the export stage's subtitle files.
+ */
+export type ExportArtifact = "mp4" | "mov" | "mkv" | "wav" | "mp3" | "srt" | "vtt";
+
+/**
+ * Subtitle content modes produced by the export stage (ADR-0018;
+ * parts 09/22): the original transcript text, the Khmer translation, or
+ * both lines per cue. Selects which mode-named file the `srt`/`vtt`
+ * artifacts copy. The backend defaults to `khmer` when omitted.
+ */
+export type SubtitleMode = "original" | "khmer" | "bilingual";
+
+/**
+ * Payload for `backend:export-video` (part 20, POST /videos/{id}/export;
+ * ADR-0018 user export). Field names match the backend wire format
+ * because the payload is forwarded to the REST endpoint as-is after
+ * main-process validation, exactly like {@link VideoImportPayload}.
+ * `destination_path` must be an absolute directory; the backend
+ * revalidates it per part 15 (exists, writable, no traversal).
+ */
+export interface VideoExportPayload {
+  readonly destination_path: string;
+  readonly artifacts: readonly ExportArtifact[];
+  readonly subtitle_mode?: SubtitleMode;
+}
+
+/**
  * Result of a native dialog returning at most one path (part 12, File
  * Dialogs). The renderer receives either a cancellation marker or a
  * sanitized absolute path — never file contents.
@@ -286,6 +315,16 @@ export const IPC_CHANNELS = {
    * unvalidated — Zod stays in the renderer service layer (WP-4).
    */
   videoGetAssets: "video:get-assets",
+  /**
+   * Proxies `POST /api/v1/videos/{id}/export` (Phase 18 WP-3; ADR-0018
+   * user export): produces the requested deliverables into a
+   * user-chosen folder on demand, reporting per-artifact success/
+   * failure (ADR-0009's partial-success posture). Request-level
+   * failures: 404 `VIDEO_NOT_FOUND`, 409 `EXPORT_NOT_READY` (no
+   * completed render yet), 422 `EXPORT_DESTINATION_INVALID`. Raw
+   * envelope forwarded; Zod stays in the renderer service layer.
+   */
+  backendExportVideo: "backend:export-video",
   // Transcript data proxy channels (part 20, /transcripts; ADR-0011
   // "Transcript read API"; Phase 9 WP-4). Mostly read-only — transcripts,
   // segments, speakers, and TTS outputs are pipeline-produced — following
@@ -383,6 +422,13 @@ export const IPC_EVENTS = {
   stageCompleted: "stage.completed",
   /** Part 20 Progress Payload: jobId, stage, percentage, elapsedMs, etaMs, provider, status. */
   progressUpdated: "progress.updated",
+  /**
+   * The dubbed deliverable set is fully materialized (Phase 18 WP-1;
+   * ADR-0018): emitted by the scheduler when a job's `export` stage —
+   * the last of ADR-0008's nine — completes successfully. Payload:
+   * `{ jobId, videoId }`. The ninth forwarded event.
+   */
+  renderCompleted: "render.completed",
 } as const;
 
 export type IpcEvent = (typeof IPC_EVENTS)[keyof typeof IPC_EVENTS];
@@ -425,6 +471,7 @@ export type VideoListChannel = typeof IPC_CHANNELS.videoList;
 export type VideoGetChannel = typeof IPC_CHANNELS.videoGet;
 export type VideoDeleteChannel = typeof IPC_CHANNELS.videoDelete;
 export type VideoGetAssetsChannel = typeof IPC_CHANNELS.videoGetAssets;
+export type BackendExportVideoChannel = typeof IPC_CHANNELS.backendExportVideo;
 export type TranscriptListChannel = typeof IPC_CHANNELS.transcriptList;
 export type TranscriptGetChannel = typeof IPC_CHANNELS.transcriptGet;
 export type TranscriptGetSegmentsChannel =
@@ -454,6 +501,7 @@ export type JobFailedEvent = typeof IPC_EVENTS.jobFailed;
 export type StageStartedEvent = typeof IPC_EVENTS.stageStarted;
 export type StageCompletedEvent = typeof IPC_EVENTS.stageCompleted;
 export type ProgressUpdatedEvent = typeof IPC_EVENTS.progressUpdated;
+export type RenderCompletedEvent = typeof IPC_EVENTS.renderCompleted;
 
 /** Unsubscribe function returned by every event subscription. */
 export type Unsubscribe = () => void;
@@ -574,6 +622,18 @@ export interface KhmerDubApi {
    * service layer (WP-4), exactly like the other video proxies.
    */
   getVideoAssets(videoId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * `backend:export-video`: proxy `POST /api/v1/videos/{id}/export`
+   * (Phase 18 WP-3; ADR-0018 user export). Returns the raw part 20
+   * envelope — `data.artifacts[]` with one per-artifact outcome
+   * (`{artifact, success, filename, overwritten, reason}`) per
+   * ADR-0009's partial-success posture. Zod validation stays in the
+   * renderer service layer, exactly like the other video proxies.
+   */
+  exportVideo(
+    videoId: string,
+    payload: VideoExportPayload,
+  ): Promise<IpcResult<BackendHttpResponse>>;
   // Transcript data proxies (part 20, /transcripts; ADR-0011; WP-4). Raw
   // part 20 envelopes; Zod validation stays in the renderer service layer.
   /**
@@ -682,4 +742,11 @@ export interface KhmerDubApi {
   onStageCompleted(listener: (payload: unknown) => void): Unsubscribe;
   /** `progress.updated`: the part 20 Progress Payload. */
   onProgressUpdated(listener: (payload: unknown) => void): Unsubscribe;
+  /**
+   * `render.completed`: a job's export stage finished — the dubbed
+   * deliverable set is fully materialized (Phase 18; ADR-0018).
+   * Payload: `{ jobId, videoId }`, forwarded unvalidated like the
+   * other queue engine events.
+   */
+  onRenderCompleted(listener: (payload: unknown) => void): Unsubscribe;
 }

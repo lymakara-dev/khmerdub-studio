@@ -13,12 +13,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/services/api-error";
 import {
   deleteVideoRecord,
+  exportVideo,
   getVideoAssets,
   getVideoRecord,
   importVideoFolder,
   importVideos,
   listVideoRecords,
 } from "@/services/video-service";
+import type { VideoExportRequest } from "@/types/export";
 
 import type {
   BackendHttpResponse,
@@ -312,6 +314,164 @@ describe("HTTP fallback transport (no preload API)", () => {
 
     expect(error.code).toBe("BACKEND_UNREACHABLE");
     expect(error.recoverable).toBe(true);
+  });
+});
+
+describe("exportVideo (ADR-0018 user export)", () => {
+  const exportRequest: VideoExportRequest = {
+    destinationPath: "/exports/out",
+    artifacts: ["mp4", "srt"],
+    subtitleMode: "khmer",
+  };
+
+  const wireExportBody = {
+    destination_path: "/exports/out",
+    artifacts: ["mp4", "srt"],
+    subtitle_mode: "khmer",
+  };
+
+  const wireExportResponse = {
+    artifacts: [
+      {
+        artifact: "mp4",
+        success: true,
+        filename: "clip.mp4",
+        overwritten: false,
+        reason: null,
+      },
+      {
+        artifact: "srt",
+        success: false,
+        filename: "clip.khmer.srt",
+        overwritten: false,
+        reason: "No subtitle assets exist for this video yet.",
+      },
+    ],
+  };
+
+  const notReadyEnvelope = {
+    success: false,
+    error: {
+      code: "EXPORT_NOT_READY",
+      message: "The video has no completed render to export yet.",
+      recoverable: true,
+    },
+  };
+
+  const destinationInvalidEnvelope = {
+    success: false,
+    error: {
+      code: "EXPORT_DESTINATION_INVALID",
+      message: "The export destination was rejected: not a directory.",
+      recoverable: true,
+    },
+  };
+
+  it("exports over IPC, mapping the camelCase request to the wire body", async () => {
+    const api = stubIpcApi({
+      exportVideo: vi
+        .fn()
+        .mockResolvedValue(ipcOk(envelope(wireExportResponse))),
+    });
+
+    const result = await exportVideo(wireVideo.id, exportRequest);
+
+    expect(result).toEqual(wireExportResponse);
+    expect(api.exportVideo).toHaveBeenCalledExactlyOnceWith(
+      wireVideo.id,
+      wireExportBody,
+    );
+  });
+
+  it("reports per-artifact partial success without throwing (ADR-0009 posture)", async () => {
+    stubIpcApi({
+      exportVideo: vi
+        .fn()
+        .mockResolvedValue(ipcOk(envelope(wireExportResponse))),
+    });
+
+    const result = await exportVideo(wireVideo.id, exportRequest);
+
+    expect(result.artifacts[1]?.success).toBe(false);
+    expect(result.artifacts[1]?.reason).toBe(
+      "No subtitle assets exist for this video yet.",
+    );
+  });
+
+  it("maps the 409 EXPORT_NOT_READY envelope onto ApiError", async () => {
+    stubIpcApi({
+      exportVideo: vi
+        .fn()
+        .mockResolvedValue(ipcOk(notReadyEnvelope, { status: 409 })),
+    });
+
+    const error = await captureRejection(
+      exportVideo(wireVideo.id, exportRequest),
+    );
+
+    expect(error.code).toBe("EXPORT_NOT_READY");
+    expect(error.recoverable).toBe(true);
+    expect(error.status).toBe(409);
+  });
+
+  it("maps the 422 EXPORT_DESTINATION_INVALID envelope onto ApiError", async () => {
+    stubIpcApi({
+      exportVideo: vi
+        .fn()
+        .mockResolvedValue(ipcOk(destinationInvalidEnvelope, { status: 422 })),
+    });
+
+    const error = await captureRejection(
+      exportVideo(wireVideo.id, exportRequest),
+    );
+
+    expect(error.code).toBe("EXPORT_DESTINATION_INVALID");
+    expect(error.recoverable).toBe(true);
+    expect(error.status).toBe(422);
+  });
+
+  it("rejects a response that fails schema validation with INVALID_RESPONSE", async () => {
+    stubIpcApi({
+      exportVideo: vi
+        .fn()
+        .mockResolvedValue(ipcOk(envelope({ artifacts: [{ artifact: 7 }] }))),
+    });
+
+    const error = await captureRejection(
+      exportVideo(wireVideo.id, exportRequest),
+    );
+
+    expect(error.code).toBe("INVALID_RESPONSE");
+    expect(error.recoverable).toBe(false);
+  });
+
+  it("falls back to POST /api/v1/videos/{id}/export over HTTP with the wire body", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(envelope(wireExportResponse))),
+    );
+
+    const result = await exportVideo(wireVideo.id, exportRequest);
+
+    expect(result).toEqual(wireExportResponse);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      `http://127.0.0.1:8000/api/v1/videos/${wireVideo.id}/export`,
+    );
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual(wireExportBody);
+  });
+
+  it("maps the 409 envelope onto ApiError on the HTTP fallback too", async () => {
+    stubFetch(() =>
+      Promise.resolve(jsonResponse(notReadyEnvelope, { status: 409 })),
+    );
+
+    const error = await captureRejection(
+      exportVideo(wireVideo.id, exportRequest),
+    );
+
+    expect(error.code).toBe("EXPORT_NOT_READY");
+    expect(error.status).toBe(409);
   });
 });
 
