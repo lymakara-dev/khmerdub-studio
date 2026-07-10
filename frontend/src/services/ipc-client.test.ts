@@ -33,6 +33,7 @@ function createApi(overrides: Partial<KhmerDubApi> = {}): KhmerDubApi {
     getProjectRecord: vi.fn().mockResolvedValue(okResult()),
     updateProjectRecord: vi.fn().mockResolvedValue(okResult()),
     deleteProjectRecord: vi.fn().mockResolvedValue(okResult()),
+    getProjectThumbnail: vi.fn().mockResolvedValue(okResult()),
     createProject: vi.fn().mockResolvedValue(okResult()),
     openProject: vi.fn().mockResolvedValue(okResult()),
     saveProject: vi.fn().mockResolvedValue(okResult()),
@@ -207,6 +208,15 @@ describe("ipcRequest project data-proxy routing", () => {
       "translation-1",
       body,
     );
+  });
+
+  it("routes GET /projects/{id}/thumbnail to backend:get-project-thumbnail (ADR-0017)", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/projects/proj-1/thumbnail" });
+
+    expect(api.getProjectThumbnail).toHaveBeenCalledExactlyOnceWith("proj-1");
+    expect(api.getProjectRecord).not.toHaveBeenCalled();
   });
 
   it("routes DELETE /projects/{id} to backend:delete-project", async () => {

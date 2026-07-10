@@ -29,6 +29,7 @@ import type {
   BackendGetJobRenderJobsChannel,
   BackendGetJobStagesChannel,
   BackendGetProjectChannel,
+  BackendGetProjectThumbnailChannel,
   BackendGetQueueStatusChannel,
   BackendGetStatusChannel,
   BackendGetSystemChannel,
@@ -94,6 +95,8 @@ const BACKEND_CREATE_PROJECT: BackendCreateProjectChannel = "backend:create-proj
 const BACKEND_GET_PROJECT: BackendGetProjectChannel = "backend:get-project";
 const BACKEND_UPDATE_PROJECT: BackendUpdateProjectChannel = "backend:update-project";
 const BACKEND_DELETE_PROJECT: BackendDeleteProjectChannel = "backend:delete-project";
+const BACKEND_GET_PROJECT_THUMBNAIL: BackendGetProjectThumbnailChannel =
+  "backend:get-project-thumbnail";
 const PROJECT_CREATE: ProjectCreateChannel = "project:create";
 const PROJECT_OPEN: ProjectOpenChannel = "project:open";
 const PROJECT_SAVE: ProjectSaveChannel = "project:save";
@@ -231,6 +234,14 @@ const api: KhmerDubApi = {
   deleteProjectRecord(projectId: string): Promise<IpcResult<BackendHttpResponse>> {
     return ipcRenderer.invoke(
       BACKEND_DELETE_PROJECT,
+      projectId,
+    ) as Promise<IpcResult<BackendHttpResponse>>;
+  },
+  // Project thumbnail data proxy (Phase 17 WP-3; ADR-0017 via ADR-0010's
+  // base64 convention). Raw envelope; Zod stays in the renderer services.
+  getProjectThumbnail(projectId: string): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(
+      BACKEND_GET_PROJECT_THUMBNAIL,
       projectId,
     ) as Promise<IpcResult<BackendHttpResponse>>;
   },

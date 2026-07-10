@@ -1,13 +1,20 @@
-import { FolderOpen, Pencil, Trash2 } from "lucide-react";
+import { Clapperboard, FolderOpen, Pencil, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { useProjectThumbnail } from "@/hooks/use-projects";
 import type { Project } from "@/types/project";
 import { cn } from "@/utils/cn";
 
 /**
  * One row of the recent-first project library list. Purely
  * presentational (part 21: no business logic inside presentation
- * components); the page owns the open/rename/delete workflows.
+ * components) except for the internal thumbnail read below — the page
+ * owns the open/rename/delete workflows, but each row fetches its own
+ * thumbnail independently (Phase 17 WP-3; ADR-0017), the same per-item
+ * posture as `video-list-item.tsx`'s asset fetch. The thumbnail image
+ * renders from the ADR-0010 base64 payload when present; the muted
+ * icon placeholder covers loading, null-content (a valid success state
+ * — most projects start without a thumbnail), and error states.
  */
 
 interface ProjectListItemProps {
@@ -29,6 +36,8 @@ export function ProjectListItem({
   onRename,
   onDelete,
 }: ProjectListItemProps) {
+  const thumbnailQuery = useProjectThumbnail(project.id);
+  const thumbnail = thumbnailQuery.data;
   return (
     <li
       aria-current={isActive ? "true" : undefined}
@@ -37,6 +46,22 @@ export function ProjectListItem({
         isActive && "border-primary/50 bg-accent/40",
       )}
     >
+      {thumbnail !== undefined &&
+      thumbnail.contentBase64 !== null &&
+      thumbnail.mimeType !== null ? (
+        <img
+          src={`data:${thumbnail.mimeType};base64,${thumbnail.contentBase64}`}
+          alt=""
+          className="size-16 shrink-0 rounded-md border object-cover"
+        />
+      ) : (
+        <div
+          aria-hidden="true"
+          className="flex size-16 shrink-0 items-center justify-center rounded-md border bg-accent/30"
+        >
+          <Clapperboard className="size-6 text-muted-foreground" />
+        </div>
+      )}
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex items-center gap-2">
           <span className="truncate text-sm font-medium">{project.name}</span>

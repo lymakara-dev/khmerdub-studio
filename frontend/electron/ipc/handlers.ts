@@ -219,6 +219,16 @@ export function registerIpcHandlers(
     client.delete(`/projects/${projectId}`, apiTimeoutMs),
   );
 
+  // Phase 17 WP-3 project thumbnail data proxy (ADR-0017 "Thumbnail
+  // delivery"): ADR-0010's base64 convention — the thumbnail's raw bytes
+  // base64-encoded plus mime type, null content (success, not an error)
+  // for a project with no thumbnail or an unreadable stored path.
+  registerProjectIdHandler(
+    config,
+    IPC_CHANNELS.backendGetProjectThumbnail,
+    (projectId) => client.get(`/projects/${projectId}/thumbnail`, apiTimeoutMs),
+  );
+
   // Phase 5 WP-2 project shell commands (part 20, project:*) with the
   // ADR-0007 semantics ruled in TASKS.md: create = new database record;
   // open = load record + set recency + become the active project;
@@ -799,6 +809,7 @@ export function unregisterIpcHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.backendGetProject);
   ipcMain.removeHandler(IPC_CHANNELS.backendUpdateProject);
   ipcMain.removeHandler(IPC_CHANNELS.backendDeleteProject);
+  ipcMain.removeHandler(IPC_CHANNELS.backendGetProjectThumbnail);
   ipcMain.removeHandler(IPC_CHANNELS.projectCreate);
   ipcMain.removeHandler(IPC_CHANNELS.projectOpen);
   ipcMain.removeHandler(IPC_CHANNELS.projectSave);

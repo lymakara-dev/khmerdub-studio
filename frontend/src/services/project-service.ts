@@ -4,8 +4,10 @@ import { apiDelete, apiGet, apiPatch, apiPost } from "@/services/api-client";
 import {
   projectListSchema,
   projectSchema,
+  projectThumbnailSchema,
   type Project,
   type ProjectCreateInput,
+  type ProjectThumbnail,
   type ProjectUpdateInput,
 } from "@/types/project";
 
@@ -67,6 +69,22 @@ export function updateProjectRecord(
     projectSchema,
     { signal },
   );
+}
+
+/**
+ * Fetch a project's thumbnail content (Phase 17 WP-3; ADR-0017 via
+ * ADR-0010's base64 convention). Null `contentBase64`/`mimeType` is a
+ * valid success state — the project has no thumbnail yet, or its stored
+ * path is unreadable on disk (ADR-0010's harmless-leak posture). Throws
+ * `PROJECT_NOT_FOUND` for an unknown project id.
+ */
+export function getProjectThumbnail(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<ProjectThumbnail> {
+  return apiGet(`/projects/${projectId}/thumbnail`, projectThumbnailSchema, {
+    signal,
+  });
 }
 
 /** Delete a project record and every dependent row. */

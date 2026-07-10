@@ -66,6 +66,7 @@ describe("exposed surface", () => {
         "getProjectRecord",
         "updateProjectRecord",
         "deleteProjectRecord",
+        "getProjectThumbnail",
         "createProject",
         "openProject",
         "saveProject",
@@ -161,6 +162,11 @@ describe("request methods invoke their contract channels", () => {
       IPC_CHANNELS.backendDeleteProject,
       [PROJECT_ID],
       () => api.deleteProjectRecord(PROJECT_ID),
+    ],
+    [
+      IPC_CHANNELS.backendGetProjectThumbnail,
+      [PROJECT_ID],
+      () => api.getProjectThumbnail(PROJECT_ID),
     ],
     [
       IPC_CHANNELS.transcriptUpdateTranslation,

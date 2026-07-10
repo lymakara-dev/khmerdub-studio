@@ -127,6 +127,12 @@ describe("IPC command channels", () => {
     );
   });
 
+  it("includes the project thumbnail data proxy channel (Phase 17 WP-3; ADR-0017)", () => {
+    expect(IPC_CHANNELS.backendGetProjectThumbnail).toBe(
+      "backend:get-project-thumbnail",
+    );
+  });
+
   it("includes the render-jobs data proxy channel (Phase 16 WP-3; ADR-0016)", () => {
     expect(IPC_CHANNELS.backendGetJobRenderJobs).toBe(
       "backend:get-job-render-jobs",

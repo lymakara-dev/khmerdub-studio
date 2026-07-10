@@ -222,6 +222,16 @@ export const IPC_CHANNELS = {
   backendUpdateProject: "backend:update-project",
   /** Proxies `DELETE /api/v1/projects/{id}`; returns the raw envelope. */
   backendDeleteProject: "backend:delete-project",
+  /**
+   * Proxies `GET /api/v1/projects/{id}/thumbnail` (Phase 17 WP-3;
+   * ADR-0017 "Thumbnail delivery — a narrow base64 read endpoint"): the
+   * project thumbnail's raw bytes base64-encoded plus its mime type,
+   * following ADR-0010's base64 convention (a 320px JPEG is small).
+   * Both fields are null — success, not an error — when the project has
+   * no thumbnail yet or its stored path is unreadable on disk. 404
+   * `PROJECT_NOT_FOUND` for an unknown project. Raw envelope forwarded.
+   */
+  backendGetProjectThumbnail: "backend:get-project-thumbnail",
   // Job / queue-status data proxy channels (part 20, /jobs, /queue/status;
   // WP-3): the same per-endpoint proxy pattern as the project data
   // proxies above.
@@ -391,6 +401,8 @@ export type BackendCreateProjectChannel = typeof IPC_CHANNELS.backendCreateProje
 export type BackendGetProjectChannel = typeof IPC_CHANNELS.backendGetProject;
 export type BackendUpdateProjectChannel = typeof IPC_CHANNELS.backendUpdateProject;
 export type BackendDeleteProjectChannel = typeof IPC_CHANNELS.backendDeleteProject;
+export type BackendGetProjectThumbnailChannel =
+  typeof IPC_CHANNELS.backendGetProjectThumbnail;
 export type ProjectCreateChannel = typeof IPC_CHANNELS.projectCreate;
 export type ProjectOpenChannel = typeof IPC_CHANNELS.projectOpen;
 export type ProjectSaveChannel = typeof IPC_CHANNELS.projectSave;
@@ -476,6 +488,14 @@ export interface KhmerDubApi {
   ): Promise<IpcResult<BackendHttpResponse>>;
   /** Proxy `DELETE /api/v1/projects/{id}`. */
   deleteProjectRecord(projectId: string): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * Proxy `GET /api/v1/projects/{id}/thumbnail` (Phase 17 WP-3;
+   * ADR-0017): the project thumbnail's base64 content and mime type via
+   * ADR-0010's base64 convention. Null content/mime (success, not an
+   * error) when the project has no thumbnail or its path is unreadable;
+   * 404 `PROJECT_NOT_FOUND` for an unknown project.
+   */
+  getProjectThumbnail(projectId: string): Promise<IpcResult<BackendHttpResponse>>;
   // Project shell commands (part 20, project:*; ADR-0007 semantics).
   /** `project:create`: create a project record. */
   createProject(payload: ProjectCreatePayload): Promise<IpcResult<BackendHttpResponse>>;

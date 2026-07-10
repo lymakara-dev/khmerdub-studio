@@ -26,6 +26,7 @@ import {
 } from "@/services/dialog-service";
 import {
   deleteProjectRecord,
+  getProjectThumbnail,
   listProjectRecords,
 } from "@/services/project-service";
 import {
@@ -39,6 +40,7 @@ import type { Project } from "@/types/project";
 
 vi.mock("@/services/project-service", () => ({
   deleteProjectRecord: vi.fn(),
+  getProjectThumbnail: vi.fn(),
   listProjectRecords: vi.fn(),
 }));
 
@@ -56,6 +58,7 @@ vi.mock("@/services/dialog-service", () => ({
 
 const listProjectRecordsMock = vi.mocked(listProjectRecords);
 const deleteProjectRecordMock = vi.mocked(deleteProjectRecord);
+const getProjectThumbnailMock = vi.mocked(getProjectThumbnail);
 const createProjectMock = vi.mocked(createProject);
 const openProjectMock = vi.mocked(openProject);
 const saveProjectMock = vi.mocked(saveProject);
@@ -92,6 +95,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   useAppStore.setState({ activeProjectId: null });
   isDirectoryPickerAvailableMock.mockReturnValue(false);
+  // Most projects have no thumbnail yet — ADR-0017's null-content
+  // success state; per-row rendering is covered in
+  // project-list-item.test.tsx.
+  getProjectThumbnailMock.mockResolvedValue({
+    contentBase64: null,
+    mimeType: null,
+  });
 });
 
 afterEach(() => {

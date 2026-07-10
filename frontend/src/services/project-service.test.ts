@@ -13,6 +13,7 @@ import {
   createProjectRecord,
   deleteProjectRecord,
   getProjectRecord,
+  getProjectThumbnail,
   listProjectRecords,
   toUpdatePayload,
   updateProjectRecord,
@@ -203,6 +204,54 @@ describe("IPC transport (preload API present)", () => {
     );
   });
 
+  it("fetches a thumbnail through backend:get-project-thumbnail and maps to camelCase (ADR-0017)", async () => {
+    const api = stubIpcApi({
+      getProjectThumbnail: vi.fn().mockResolvedValue(
+        ipcOk(
+          envelope({ content_base64: "ZmFrZS1qcGVn", mime_type: "image/jpeg" }),
+        ),
+      ),
+    });
+
+    const thumbnail = await getProjectThumbnail(wireProject.id);
+
+    expect(thumbnail).toEqual({
+      contentBase64: "ZmFrZS1qcGVn",
+      mimeType: "image/jpeg",
+    });
+    expect(api.getProjectThumbnail).toHaveBeenCalledExactlyOnceWith(
+      wireProject.id,
+    );
+  });
+
+  it("treats a null-content thumbnail payload as success, not an error (ADR-0017)", async () => {
+    stubIpcApi({
+      getProjectThumbnail: vi
+        .fn()
+        .mockResolvedValue(
+          ipcOk(envelope({ content_base64: null, mime_type: null })),
+        ),
+    });
+
+    await expect(getProjectThumbnail(wireProject.id)).resolves.toEqual({
+      contentBase64: null,
+      mimeType: null,
+    });
+  });
+
+  it("maps PROJECT_NOT_FOUND on the thumbnail endpoint onto ApiError", async () => {
+    stubIpcApi({
+      getProjectThumbnail: vi
+        .fn()
+        .mockResolvedValue(ipcOk(notFoundEnvelope, { status: 404 })),
+    });
+
+    const error = await captureRejection(getProjectThumbnail("missing"));
+
+    expect(error.code).toBe("PROJECT_NOT_FOUND");
+    expect(error.status).toBe(404);
+  });
+
   it("maps the backend error envelope onto ApiError", async () => {
     stubIpcApi({
       getProjectRecord: vi
@@ -310,6 +359,28 @@ describe("HTTP fallback transport (no preload API)", () => {
     expect(init.method).toBe("DELETE");
     expect(init.body).toBeUndefined();
     expect(init.headers).toEqual({ Accept: "application/json" });
+  });
+
+  it("fetches a thumbnail from GET /api/v1/projects/{id}/thumbnail (ADR-0017)", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(
+        jsonResponse(
+          envelope({ content_base64: "ZmFrZS1qcGVn", mime_type: "image/jpeg" }),
+        ),
+      ),
+    );
+
+    const thumbnail = await getProjectThumbnail(wireProject.id);
+
+    expect(thumbnail).toEqual({
+      contentBase64: "ZmFrZS1qcGVn",
+      mimeType: "image/jpeg",
+    });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      `http://127.0.0.1:8000/api/v1/projects/${wireProject.id}/thumbnail`,
+    );
+    expect(init.method).toBe("GET");
   });
 
   it("maps the backend error envelope onto ApiError", async () => {

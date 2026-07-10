@@ -234,6 +234,7 @@ const IMPLEMENTED_CHANNELS = [
   IPC_CHANNELS.backendGetProject,
   IPC_CHANNELS.backendUpdateProject,
   IPC_CHANNELS.backendDeleteProject,
+  IPC_CHANNELS.backendGetProjectThumbnail,
   IPC_CHANNELS.projectCreate,
   IPC_CHANNELS.projectOpen,
   IPC_CHANNELS.projectSave,
@@ -558,6 +559,35 @@ describe("project data proxy channels", () => {
     },
   );
 
+  it("backend:get-project-thumbnail proxies GET /projects/{id}/thumbnail with the API timeout (Phase 17 WP-3; ADR-0017)", async () => {
+    register();
+    const proxied = {
+      ok: true,
+      data: {
+        status: 200,
+        requestId: "req-17",
+        payload: {
+          success: true,
+          data: { content_base64: "ZmFrZS1qcGVn", mime_type: "image/jpeg" },
+          meta: {},
+        },
+      },
+    };
+    mocks.clientGet.mockResolvedValue(proxied);
+
+    const result = await invoke(
+      IPC_CHANNELS.backendGetProjectThumbnail,
+      trustedEvent(),
+      PROJECT_ID,
+    );
+
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      `/projects/${PROJECT_ID}/thumbnail`,
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxied);
+  });
+
   it("backend:delete-project proxies DELETE /projects/{id} with the API timeout", async () => {
     register();
     await invoke(IPC_CHANNELS.backendDeleteProject, trustedEvent(), PROJECT_ID);
@@ -572,6 +602,8 @@ describe("project data proxy channels", () => {
     [IPC_CHANNELS.backendGetProject, []],
     [IPC_CHANNELS.backendUpdateProject, ["not-a-uuid", {}]],
     [IPC_CHANNELS.backendDeleteProject, [42]],
+    [IPC_CHANNELS.backendGetProjectThumbnail, ["not-a-uuid"]],
+    [IPC_CHANNELS.backendGetProjectThumbnail, []],
     [IPC_CHANNELS.projectOpen, ["not-a-uuid"]],
     [IPC_CHANNELS.projectSave, ["not-a-uuid", {}]],
   ] as const;

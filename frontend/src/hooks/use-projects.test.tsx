@@ -12,16 +12,20 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  PROJECT_THUMBNAILS_QUERY_KEY_PREFIX,
   PROJECTS_QUERY_KEY,
+  projectThumbnailQueryKey,
   useCreateProject,
   useDeleteProject,
   useOpenProject,
   useProjects,
+  useProjectThumbnail,
   useRenameProject,
 } from "@/hooks/use-projects";
 import { ApiError } from "@/services/api-error";
 import {
   deleteProjectRecord,
+  getProjectThumbnail,
   listProjectRecords,
 } from "@/services/project-service";
 import {
@@ -35,6 +39,7 @@ import type { Project } from "@/types/project";
 
 vi.mock("@/services/project-service", () => ({
   deleteProjectRecord: vi.fn(),
+  getProjectThumbnail: vi.fn(),
   listProjectRecords: vi.fn(),
 }));
 
@@ -47,6 +52,7 @@ vi.mock("@/services/project-shell-service", () => ({
 
 const listProjectRecordsMock = vi.mocked(listProjectRecords);
 const deleteProjectRecordMock = vi.mocked(deleteProjectRecord);
+const getProjectThumbnailMock = vi.mocked(getProjectThumbnail);
 const createProjectMock = vi.mocked(createProject);
 const openProjectMock = vi.mocked(openProject);
 const saveProjectMock = vi.mocked(saveProject);
@@ -117,6 +123,77 @@ describe("useProjects", () => {
     expect((result.current.error as ApiError).code).toBe(
       "BACKEND_UNREACHABLE",
     );
+  });
+});
+
+describe("useProjectThumbnail", () => {
+  it("scopes the query key to its own family, keyed by project id", () => {
+    expect(projectThumbnailQueryKey("proj-1")).toEqual([
+      ...PROJECT_THUMBNAILS_QUERY_KEY_PREFIX,
+      "proj-1",
+    ]);
+  });
+
+  it("exposes the thumbnail content fetched through the service layer", async () => {
+    getProjectThumbnailMock.mockResolvedValue({
+      contentBase64: "ZmFrZS1qcGVn",
+      mimeType: "image/jpeg",
+    });
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useProjectThumbnail(project.id), {
+      wrapper,
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.data).toEqual({
+      contentBase64: "ZmFrZS1qcGVn",
+      mimeType: "image/jpeg",
+    });
+    expect(getProjectThumbnailMock).toHaveBeenCalledExactlyOnceWith(
+      project.id,
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("treats null content as a success state, not an error (ADR-0017)", async () => {
+    getProjectThumbnailMock.mockResolvedValue({
+      contentBase64: null,
+      mimeType: null,
+    });
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useProjectThumbnail(project.id), {
+      wrapper,
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.isError).toBe(false);
+    expect(result.current.data).toEqual({ contentBase64: null, mimeType: null });
+  });
+
+  it("surfaces structured ApiError failures", async () => {
+    getProjectThumbnailMock.mockRejectedValue(
+      new ApiError({
+        code: "PROJECT_NOT_FOUND",
+        message: "The requested project does not exist.",
+        recoverable: true,
+      }),
+    );
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useProjectThumbnail(project.id), {
+      wrapper,
+    });
+
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+    expect((result.current.error as ApiError).code).toBe("PROJECT_NOT_FOUND");
   });
 });
 

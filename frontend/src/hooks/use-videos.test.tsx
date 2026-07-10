@@ -11,6 +11,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { PROJECT_THUMBNAILS_QUERY_KEY_PREFIX } from "@/hooks/use-projects";
 import {
   VIDEOS_QUERY_KEY_PREFIX,
   useDeleteVideo,
@@ -204,6 +205,10 @@ describe("video import/delete mutations", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: VIDEOS_QUERY_KEY_PREFIX,
     });
+    // Importing writes projects.thumbnail_path (Phase 17 WP-3; ADR-0017).
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: PROJECT_THUMBNAILS_QUERY_KEY_PREFIX,
+    });
   });
 
   it("useImportVideoFolder walks a directory and invalidates the cache", async () => {
@@ -224,6 +229,9 @@ describe("video import/delete mutations", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: VIDEOS_QUERY_KEY_PREFIX,
     });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: PROJECT_THUMBNAILS_QUERY_KEY_PREFIX,
+    });
   });
 
   it("useDeleteVideo deletes a video and invalidates the cache", async () => {
@@ -240,6 +248,10 @@ describe("video import/delete mutations", () => {
     expect(deleteVideoRecordMock).toHaveBeenCalledExactlyOnceWith(video.id);
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: VIDEOS_QUERY_KEY_PREFIX,
+    });
+    // Deleting recomputes projects.thumbnail_path (Phase 17 WP-3; ADR-0017).
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: PROJECT_THUMBNAILS_QUERY_KEY_PREFIX,
     });
   });
 

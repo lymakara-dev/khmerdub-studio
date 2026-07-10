@@ -82,6 +82,9 @@ const IPC_ROUTES: Readonly<Record<string, IpcRouteInvoke>> = {
   "PATCH /projects/:id": (api, params, body) =>
     api.updateProjectRecord(params.id, body as ProjectUpdatePayload),
   "DELETE /projects/:id": (api, params) => api.deleteProjectRecord(params.id),
+  // Project thumbnail data proxy (Phase 17 WP-3; ADR-0017).
+  "GET /projects/:id/thumbnail": (api, params) =>
+    api.getProjectThumbnail(params.id),
   // Job / queue-status data proxies (part 20, /jobs, /queue/status; WP-4).
   "GET /jobs": (api, _params, _body, query) => {
     const statusFilter = query.get("status");

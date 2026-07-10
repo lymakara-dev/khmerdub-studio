@@ -39,6 +39,26 @@ export type Project = z.output<typeof projectSchema>;
  */
 export const projectListSchema = z.array(projectSchema);
 
+/**
+ * Thumbnail payload of `GET /api/v1/projects/{id}/thumbnail` (Phase 17
+ * WP-3; ADR-0017 via ADR-0010's base64 convention). `contentBase64` is
+ * the thumbnail file's raw bytes base64-encoded, ready for a
+ * `data:<mime>;base64,` URL. Both fields are null — a valid success
+ * state, not an error — when the project has no thumbnail yet or its
+ * stored path is unreadable on disk (most projects start that way).
+ */
+export const projectThumbnailSchema = z
+  .object({
+    content_base64: z.string().nullable(),
+    mime_type: z.string().nullable(),
+  })
+  .transform((raw) => ({
+    contentBase64: raw.content_base64,
+    mimeType: raw.mime_type,
+  }));
+
+export type ProjectThumbnail = z.output<typeof projectThumbnailSchema>;
+
 /** Input for creating a project (part 20, POST /projects). */
 export interface ProjectCreateInput {
   readonly name: string;

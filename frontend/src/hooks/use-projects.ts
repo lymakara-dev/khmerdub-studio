@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   deleteProjectRecord,
+  getProjectThumbnail,
   listProjectRecords,
 } from "@/services/project-service";
 import {
@@ -29,6 +30,39 @@ export function useProjects() {
   return useQuery({
     queryKey: PROJECTS_QUERY_KEY,
     queryFn: ({ signal }) => listProjectRecords(signal),
+  });
+}
+
+/**
+ * Base key for every project thumbnail query (Phase 17 WP-3; ADR-0017).
+ * A distinct family rather than a `PROJECTS_QUERY_KEY` child: thumbnails
+ * change only when a video is imported or deleted (`import_videos`
+ * assigns, `delete_video` recomputes — never the project mutations that
+ * invalidate the list), so the video mutations in `use-videos.ts`
+ * invalidate this family and the frequent list invalidations skip it.
+ */
+export const PROJECT_THUMBNAILS_QUERY_KEY_PREFIX = [
+  "project-thumbnails",
+] as const;
+
+/** Query key for one project's thumbnail content. */
+export function projectThumbnailQueryKey(projectId: string) {
+  return [...PROJECT_THUMBNAILS_QUERY_KEY_PREFIX, projectId] as const;
+}
+
+/**
+ * Query a project's thumbnail content (ADR-0017 via ADR-0010's base64
+ * convention). Every library card fetches its own thumbnail
+ * independently, the same per-item posture as `useVideoAssets`. Null
+ * `contentBase64`/`mimeType` is a valid success state (most projects
+ * start without a thumbnail), never an error — callers fall back to the
+ * placeholder for it.
+ */
+export function useProjectThumbnail(projectId: string) {
+  return useQuery({
+    queryKey: projectThumbnailQueryKey(projectId),
+    queryFn: ({ signal }) => getProjectThumbnail(projectId, signal),
+    enabled: Boolean(projectId),
   });
 }
 
