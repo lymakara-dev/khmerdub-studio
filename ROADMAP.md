@@ -40,7 +40,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 13    | Text-to-Speech                 | ✅ Complete    |
 | 14    | Timeline Editor                | ✅ Complete    |
 | 15    | Audio Synchronization          | ✅ Complete    |
-| 16    | Rendering Pipeline             | 🟡 In Progress |
+| 16    | Rendering Pipeline             | ✅ Complete    |
 | 17    | Asset Management               | ⬜ Not Started |
 | 18    | Settings & Provider Management | ⬜ Not Started |
 | 19    | Performance Optimization       | ⬜ Not Started |
@@ -56,11 +56,11 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 16 — Rendering Pipeline**
+**Phase 17 — Asset Management**
 
 Status
 
-🟡 In Progress
+⬜ Not Started
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 
@@ -341,6 +341,22 @@ Deliverables
 
 ---
 
+## Phase 16 — Rendering Pipeline
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* Replaces the `Stage.RENDERING` no-op placeholder (ADR-0008's 8th of 9 pipeline stages) with a real worker producing a playable dubbed MP4: assembles the Khmer dub track from each segment's aligned `TtsOutput` audio (`adelay`/`amix` over a silent base, `loudnorm` to −16 LUFS, 48 kHz), re-encodes the source video with that track as AAC — `h264_nvenc` when a real test-encode probe succeeds, automatic `libx264` fallback otherwise — validates the output via ffprobe (container, video+audio streams, duration within ±1000 ms), and persists exactly one `RenderJob` row per job (replacement posture, first writer of the Phase 4 `render_jobs` table). All design rulings in ADR-0016; Khmer-voice-only mix and MP4-only container are the documented v1 scope, with subtitle generation, other containers/formats, and `render.completed` SSE explicitly deferred to a future export-stage phase
+* All-or-nothing failure posture (`RENDER_FAILED`, non-retryable — the in-worker NVENC→CPU fallback already absorbs the transient GPU class); skip chain for not-yet-processed videos; warn-and-omit tolerance for segments missing synthesized audio
+* `GET /jobs/{job_id}/render-jobs` read API (metadata only — deliberately not ADR-0010's base64 convention), IPC data proxy, and a Queue-page render-output summary (encoder, preset, duration, selectable output path) on completed jobs
+* Quality gates: backend `ruff` clean, `mypy` 18 pre-existing/verified-benign errors (zero new), `pytest` 429 passed (up from 367); frontend 745 tests (up from 722), `tsc -b` clean, Vite + Electron builds, oxlint clean (pre-existing warning only)
+* Live checks: direct-component verification ran the REAL full path — genuine MMS-TTS Khmer synthesis → real alignment → real render — producing an ffprobe-valid MP4 with the Khmer speech audible in the decoded dub track, encoded by real `h264_nvenc` on this machine's RTX 4070 (the first phase whose preferred hardware path ran for real, in both the test suite and the live check); CDP-driven live check verified the new IPC surface end to end against the running app
+
+---
+
 # Phase Completion Rules
 
 A phase is considered complete only when:
@@ -369,7 +385,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 16 — Rendering Pipeline**
+**Phase 17 — Asset Management**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 

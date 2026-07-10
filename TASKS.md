@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -418,6 +418,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 13 — Text-to-Speech (WP-1 → WP-4: MMS-TTS provider foundation, real tts stage, tts-outputs API, IPC & viewer extension; ADR-0015; 344 backend + 687 frontend tests; CDP-driven live check passed the real pipeline end to end plus a real-component direct check producing genuine, ffprobe-verified Khmer audio and a byte-for-byte-verified API round trip)
 * [x] Phase 14 — Timeline Editor (delivered at a scope narrower than the name — a translation review & correct workflow; design spec + TDD plan + subagent-driven development in an isolated worktree; 351 backend + 722 frontend tests; final whole-branch review caught and fixed the 16-bit waveform scaling bug before merge)
 * [x] Phase 15 — Audio Synchronization (Tasks 1–2: `align_audio` ffmpeg atempo wrapper + `AudioAlignmentWorker` in-place TtsOutput refinement; same spec → plan → subagent-driven process as Phase 14; 367 backend tests; zero Critical/Important findings in the final whole-branch review)
+* [x] Phase 16 — Rendering Pipeline (WP-1 → WP-3: ffmpeg rendering infrastructure, RenderingWorker + render_jobs replacement persistence, render-jobs read API/IPC/Queue-page surface; ADR-0016; 429 backend + 745 frontend tests; direct-component check rendered a real Khmer-dubbed MP4 via genuine h264_nvenc on this machine's GPU; CDP live check verified the new IPC surface end to end)
 
 ---
 
@@ -2231,6 +2232,42 @@ Phase 16 notes:
   Electron builds pass, oxlint clean (pre-existing `button.tsx`
   warning only). Verified no jest-dom matchers anywhere in the new
   test files.
+* Phase 16 closure — combined final gate on `main`: backend `ruff`
+  clean, `mypy` 18 pre-existing/verified-benign errors (182 files,
+  zero new), `pytest` 429 passed; frontend `npm test` 745/745 (34
+  files), `tsc -b` clean, Vite + Electron builds pass, oxlint clean
+  (pre-existing `button.tsx` warning only).
+* Direct-component verification (lead-run, no mocks anywhere): real
+  `MmsTtsProvider` synthesized genuine Khmer speech from a real
+  segment's translation → real `AudioAlignmentWorker` refined it →
+  real `RenderingWorker` mixed and encoded — the persisted `RenderJob`
+  row recorded **`h264_nvenc`** (a genuine GPU encode on this
+  machine's RTX 4070, 279 ms for a 4 s clip), the MP4 ffprobe-validated
+  (h264/aac, duration within tolerance), and the decoded dub track's
+  PCM showed the Khmer speech clearly audible (peak 27642) in the
+  segment's window. First phase whose preferred hardware path ran for
+  real in both the test suite and the live check.
+* CDP live check (same technique as Phases 5–13): `getJobRenderJobs`
+  present on `window.khmerdub`, live IPC round trips for job list and
+  render-jobs both OK, unknown-id returning the structured
+  `JOB_NOT_FOUND` envelope through the full renderer→preload→IPC→
+  backend path, and a pre-Phase-16 job legitimately returning an empty
+  render-jobs list (WP-3's designed render-less-completed-job case).
+  Two environment notes for future live checks: (1) the compiled
+  `electron/dist` must be rebuilt (`npm run build:electron`) after
+  merging electron-side changes, or the running shell exposes a stale
+  preload; (2) port 8000 (the shell's default backend port) was held
+  by a foreign process in this environment — launch with
+  `KHMERDUB_PORT=<free port>` (8016 used here), same class of caveat
+  as the port-5173 Vite note from Phase 6.
+* **Open roadmap question surfaced to the user at this closure (from
+  ADR-0016/the planning pass): ROADMAP.md v2.0 has no Export phase**,
+  yet ADR-0008's 9th stage (`export`) is still a no-op and
+  IMPLEMENTATION_SPEC's Export deliverables (MOV/MKV/WAV/MP3/SRT/VTT)
+  plus everything Phase 16 deferred (subtitle generation,
+  `render.completed` SSE, export UX) need an owning phase. ROADMAP.md
+  is user-authored and canonical — awaiting the user's decision on
+  where Export lives before Phase 17 planning assumes anything.
 
 Do not store permanent documentation here.
 
