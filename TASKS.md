@@ -81,24 +81,24 @@ Definition of Done
 
 Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
 
-## WP-1: ExportWorker + subtitle generation + render.completed (backend)
+## WP-1: ExportWorker + subtitle generation + render.completed (backend) ✅
 
-* [ ] `infrastructure/subtitles.py` (or similar; implementer reports
+* [x] `infrastructure/subtitles.py` (or similar; implementer reports
   placement): pure SRT/VTT text builders from segments+translations,
   three modes, SRT `HH:MM:SS,mmm` / VTT `HH:MM:SS.mmm`, UTF-8 no BOM
-* [ ] `workers/export_worker.py`: skip chain, graceful degrade for
+* [x] `workers/export_worker.py`: skip chain, graceful degrade for
   untranslated segments (warn + original text), six files under
   `media/<video_id>/export/`, Asset-row replacement (narrow delete of
   the video's prior subtitle assets — extend repository if no
   existing method fits), validation before completion,
   `EXPORT_FAILED` (added to the retry policy's non-retryable set)
-* [ ] Registered in `default_stage_registry()` ("eight"→"nine", ALL
+* [x] Registered in `default_stage_registry()` ("eight"→"nine", ALL
   stages real); module added to the conftest settings-isolation
   fixture (standing rule)
-* [ ] Scheduler emits `render.completed` `{jobId, videoId}` on
+* [x] Scheduler emits `render.completed` `{jobId, videoId}` on
   export-stage success (scheduler-side, NOT a StageContext seam —
   ADR-0018)
-* [ ] Tests: real Khmer text round-trip (read the files back, parse
+* [x] Tests: real Khmer text round-trip (read the files back, parse
   timestamps), all modes, degrade case, replacement on re-run, skip
   conditions, validation failure persists nothing, retry-policy
   classification, scheduler event emission (race-free — wait on the
@@ -2414,6 +2414,34 @@ Phase 18 notes:
 * With this phase, ALL NINE ADR-0008 stages are real — the pipeline
   is complete end to end.
 * Execution model: default per-WP sub-agent cycle, WP-1 → WP-2 → WP-3.
+
+* WP-1 reviewed and accepted (`f218b77`). The dispatch hit a session
+  limit and recovered on resume (6/6 lifetime). Lead rulings on the
+  eleven reported judgment calls, all ratified — highlights:
+  * Flat `infrastructure/subtitles.py` (TASKS.md's own floated name);
+    mode-named files (`original/khmer/bilingual` × `.srt/.vtt`) so
+    WP-2's `<stem>.<mode>.<ext>` copy naming maps 1:1.
+  * Bilingual degrade = a single original-text line (duplication
+    helps nobody); "untranslated" = no Translation row (content
+    inspection has no spec basis).
+  * Read-back validation with the rendering worker's
+    files-stay-for-diagnostics posture; a failed re-run leaves prior
+    Asset rows pointing at possibly-invalid reused paths — the exact
+    analogue of rendering's reused output path, accepted.
+  * `NoOpStageWorker` pre-registration loop removed as dead code (all
+    nine stages now register real workers — verified 9 register
+    calls; the class remains exported for tests). Ratified: keeping a
+    loop that is immediately fully overridden would be noise.
+  * Scheduler emits `render.completed` from the Job row already in
+    hand (`current.video_id`) — no extra query, no StageContext seam.
+  * File-I/O `OSError` maps to `EXPORT_FAILED` (nothing in part 20
+    fits better; ADR-0018 names only that code for stage failures).
+  * The non-monotonic validation test is genuine (seeded disorder,
+    not monkeypatched).
+* WP-1 quality gate (lead-verified, independently rerun): `ruff`
+  clean, `mypy` the exact 18 pre-existing errors (187 files, zero
+  new), `pytest` 483 passed (450 + 33; implementer twice, lead once —
+  no flakiness), `backend/data/` not recreated.
 
 Do not store permanent documentation here.
 
