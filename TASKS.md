@@ -77,18 +77,18 @@ Definition of Done
 
 Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
 
-## WP-1: Settings registry, API, and startup overrides (backend)
+## WP-1: Settings registry, API, and startup overrides (backend) ✅
 
-* [ ] Settings registry module: whitelisted keys derived from the
+* [x] Settings registry module: whitelisted keys derived from the
   pydantic fields (type/validation/default), `requires_restart`
   flags, `ui_theme` addition to `Settings`
-* [ ] Startup application: global-scope DB rows validated and applied
+* [x] Startup application: global-scope DB rows validated and applied
   onto the process Settings BEFORE engine/provider construction;
   env-set fields (via `model_fields_set`) never overridden; invalid
   values logged + skipped
-* [ ] `GET /settings` + `PATCH /settings` (upsert via the existing
+* [x] `GET /settings` + `PATCH /settings` (upsert via the existing
   repository; `null` resets; 422 unknown/invalid; global scope)
-* [ ] Tests: precedence matrix (default/db/env), ordering pin
+* [x] Tests: precedence matrix (default/db/env), ordering pin
   (overrides visible to the engine's construction), invalid-value
   skip, PATCH round-trip + reset, unknown-key 422, type validation
   per registered type, first-writer proof (rows actually in the
@@ -2531,6 +2531,41 @@ Phase 19 notes:
   dropped.
 * Execution model: default per-WP sub-agent cycle, WP-1 → WP-2 →
   WP-3.
+
+* WP-1 reviewed and accepted (`7ddf3bf`). Lead rulings on the ten
+  reported judgment calls, all ratified — highlights:
+  * The `settings.__dict__[key] = value` override write is the
+    load-bearing subtlety: plain assignment would add the field to
+    `model_fields_set` and destroy the env-vs-database source
+    attribution; a dedicated test pins that applied overrides stay
+    out of the set. Mutation in place is required because
+    `get_settings()`'s cached object IS the app's settings object.
+  * Pydantic validation reused via `validate_assignment` on a
+    defaults-only `model_construct()` throwaway — ranges, the
+    `ui_theme` Literal, and lax string coercion are the field's own,
+    nothing re-implemented (verified empirically before wiring).
+  * GET reports the NEXT-LAUNCH effective value (fresh PATCH shows
+    immediately with source `database`; `requires_restart` signals
+    the running process may differ) — consistent with the DB after
+    every write.
+  * PATCH atomic (all validated before any write), null-reset, new
+    422 extension codes `UNKNOWN_SETTING_KEY`/`INVALID_SETTING_VALUE`
+    (values never echoed), refreshed-list response for WP-3.
+  * Startup hook between `initialize_database` and
+    `initialize_queue_engine` — the ordering pin test asserts a
+    pre-seeded override reaches the engine's RetryPolicy
+    construction (private-field access, commented — construction
+    inputs have no public surface; accepted).
+  * One consistency note (accepted, recorded): the startup skip
+    warning logs the invalid stored value (`%r`) while PATCH never
+    echoes values — whitelisted keys are non-secret
+    (models/devices/ints/bools) and local-DB diagnostics outweigh
+    symmetry here; revisit only if a secret-bearing key is ever
+    whitelisted.
+* WP-1 quality gate (lead-verified, independently rerun): `ruff`
+  clean, `mypy` the exact 18 pre-existing errors (201 files, zero
+  new), `pytest` 549 passed (517 + 32; implementer twice, lead once —
+  no flakiness), `backend/data/` not recreated.
 
 Do not store permanent documentation here.
 
