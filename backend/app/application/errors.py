@@ -41,3 +41,27 @@ class TranslationNotFoundError(Exception):
     def __init__(self, translation_id: UUID) -> None:
         super().__init__(f"Translation {translation_id} does not exist")
         self.translation_id = translation_id
+
+
+class ExportNotReadyError(Exception):
+    """Raised when a user export targets a video with no completed render.
+
+    Maps to the ``EXPORT_NOT_READY`` code (ADR-0018): recoverable — the
+    user can run the pipeline and try again.
+    """
+
+    def __init__(self, video_id: UUID) -> None:
+        super().__init__(f"Video {video_id} has no completed render to export")
+        self.video_id = video_id
+
+
+class ExportDestinationError(Exception):
+    """Raised when a user export's destination fails path validation.
+
+    Carries only the validator's short, generic ``reason`` (part 15:
+    never log or echo full user paths).
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason

@@ -6,6 +6,7 @@ import pytest
 
 from backend.app.infrastructure.filesystem.path_validation import (
     PathValidationError,
+    validate_export_directory,
     validate_media_path,
 )
 
@@ -89,3 +90,85 @@ def test_symlink_escaping_its_directory_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(PathValidationError):
         validate_media_path(str(link))
+
+
+# -- validate_export_directory (ADR-0018, part 15 "Export paths") -----------
+
+
+def test_export_valid_writable_directory_resolves(tmp_path: Path) -> None:
+    """A real, absolute, writable directory resolves without error."""
+    destination = tmp_path / "exports"
+    destination.mkdir()
+
+    resolved = validate_export_directory(str(destination))
+
+    assert resolved == destination.resolve()
+
+
+def test_export_empty_path_is_rejected() -> None:
+    """An empty or blank destination is rejected before filesystem access."""
+    with pytest.raises(PathValidationError):
+        validate_export_directory("   ")
+
+
+def test_export_relative_path_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relative destination is rejected; only absolute paths are accepted."""
+    (tmp_path / "exports").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(PathValidationError):
+        validate_export_directory("exports")
+
+
+def test_export_path_traversal_segments_are_rejected(tmp_path: Path) -> None:
+    """A destination containing '..' segments is rejected outright."""
+    destination = tmp_path / "exports"
+    destination.mkdir()
+
+    with pytest.raises(PathValidationError):
+        validate_export_directory(str(tmp_path / "sub" / ".." / "exports"))
+
+
+def test_export_nonexistent_directory_is_rejected(tmp_path: Path) -> None:
+    """A destination that does not exist on disk is rejected."""
+    with pytest.raises(PathValidationError):
+        validate_export_directory(str(tmp_path / "missing"))
+
+
+def test_export_regular_file_is_rejected(tmp_path: Path) -> None:
+    """A regular file is rejected: only directories are accepted."""
+    file_path = tmp_path / "not_a_directory.txt"
+    file_path.write_text("content", encoding="utf-8")
+
+    with pytest.raises(PathValidationError):
+        validate_export_directory(str(file_path))
+
+
+def test_export_unwritable_directory_is_rejected(tmp_path: Path) -> None:
+    """A directory this process cannot write into is rejected."""
+    destination = tmp_path / "readonly"
+    destination.mkdir()
+    destination.chmod(0o555)
+    try:
+        with pytest.raises(PathValidationError):
+            validate_export_directory(str(destination))
+    finally:
+        destination.chmod(0o755)
+
+
+def test_export_symlink_escaping_its_directory_is_rejected(
+    tmp_path: Path,
+) -> None:
+    """A symlinked destination whose real target lives elsewhere is rejected."""
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    link = other_dir / "exports"
+    link.symlink_to(real_dir)
+
+    with pytest.raises(PathValidationError):
+        validate_export_directory(str(link))

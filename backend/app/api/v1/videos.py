@@ -12,8 +12,14 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.app.api.schemas import ErrorResponse, SuccessResponse
+from backend.app.application.commands import export as export_commands
 from backend.app.application.commands import video as video_commands
-from backend.app.application.errors import ProjectNotFoundError, VideoNotFoundError
+from backend.app.application.errors import (
+    ExportDestinationError,
+    ExportNotReadyError,
+    ProjectNotFoundError,
+    VideoNotFoundError,
+)
 from backend.app.application.queries import video as video_queries
 from backend.app.domain.entities.video import Video
 
@@ -74,6 +80,43 @@ class VideoImportResponseData(BaseModel):
     skipped: list[VideoImportSkipData]
 
 
+class VideoExportRequest(BaseModel):
+    """Payload for a user export (ADR-0018).
+
+    ``artifacts`` selects from the seven ADR-0018 deliverables; an
+    unknown name or an empty list fails Pydantic validation (422).
+    ``subtitle_mode`` picks which of the export stage's mode-named
+    subtitle files the ``srt``/``vtt`` artifacts copy.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    destination_path: str
+    artifacts: list[export_commands.ExportArtifact] = Field(min_length=1)
+    subtitle_mode: export_commands.SubtitleMode = "khmer"
+
+
+class ExportArtifactResultData(BaseModel):
+    """One requested artifact's outcome (ADR-0009's per-item posture).
+
+    ``overwritten`` documents the export's overwrite semantics per
+    ADR-0018 Risks: an existing file of the same name in the destination
+    is replaced, never silently — the flag reports that it happened.
+    """
+
+    artifact: str
+    success: bool
+    filename: str
+    overwritten: bool
+    reason: str | None
+
+
+class VideoExportResponseData(BaseModel):
+    """Per-artifact outcome of a user export, in request order."""
+
+    artifacts: list[ExportArtifactResultData]
+
+
 def _to_data(video: Video) -> VideoData:
     """Map a video entity to its API representation.
 
@@ -132,6 +175,55 @@ def _video_not_found() -> HTTPException:
             "message": "The requested video does not exist.",
             "recoverable": True,
         },
+    )
+
+
+def _export_not_ready() -> HTTPException:
+    """Build the structured 409 error for an unrendered video (ADR-0018).
+
+    Recoverable, mirroring how the existing recoverable conflict
+    (``QUEUE_BUSY``) maps: the resource exists but is not in a state the
+    action needs yet — run the pipeline to completion and retry.
+    """
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "code": "EXPORT_NOT_READY",
+            "message": "The video has no completed render to export yet.",
+            "recoverable": True,
+        },
+    )
+
+
+def _export_destination_invalid(exc: ExportDestinationError) -> HTTPException:
+    """Build the structured 422 error for a rejected destination.
+
+    A new part-20-extension code (no existing code covers a rejected
+    output folder): the request was well-formed but its destination
+    fails part 15's export-path validation — semantically the same
+    class of failure Pydantic's 422 covers, with the validator's short
+    generic reason (never the path itself) passed through.
+    """
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail={
+            "code": "EXPORT_DESTINATION_INVALID",
+            "message": f"The export destination was rejected: {exc.reason}.",
+            "recoverable": True,
+        },
+    )
+
+
+def _artifact_result_to_data(
+    result: export_commands.ArtifactResult,
+) -> ExportArtifactResultData:
+    """Map one artifact outcome to its API representation."""
+    return ExportArtifactResultData(
+        artifact=result.artifact,
+        success=result.success,
+        filename=result.filename,
+        overwritten=result.overwritten,
+        reason=result.reason,
     )
 
 
@@ -228,3 +320,48 @@ def get_video_assets(video_id: UUID) -> SuccessResponse[list[AssetData]]:
     except VideoNotFoundError as exc:
         raise _video_not_found() from exc
     return SuccessResponse(data=[_asset_to_data(asset) for asset in assets])
+
+
+@router.post(
+    "/{video_id}/export",
+    response_model=SuccessResponse[VideoExportResponseData],
+    responses={
+        status.HTTP_404_NOT_FOUND: {"model": ErrorResponse},
+        status.HTTP_409_CONFLICT: {"model": ErrorResponse},
+        status.HTTP_422_UNPROCESSABLE_ENTITY: {"model": ErrorResponse},
+    },
+    summary="Export a video's deliverables into a user-chosen folder",
+)
+def export_video(
+    video_id: UUID, payload: VideoExportRequest
+) -> SuccessResponse[VideoExportResponseData]:
+    """Produce the requested artifacts on demand (ADR-0018).
+
+    Request-level failures: 404 ``VIDEO_NOT_FOUND``, 409
+    ``EXPORT_NOT_READY`` (no completed render yet), 422
+    ``EXPORT_DESTINATION_INVALID`` (part 15 export-path validation).
+    Everything past those preconditions reports PER ARTIFACT (ADR-0009's
+    partial-success posture): each requested artifact comes back with
+    its success flag, output filename, overwrite flag, and — on failure
+    — a short reason. Exported files are never tracked as Asset rows.
+    """
+    try:
+        result = export_commands.export_video(
+            video_id,
+            payload.destination_path,
+            payload.artifacts,
+            payload.subtitle_mode,
+        )
+    except VideoNotFoundError as exc:
+        raise _video_not_found() from exc
+    except ExportDestinationError as exc:
+        raise _export_destination_invalid(exc) from exc
+    except ExportNotReadyError as exc:
+        raise _export_not_ready() from exc
+    return SuccessResponse(
+        data=VideoExportResponseData(
+            artifacts=[
+                _artifact_result_to_data(artifact) for artifact in result.artifacts
+            ]
+        )
+    )
