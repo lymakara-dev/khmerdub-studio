@@ -89,20 +89,20 @@ Per-WP sub-agent cycle (the default process), dependency order
 WP-1 -> WP-2 -> WP-3; lead reviews the diff, independently reruns the
 quality gates, commits, and merges before the next dispatch.
 
-## WP-1: Project thumbnails (backend)
+## WP-1: Project thumbnails (backend) ✅
 
-* [ ] `import_videos`: after a successful import batch, set the
+* [x] `import_videos`: after a successful import batch, set the
   project's `thumbnail_path` to the newest imported video's thumbnail
   asset path (skip videos whose thumbnail generation degraded);
   inside the existing transaction scope so the assignment can never
   half-apply
-* [ ] `delete_video`: recompute `thumbnail_path` (newest remaining
+* [x] `delete_video`: recompute `thumbnail_path` (newest remaining
   video with a thumbnail asset, or NULL) in the same transaction as
   the delete
-* [ ] `GET /projects/{project_id}/thumbnail` (queries/ +
+* [x] `GET /projects/{project_id}/thumbnail` (queries/ +
   route): ADR-0010 base64 convention; 404 `PROJECT_NOT_FOUND`;
   null-content success for no-thumbnail/unreadable-path
-* [ ] Tests: assignment on import, reassignment/NULL on delete,
+* [x] Tests: assignment on import, reassignment/NULL on delete,
   degraded-thumbnail video skipped as candidate, endpoint content
   round-trip (byte-for-byte against the real file), 404, null-content
   cases
@@ -2275,6 +2275,36 @@ Phase 17 notes:
 * Execution model: the default per-WP sub-agent cycle, WP-1 → WP-2 →
   WP-3 in dependency order (WP-2 is independent of WP-1 but sequenced
   to keep the established one-dispatch-at-a-time review cadence).
+* WP-1 reviewed and accepted (`c826189`). Lead rulings on the six
+  reported judgment calls, all ratified:
+  * Transaction placement: ADR-0017's "inside the existing transaction
+    scope" assumed the import batch transaction, but ADR-0010
+    deliberately generates thumbnails AFTER that transaction (ffmpeg
+    outside DB transactions) — the implementer correctly folded the
+    project-pointer write into `_generate_thumbnail`'s asset-save
+    transaction instead (asset row + pointer commit atomically, per
+    video, in batch order), which satisfies the ruling's actual intent
+    (never half-apply) strictly. Correctly NOT escalated as a
+    contradiction: a sequencing mismatch with existing code resolved
+    within intent is an implementer judgment call, exactly as briefed.
+  * Unconditional recompute on delete (reads only surviving rows in
+    the delete's transaction; skips the write when already correct) —
+    provably idempotent, avoids `updated_at` churn.
+  * "Newest": batch order at import; `(created_at, id)` at recompute,
+    UUID tiebreak within an old same-batch group — harmless at this
+    granularity, noted for awareness.
+  * `mimetypes.guess_type` + `image/jpeg` fallback for mime.
+  * Multiple thumbnail assets per video (not expected): last wins.
+  * Unreadable-path warning embeds the OSError (which contains the
+    path): ratified per ADR-0016's reasoning — a thumbnail path is an
+    application-managed path under `data_directory`, not a
+    user-personal path; part 15's no-user-paths rule targets the
+    latter. The existing `list_asset_content` precedent logs the same
+    class; both stay as they are.
+* WP-1 quality gate (lead-verified, independently rerun): `ruff`
+  clean, `mypy` the exact 18 pre-existing errors (182 files, zero
+  new), `pytest` 439 passed (429 + 10; implementer ran twice, lead
+  once more — no flakiness), `backend/data/` not recreated.
 
 Do not store permanent documentation here.
 
