@@ -119,24 +119,24 @@ quality gates, commits, and merges before the next dispatch.
   MP4, validation rejects a too-short/corrupt output, missing source
   raises structured error
 
-## WP-2: `RenderingWorker` + persistence (backend)
+## WP-2: `RenderingWorker` + persistence (backend) ✅
 
-* [ ] `workers/rendering_worker.py`: skip chain (no transcript / zero
+* [x] `workers/rendering_worker.py`: skip chain (no transcript / zero
   segments / zero `TtsOutput`s), per-segment gap tolerance (warn +
   omit), mix → render → validate orchestration, coarse
   `report_progress` milestones, temp files removed on success and
   preserved on failure (ADR-0016 / rendering-spec cleanup policy),
   all-or-nothing failure with `RENDER_FAILED` (validation failures
   included) and `SOURCE_FILE_MISSING` for a missing source video
-* [ ] `JobRepository.delete_render_jobs_for_job` (narrow delete, same
+* [x] `JobRepository.delete_render_jobs_for_job` (narrow delete, same
   posture as Phase 13's `delete_tts_outputs_for_transcript`) +
   replacement persistence: previous rows deleted, one new `RenderJob`
   row on success only
-* [ ] `RENDER_FAILED` added to the retry policy's explicit
+* [x] `RENDER_FAILED` added to the retry policy's explicit
   non-retryable set
-* [ ] Registered in `default_stage_registry()`; docstring updated
+* [x] Registered in `default_stage_registry()`; docstring updated
   "seven"→"eight" real workers
-* [ ] Tests: all skip conditions, replacement (re-run leaves exactly
+* [x] Tests: all skip conditions, replacement (re-run leaves exactly
   one row, old MP4 path reused), all-or-nothing (validation failure
   persists nothing, preserves temp files), per-segment omission
   warning (`caplog`, non-tautological — assert the rendered output's
@@ -2159,6 +2159,43 @@ Phase 16 notes:
   clean, `mypy` the exact 18 pre-existing errors in the same 6 test
   files (zero new), `pytest` 412 passed (367 + 45 new; implementer ran
   twice, lead once more post-conftest-fix — no flakiness).
+* WP-2 reviewed and accepted (`f0a41c5`). The dispatch was interrupted
+  by a session limit before any file was written and resumed cleanly
+  via SendMessage (4/4 successful recoveries across the project now).
+  The resumed session was assigned the LONG-STALE Phase 1-2-era
+  worktree (`agent-a09e5765589a1c68f`, flagged for cleanup since Phase
+  13); the implementer correctly fast-forwarded its isolated branch
+  only (never `main`) to the current tip before working — and the
+  post-merge worktree deletion has now retired that stale worktree for
+  good, closing the longstanding cleanup item as a side effect.
+  Lead rulings on the six reported judgment calls, all ratified:
+  * Skip chain evaluated before the source-file check — a job with
+    nothing to render completes as a no-op even if the source file
+    vanished; `SOURCE_FILE_MISSING` fires only when there is a mix to
+    encode. Cheap DB checks first is the sensible order.
+  * Source check is a plain `Path.is_file()` — full validation is the
+    `validate` stage's job; this only guards the deleted-since-then
+    window.
+  * `render_duration_ms` times the encode step only (ADR-0016's "the
+    encode's wall-clock"), inclusive of an engaged fallback retry.
+  * A `TtsOutput` row whose WAV is missing on disk is NOT warn+omitted
+    — it surfaces as `RENDER_FAILED` (all-or-nothing). The omission
+    tolerance covers a missing *row* (upstream graceful degrade), not
+    filesystem corruption. Good distinction, exactly right.
+  * Intermediates (`<job_id>.dub.wav` + filter script) live beside the
+    output under `rendering/`; on validation failure the invalid MP4
+    is also left for diagnostics (nothing persisted references it; the
+    next run overwrites with `-y`).
+  * `metadata_json` carries `mixed_segment_count`/
+    `omitted_segment_count`/`encoder`, mirroring sibling workers.
+* WP-2 quality gate (lead-verified, independently rerun): `ruff`
+  clean, `mypy` the exact 18 pre-existing errors (181 files), `pytest`
+  425 passed (412 + 11 worker + 2 retry cases; implementer ran three
+  times, lead once more — no flakiness), and `backend/data/`/
+  `backend/logs/` confirmed NOT recreated by the suite. Test quality
+  note: the omission and fallback tests assert real rendered-output
+  properties (decoded-MP4 PCM windows, the persisted encoder) beyond
+  their `caplog` lines — the Phase 15 non-tautology lesson is holding.
 
 Do not store permanent documentation here.
 
