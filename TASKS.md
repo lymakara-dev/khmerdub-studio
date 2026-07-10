@@ -104,9 +104,9 @@ Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
   classification, scheduler event emission (race-free — wait on the
   event, Phase 6's lesson)
 
-## WP-2: User export API (backend)
+## WP-2: User export API (backend) ✅
 
-* [ ] `POST /videos/{video_id}/export` `{destination_path,
+* [x] `POST /videos/{video_id}/export` `{destination_path,
   artifacts[], subtitle_mode?}`: MP4 copy, MOV/MKV remux (`-c copy`,
   new ffmpeg wrapper mirroring conventions), WAV/MP3 dub-audio
   extraction from the rendered MP4, subtitle copies
@@ -115,7 +115,7 @@ Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
   validation per part 15 (absolute, exists, writable, no traversal);
   every artifact validated (ffprobe for media, read-back for text);
   overwrite allowed and reported
-* [ ] Tests: full-artifact export against a real rendered fixture,
+* [x] Tests: full-artifact export against a real rendered fixture,
   per-artifact failure isolation (e.g. one bad artifact, rest
   succeed), EXPORT_NOT_READY, destination rejection cases, overwrite
   reported, exported-file validation (real ffprobe)
@@ -2441,6 +2441,33 @@ Phase 18 notes:
 * WP-1 quality gate (lead-verified, independently rerun): `ruff`
   clean, `mypy` the exact 18 pre-existing errors (187 files, zero
   new), `pytest` 483 passed (450 + 33; implementer twice, lead once —
+  no flakiness), `backend/data/` not recreated.
+
+* WP-2 reviewed and accepted (`816809a`). Lead rulings on the twelve
+  reported judgment calls, all ratified — highlights:
+  * `EXPORT_NOT_READY` → 409 (the `QUEUE_BUSY` precedent);
+    destination rejection → new `EXPORT_DESTINATION_INVALID` at 422
+    (well-formed request, semantically invalid field), path-free
+    messages.
+  * `audio_export.py` deliberately distinct from `audio_extraction.py`
+    (user deliverables at 48 kHz vs ASR's mono-16k preprocess) —
+    right separation; `validate_audio_export` exists because
+    `probe_media` requires a video stream BY DESIGN.
+  * Precondition order video → destination → readiness (fail-fast
+    request-shape errors before the state conflict).
+  * A completed render row whose FILE vanished passes the 409 gate
+    but fails each media artifact per-artifact — the row is the
+    readiness signal, the missing file is a production failure
+    (ADR-0009 posture), dedicated test.
+  * Destination symlink-escape rejection (import posture applied to
+    directories); duplicate artifacts processed in order (second
+    reports overwritten) — harmless.
+  * No conftest change needed: the command never calls
+    `get_settings()` (paths come from DB rows + request) — standing
+    rule correctly recognized as inapplicable.
+* WP-2 quality gate (lead-verified, independently rerun): `ruff`
+  clean, `mypy` the exact 18 pre-existing errors (193 files, zero
+  new), `pytest` 517 passed (483 + 34; implementer twice, lead once —
   no flakiness), `backend/data/` not recreated.
 
 Do not store permanent documentation here.
