@@ -20,147 +20,122 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 16 — Rendering Pipeline**
+**Phase 17 — Asset Management**
 
 Status
 
-✅ Complete
+🟡 In Progress
 
 ---
 
 # Sprint Goal
 
-Replace the `Stage.RENDERING` no-op placeholder (ADR-0008's 8th of 9
-pipeline stages) with a real worker that produces a playable dubbed
-MP4: assemble the Khmer dub track from each segment's aligned
-`TtsOutput` audio, normalize loudness to -16 LUFS, and encode the
-source video with the dub track as AAC — `h264_nvenc` when the GPU
-probe succeeds (a real RTX 4070 is present in this environment, so
-NVENC is genuinely live-verifiable this phase), `libx264` otherwise.
-All design rulings are recorded in **ADR-0016** (stage fold-in;
-Khmer-only mix v1; always-encode with runtime encoder detection;
-render-job replacement persistence; all-or-nothing `RENDER_FAILED`
-non-retryable failure posture; ±1000 ms output validation; subtitle
-generation and `render.completed` SSE explicitly deferred to the
-future export-stage phase — see the roadmap-gap risk below).
+Deliver the asset work earlier phases explicitly deferred, per
+**ADR-0017**: populate and render project thumbnails (deferred by name
+since Phase 5/ADR-0007 — `projects.thumbnail_path` gets its first
+writer, exactly as `render_jobs` did in Phase 16), and implement parts
+09/22's temporary-file cleanup policy for the derived-media orphans
+Phases 15–16 accumulated. Timeline preview strips stay deferred
+(nothing consumes them — no real timeline exists), and no Assets page
+is added (parts 13/21 define none).
 
-First phase to write the Phase 4 `render_jobs` table. No schema
-migration; one narrow repository extension
-(`delete_render_jobs_for_job`). New read API
-`GET /jobs/{job_id}/render-jobs` (metadata only — deliberately NOT
-ADR-0010's base64 convention; see ADR-0016) plus a minimal IPC proxy
-and Queue-page extension so a completed render is visible and findable.
+No schema migration anywhere. A project's thumbnail is its most
+recently imported video's EXISTING thumbnail asset (reuse, no new
+ffmpeg): `import_videos` assigns it, `delete_video` recomputes it.
+Delivery via `GET /projects/{project_id}/thumbnail` using ADR-0010's
+base64 convention (a 320px JPEG is small — appropriate here, unlike
+ADR-0016's MP4 ruling). Cleanup (`cleanup_derived_media`) runs after
+the rendering worker's success persistence, removes ONLY superseded
+intermediates, resolves its keep-set from live database rows (never
+by filename pattern), and is skippable via a new
+`Settings.preserve_intermediate_media` flag (part 09's "unless
+debugging is enabled").
 
 Definition of Done
 
-* Real `RenderingWorker` registered in `default_stage_registry()`
-  ("seven"→"eight" real workers); a job run against a video with
-  synthesized+aligned segments produces a playable MP4 under
-  `media/<video_id>/rendering/`, ffprobe-validated (readable container,
-  video+audio streams, duration within ±1000 ms of source).
-* One `RenderJob` row per job (replacement posture) recording the
-  encoder actually used, preset, output path, `completed=True`, and
-  wall-clock `render_duration_ms`; nothing persisted on failure.
-* Skip chain continues: no transcript / zero segments / zero segments
-  with a `TtsOutput` → logged no-op; a missing per-segment `TtsOutput`
-  among present ones is omitted with a warning, not a failure.
-* `RENDER_FAILED` in the retry policy's non-retryable set; missing
-  source video reports the existing `SOURCE_FILE_MISSING`.
-* `GET /jobs/{job_id}/render-jobs` + IPC proxy + Queue-page render
-  output display, tested end to end.
-* Quality gates: backend `ruff` clean, `mypy` no new errors beyond the
-  18 pre-existing/verified-benign, `pytest` all green; frontend
+* `import_videos` sets `projects.thumbnail_path` to the newest
+  video's thumbnail path (inside the existing transaction);
+  `delete_video` recomputes it (newest remaining video with a
+  thumbnail, or NULL); a video without a thumbnail is skipped as a
+  candidate, never an error.
+* `GET /projects/{project_id}/thumbnail`: base64 content + mime type;
+  404 `PROJECT_NOT_FOUND` on unknown id; success with null content
+  for a project with no thumbnail or an unreadable path (ADR-0010's
+  harmless-leak posture, not an error).
+* `cleanup_derived_media(video_id)`: removes superseded `tts/*.wav`
+  (segments whose current `TtsOutput` points elsewhere), stray
+  `*.stretched.wav`, and prior-run `rendering/*.dub.wav` +
+  `*.filter_complex` diagnostics; provably never deletes any file a
+  live `TtsOutput.audio_path`/`RenderJob.output_path`/
+  `Asset.file_path` references; best-effort (log-and-swallow, never a
+  stage failure); invoked by `RenderingWorker` after success
+  persistence; skipped entirely when
+  `Settings.preserve_intermediate_media` is true.
+* Project Library cards render the thumbnail (existing placeholder as
+  fallback) via a new IPC data proxy.
+* Quality gates: backend `ruff` clean, `mypy` no new errors beyond
+  the 18 pre-existing/verified-benign, `pytest` all green; frontend
   `npm test`, `tsc -b`, Vite + Electron builds, oxlint (pre-existing
   `button.tsx` warning only).
-* Live check: CDP-driven UI pass (synthetic test video exercises the
-  zero-segments skip path, as every phase since 8) plus the established
-  direct-component verification: real `RenderingWorker` + real ffmpeg
-  + real database against a real synthesized/aligned segment,
-  confirming a genuine ffprobe-playable MP4 and its `RenderJob` row.
+* Live check: CDP-driven UI pass (import a real video, see the
+  project card gain its real thumbnail) plus direct-component
+  verification of the cleanup path against a real media tree.
 
 ---
 
 # Work Packages
 
-Per-WP sub-agent cycle (the default process for ordinary phase
-execution): one work package per dispatch in dependency order
-WP-1 → WP-2 → WP-3; lead reviews the diff, independently reruns the
+Per-WP sub-agent cycle (the default process), dependency order
+WP-1 -> WP-2 -> WP-3; lead reviews the diff, independently reruns the
 quality gates, commits, and merges before the next dispatch.
 
-## WP-1: FFmpeg rendering infrastructure (backend) ✅
+## WP-1: Project thumbnails (backend)
 
-* [x] `infrastructure/ffmpeg/render_presets.py`: the four ADR-0016
-  presets (`draft`/`standard`/`high_quality`/`archival`) as
-  encoder-parameter maps for both `h264_nvenc` and `libx264`;
-  `standard` is the default
-* [x] `infrastructure/ffmpeg/encoder_detection.py`:
-  `detect_video_encoder()` — probes `h264_nvenc` with a real tiny test
-  encode (not just `-encoders` listing), caches the result per
-  process, falls back to `libx264`
-* [x] `infrastructure/ffmpeg/dub_mix.py`: `mix_dub_track()` — silent
-  `anullsrc` base of the video's `duration_ms`, each segment's WAV
-  placed at its `start_ms` via `adelay`, `amix` with input
-  normalization disabled, `loudnorm` to -16 LUFS, 48 kHz WAV output;
-  MUST use `-filter_complex_script` (argv-limit safety) from the start
-* [x] `infrastructure/ffmpeg/render.py`: `render_video()` — re-encodes
-  the source video with the dub track as AAC 48 kHz into MP4 using the
-  detected encoder + preset, subprocess timeout scaled to video
-  duration; `validate_render()` — ffprobe the output (readable, ≥1
-  video + ≥1 audio stream, duration within ±1000 ms of source)
-* [x] Structured exceptions and conventions exactly per the existing
-  wrappers (`audio_extraction.py`/`audio_alignment.py`: argument-list
-  `subprocess.run`, explicit timeout, structured exception with a
-  short generic reason, no user paths in messages)
-* [x] Tests: real ffmpeg subprocess calls against real tiny fixtures
-  (existing `make_sample_video` lavfi helper + tiny WAVs), no mocks —
-  encoder detection (mock only the probe failure path), preset map
-  integrity, mix places segments at correct offsets (probe the mixed
-  WAV), overlap tolerated, loudnorm applied, render produces a valid
-  MP4, validation rejects a too-short/corrupt output, missing source
-  raises structured error
+* [ ] `import_videos`: after a successful import batch, set the
+  project's `thumbnail_path` to the newest imported video's thumbnail
+  asset path (skip videos whose thumbnail generation degraded);
+  inside the existing transaction scope so the assignment can never
+  half-apply
+* [ ] `delete_video`: recompute `thumbnail_path` (newest remaining
+  video with a thumbnail asset, or NULL) in the same transaction as
+  the delete
+* [ ] `GET /projects/{project_id}/thumbnail` (queries/ +
+  route): ADR-0010 base64 convention; 404 `PROJECT_NOT_FOUND`;
+  null-content success for no-thumbnail/unreadable-path
+* [ ] Tests: assignment on import, reassignment/NULL on delete,
+  degraded-thumbnail video skipped as candidate, endpoint content
+  round-trip (byte-for-byte against the real file), 404, null-content
+  cases
 
-## WP-2: `RenderingWorker` + persistence (backend) ✅
+## WP-2: Derived-media cleanup (backend)
 
-* [x] `workers/rendering_worker.py`: skip chain (no transcript / zero
-  segments / zero `TtsOutput`s), per-segment gap tolerance (warn +
-  omit), mix → render → validate orchestration, coarse
-  `report_progress` milestones, temp files removed on success and
-  preserved on failure (ADR-0016 / rendering-spec cleanup policy),
-  all-or-nothing failure with `RENDER_FAILED` (validation failures
-  included) and `SOURCE_FILE_MISSING` for a missing source video
-* [x] `JobRepository.delete_render_jobs_for_job` (narrow delete, same
-  posture as Phase 13's `delete_tts_outputs_for_transcript`) +
-  replacement persistence: previous rows deleted, one new `RenderJob`
-  row on success only
-* [x] `RENDER_FAILED` added to the retry policy's explicit
-  non-retryable set
-* [x] Registered in `default_stage_registry()`; docstring updated
-  "seven"→"eight" real workers
-* [x] Tests: all skip conditions, replacement (re-run leaves exactly
-  one row, old MP4 path reused), all-or-nothing (validation failure
-  persists nothing, preserves temp files), per-segment omission
-  warning (`caplog`, non-tautological — assert the rendered output's
-  real property, not just the log), NVENC-fallback path, missing
-  job/video failure, proof that a render re-run never touches
-  `TtsOutput`/`Translation` rows
+* [ ] `cleanup_derived_media(video_id)` application helper: keep-set
+  resolved from live `TtsOutput`/`RenderJob`/`Asset` rows; removes
+  only superseded `tts/*.wav`, stray `*.stretched.wav`, prior-run
+  `rendering/*.dub.wav` + `*.filter_complex`; best-effort
+  log-and-swallow
+* [ ] `Settings.preserve_intermediate_media: bool = False`; cleanup
+  skipped entirely when true
+* [ ] `RenderingWorker` invokes it after success persistence (never
+  on failure/skip paths; a cleanup error never fails the stage)
+* [ ] Tests (this is the phase's highest-risk surface — ADR-0017
+  Risks): live-referenced files survive EVERY cleanup scenario
+  (dedicated disjointness proof), superseded orphans removed,
+  preserve-flag skip, cleanup error swallowed with the stage still
+  completing, failure/skip paths never clean
 
-## WP-3: Render-jobs read API, IPC, and Queue-page surface ✅
+## WP-3: Project Library thumbnail surface (frontend)
 
-* [x] `GET /jobs/{job_id}/render-jobs`: the job's render records
-  (encoder, preset, `output_path`, `completed`,
-  `render_duration_ms`, timestamps), `JOB_NOT_FOUND` on unknown id;
-  metadata only, no base64 (ADR-0016)
-* [x] IPC data proxy channel following the established `IPC_ROUTES`
-  pattern; preload exposure; Zod schema + renderer service
-  (snake_case wire → camelCase)
-* [x] Queue page: a completed job surfaces its latest render output
-  (encoder, preset, duration, output path) — minimal display,
-  follow existing Queue-page component patterns; richer export UX
-  belongs to the future export-stage phase
-* [x] Tests: API integration tests (real `TestClient`), IPC proxy
-  tests, component tests — REMINDER: this repo has NO
-  `@testing-library/jest-dom`; use native `getAttribute`/`!== null`
-  assertions
+* [ ] IPC data proxy for the thumbnail endpoint (established
+  `IPC_ROUTES`/preload pattern; sanctioned `ipc-client.test.ts` mock
+  widening if the api type change requires it)
+* [ ] Zod schema + project-service method (snake_case wire ->
+  camelCase) + hook
+* [ ] Project card renders the thumbnail image with the existing
+  placeholder as fallback (no layout redesign — the card already
+  reserves the slot)
+* [ ] Tests: proxy, service/schema, card-with-thumbnail,
+  card-fallback; NO jest-dom matchers (native assertions only)
 
 ---
 
@@ -200,11 +175,9 @@ quality gates, commits, and merges before the next dispatch.
   harmless (overwritten by `-y` on the next run), a `try/finally` would
   close the gap cleanly if this file is touched again.
 * [ ] (Phase 15) The original `tts/` WAV becomes an orphan once
-  `audio_alignment/` has the aligned copy — intentional (mirrors
-  ADR-0010's "a stray directory of derived cache files is a harmless
-  leak" precedent, confirmed by both task-level and final review), not
-  an oversight; each full pipeline run leaves one stale `tts/` file per
-  segment. Revisit only if disk growth ever becomes a real concern.
+  `audio_alignment/` has the aligned copy — being resolved by this
+  phase's `cleanup_derived_media` (ADR-0017, WP-2); tick when WP-2
+  lands.
 
 ---
 
@@ -2268,6 +2241,40 @@ Phase 16 notes:
   `render.completed` SSE, export UX) need an owning phase. ROADMAP.md
   is user-authored and canonical — awaiting the user's decision on
   where Export lives before Phase 17 planning assumes anything.
+  (Phase 17 planning update: the user said "continue to phase 17"
+  without resolving this; Asset Management proved independent of the
+  Export question, so planning proceeded and the question STAYS OPEN
+  for the user — re-surface it at Phase 17 closure.)
+
+Phase 17 notes:
+
+* Scope derivation: ROADMAP v2.0 names the phase; it has NO
+  IMPLEMENTATION_SPEC counterpart (older numbering jumps Rendering →
+  Export → Settings) and no handbook section — scope was assembled
+  from work earlier phases explicitly deferred: project thumbnails
+  (deferred BY NAME to "Asset Management" by Phase 5's rulings;
+  part 09 Thumbnail Generation), parts 09/22 temporary-file cleanup
+  (the Phase 15/16 orphan items in Low Priority), and the preview
+  strips question (deferred AGAIN — nothing consumes them; ADR-0017
+  records the YAGNI ruling). Design rulings in ADR-0017.
+* Pre-ADR verification, done directly: `projects.thumbnail_path`
+  (Phase 4, nullable) confirmed never written by any code; the
+  renderer's project schema already carries `thumbnailPath`
+  unrendered; `assets.video_id` is NOT NULL so a project thumbnail
+  cannot be an Asset row (the column is the right home — no
+  migration); ADR-0010's per-video thumbnail generation is the
+  reusable source. File-structure pass (the Phase 14 lesson) also
+  surfaced an empty scaffolded `ExportPage` placeholder
+  (`frontend/src/pages/export-page.tsx`) — recorded in ADR-0017 as
+  the natural home of the export surface when the user resolves the
+  no-Export-phase question.
+* The cleanup helper is this phase's highest-risk surface (it deletes
+  files): ADR-0017 mandates keep-set resolution from live database
+  rows (never filename patterns) and WP-2's tests must include a
+  dedicated disjointness proof. Review accordingly.
+* Execution model: the default per-WP sub-agent cycle, WP-1 → WP-2 →
+  WP-3 in dependency order (WP-2 is independent of WP-1 but sequenced
+  to keep the established one-dispatch-at-a-time review cadence).
 
 Do not store permanent documentation here.
 
@@ -2275,9 +2282,9 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 17 — Asset Management** (per `ROADMAP.md` v2.0)
+**Phase 18 — Settings & Provider Management** (per `ROADMAP.md` v2.0)
 
-Do not begin this phase until Phase 16 is complete.
+Do not begin this phase until Phase 17 is complete.
 
 ---
 

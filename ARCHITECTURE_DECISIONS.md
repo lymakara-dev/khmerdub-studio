@@ -2519,11 +2519,200 @@ reasoning)
 
 ---
 
+# ADR-0017
+
+Title
+
+Asset Management: Project Thumbnails, Derived-Media Cleanup, and the
+Deferred Preview Strips
+
+Date
+
+2026-07-10
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 17 is named "Asset Management" by ROADMAP.md v2.0 — a phase with
+no IMPLEMENTATION_SPEC counterpart (its older numbering jumps
+Rendering → Export → Settings) and no handbook section of its own.
+Its scope is therefore assembled from the asset work earlier phases
+explicitly deferred, verified directly against the code before this
+ADR was written:
+
+* **Project thumbnails** — the only work deferred to this phase BY
+  NAME: Phase 5 (ADR-0007 era) ruled "`thumbnail_path` is read-only in
+  the API; production of thumbnails belongs to a later phase (Asset
+  Management)" and the Project Library UI ships with "`thumbnail_path`
+  not rendered until Asset Management populates it." Part 09's
+  Thumbnail Generation section lists "Project thumbnail" first. The
+  column (`projects.thumbnail_path`, nullable) has existed since
+  Phase 4; the renderer's project schema already carries
+  `thumbnailPath` unrendered.
+* **Temporary/derived-media cleanup** — parts 09/22 (Temporary Files):
+  "Automatically remove after successful export unless debugging is
+  enabled." Concrete accumulated instances, all tracked in TASKS.md
+  Low Priority: the original `tts/` WAV orphaned once
+  `audio_alignment/` holds the aligned copy (Phase 15, one stale file
+  per segment per run); `align_audio`'s intermediate `.stretched.wav`
+  orphaned on a rare failure window (Phase 15); Phase 16's dub-mix
+  intermediates preserved on failure for diagnostics but never removed
+  by a later successful run.
+* **Timeline preview strips** (part 22, 10-second intervals) — deferred
+  by ADR-0010 "to whichever future phase builds [a real multi-track
+  timeline]." No such timeline exists (Phase 14 shipped a translation
+  review workflow), so strips would be produced-but-unconsumed assets.
+* Schema check: `assets` rows hang off videos (`video_id` FK), so a
+  project thumbnail cannot be an `Asset` row — `projects.
+  thumbnail_path` is its own column, which is exactly what Phase 4
+  provided. No migration is needed anywhere in this phase.
+* File-structure check (the Phase 14 lesson, repeated deliberately):
+  an empty scaffolded `ExportPage` placeholder exists at
+  `frontend/src/pages/export-page.tsx` ("Render and export dubbed
+  videos with configurable output settings") — not consumed this
+  phase, but recorded here as the natural home of the export surface
+  when the user resolves the open no-Export-phase roadmap question
+  (ADR-0016).
+
+---
+
+## Decision
+
+**Project thumbnails — reuse, don't regenerate.** A project's
+thumbnail is its most recently imported video's existing thumbnail
+asset (ADR-0010 already generates one per video at import): no new
+ffmpeg work, no new asset files. `import_videos` sets
+`projects.thumbnail_path` to the newest video's thumbnail path after a
+successful import; `delete_video` recomputes it (newest remaining
+video's thumbnail, or NULL when none remain). Thumbnail-generation
+failure already degrades gracefully at import (ADR-0010) — a video
+without a thumbnail simply doesn't become the project thumbnail
+candidate; the assignment falls back to the newest video that has one.
+
+**Thumbnail delivery — a narrow base64 read endpoint.**
+`GET /projects/{project_id}/thumbnail` returns the thumbnail's bytes
+using ADR-0010's base64 convention (appropriate here, unlike
+ADR-0016's MP4 ruling: a 320px JPEG is small). Response: the base64
+content + mime type; 404 `PROJECT_NOT_FOUND` for an unknown project;
+a project with no thumbnail returns success with null content (not an
+error — most projects start that way). One IPC data proxy plus a
+Project Library card image (with the existing placeholder as
+fallback) completes the surface.
+
+**Derived-media cleanup — conservative, on successful pipeline
+completion.** A new `cleanup_derived_media(video_id)` application
+helper removes ONLY superseded intermediates under the video's media
+directory: `tts/*.wav` files whose segment has a current `TtsOutput`
+pointing elsewhere (i.e. superseded by `audio_alignment/` copies),
+stray `*.stretched.wav`, and `rendering/*.dub.wav` +
+`*.filter_complex` leftovers (failure diagnostics from prior runs).
+It NEVER touches files any current database row references
+(`TtsOutput.audio_path`, `RenderJob.output_path`, `Asset.file_path`)
+— resolved against the live rows at cleanup time, not by pattern.
+The rendering worker invokes it after its success persistence (the
+last real stage today; the invocation moves to the export stage when
+that exists). Failures are logged and swallowed — cleanup is
+best-effort maintenance, never a stage failure (the same posture as
+`delete_video`'s best-effort directory removal).
+
+**A `Settings.preserve_intermediate_media` flag (default `False`)**
+implements part 09's "unless debugging is enabled": when true, the
+cleanup pass is skipped entirely. Env-configurable like every other
+setting; no UI surface (Settings phase owns that).
+
+**Preview strips stay deferred.** Building part 22's 10-second-interval
+strips now would produce assets nothing consumes — the same
+narrower-than-aspirational-spec posture as Phase 6's queue columns,
+Phase 13's voice selection, and ADR-0016's subtitle deferral. The
+`assets` table's `preview` type stays unwritten; the TASKS.md Low
+Priority item stays, re-pointed at whichever phase builds a real
+timeline.
+
+**No Assets page.** The app's nav has no assets surface and parts
+13/21 define none; asset visibility remains per-feature (video
+thumbnails in the library, waveforms in the review UI, render outputs
+on the Queue page).
+
+---
+
+## Alternatives Considered
+
+* **Generate a dedicated project thumbnail** (compose/copy a distinct
+  file per project) — rejected: duplicates bytes already on disk, adds
+  an ffmpeg path for zero visual difference, and creates a second
+  cleanup obligation.
+* **An `Asset` row for the project thumbnail** — rejected: `assets.
+  video_id` is NOT NULL by schema; inventing a nullable variant means
+  a migration part 19 doesn't call for, when `projects.thumbnail_path`
+  already exists precisely for this.
+* **Scheduler-level cleanup hook** (queue engine fires cleanup on job
+  completion) — rejected for now: touches the Phase 6 engine for
+  something one worker can invoke directly; revisit if more stages
+  ever need completion hooks.
+* **Pattern-based cleanup** (delete by filename convention alone) —
+  rejected: a bug in path derivation could delete a live artifact;
+  resolving the keep-set from current DB rows makes the delete-set
+  provably disjoint from everything referenced.
+* **Building preview strips now** — rejected (YAGNI, above).
+
+---
+
+## Migration
+
+None. No schema change; `projects.thumbnail_path` (Phase 4) gets its
+first writer, exactly as `render_jobs` did in Phase 16.
+
+---
+
+## Risks
+
+* Cleanup deletes files — the conservative keep-set resolution is the
+  safety mechanism, and tests must prove a live-referenced file
+  survives every cleanup scenario. A cleanup bug is data loss; this is
+  the phase's highest-risk surface and its tests should be reviewed
+  accordingly.
+* `import_videos` and `delete_video` gain a project-row write —
+  keep it inside the existing transaction scope so a thumbnail
+  assignment can never half-apply.
+* A project thumbnail can go stale if its source video's media
+  directory is removed outside `delete_video` — accepted; the read
+  endpoint returns null content for an unreadable path rather than
+  erroring (same harmless-leak tolerance as ADR-0010).
+
+---
+
+## Related Documents
+
+09 Video Processing (Thumbnail Generation, Temporary Files)
+
+19 Database ERD & Schema Specification (`projects.thumbnail_path`,
+`assets`)
+
+20 API & IPC Specification
+
+22 FFmpeg Cookbook (Temporary Files; the deferred preview strips)
+
+ADR-0007 (database-authoritative projects; the phase that deferred
+thumbnail production here)
+
+ADR-0010 (per-video thumbnail generation this phase reuses; the base64
+convention this endpoint follows; the harmless-leak posture)
+
+ADR-0016 (the open no-Export-phase question; the rendering worker this
+phase's cleanup hooks onto)
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0017
+ADR-0018
 
 ...
 
