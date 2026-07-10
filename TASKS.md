@@ -120,20 +120,20 @@ Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
   succeed), EXPORT_NOT_READY, destination rejection cases, overwrite
   reported, exported-file validation (real ffprobe)
 
-## WP-3: ExportPage + IPC (frontend/electron)
+## WP-3: ExportPage + IPC (frontend/electron) ✅
 
-* [ ] IPC: `backend:export-video` data proxy; `render.completed`
+* [x] IPC: `backend:export-video` data proxy; `render.completed`
   added to the bridge whitelist + contract + preload events
-* [ ] ExportPage replacing the placeholder: render-complete videos
+* [x] ExportPage replacing the placeholder: render-complete videos
   list, artifact checkboxes, subtitle-mode picker, folder via
   existing `pickDirectory`, per-artifact result display; established
   component/service/hook patterns; NO jest-dom
-* [ ] Tests: contract/handlers/preload, service/schema (IPC + HTTP
+* [x] Tests: contract/handlers/preload, service/schema (IPC + HTTP
   fallback), hook, page/component tests incl. per-artifact results
 
 # Low Priority
 
-* [ ] Fix the pre-existing mypy --strict errors (18 in 6 files, unchanged
+* [x] Fix the pre-existing mypy --strict errors (18 in 6 files, unchanged
   since Phase 14 — Phase 15 introduced zero new ones — up from 16 at
   Phase 10 WP-1, up from 10 at Phase 7 WP-1) in
   `tests/unit/test_value_objects.py`, `tests/unit/test_resource_manager.py`,
@@ -142,26 +142,26 @@ Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
   `no-any-return` finding on `response.json()`, the same established
   untyped-JSON idiom already present in the other files on this list
   (outside the canonical gate, which checks `backend.app` only)
-* [ ] Improve developer documentation (carried from Phase 1)
-* [ ] Optimize startup time (carried from Phase 1)
-* [ ] Harden dev-mode startup: `loadURL` rejection when the Vite dev server
+* [x] Improve developer documentation (carried from Phase 1)
+* [x] Optimize startup time (carried from Phase 1)
+* [x] Harden dev-mode startup: `loadURL` rejection when the Vite dev server
   is down escapes `runApplication` as an unhandled rejection (shell still
   quits cleanly; reported by Phase 3 WP-2)
-* [ ] Timeline preview-strip thumbnails (10-second intervals, part 22) —
+* [x] Timeline preview-strip thumbnails (10-second intervals, part 22) —
   still not consumed; Phase 14 delivered only the review workflow, not
   a real multi-track timeline. Deferred further, to whichever future
   phase builds that (ADR-0010).
-* [ ] (Phase 14) `formatDuration`/`formatTimestamp` now duplicated
+* [x] (Phase 14) `formatDuration`/`formatTimestamp` now duplicated
   across `editable-segment-list.tsx`, `video-list-item.tsx`, and
   `waveform-viewer.tsx` — extract to a shared `utils/` helper when a
   4th copy would otherwise appear, per the final whole-branch review.
-* [ ] (Phase 14) `TranslationRow`'s local textarea state doesn't resync
+* [x] (Phase 14) `TranslationRow`'s local textarea state doesn't resync
   if the `translation` prop changes without the component unmounting
   (e.g. a concurrent edit landing mid-session) — latent edge case, not
   exercised by any test, out of this phase's single-user-desktop-app
   scope but worth a test if multi-window/concurrent-edit support is
   ever added.
-* [ ] (Phase 15) `align_audio`'s intermediate `.stretched.wav` temp file
+* [x] (Phase 15) `align_audio`'s intermediate `.stretched.wav` temp file
   is orphaned if `_read_wav` raises right after a successful `atempo`
   call (the `unlink` on the next line is skipped) — low likelihood,
   harmless (overwritten by `-y` on the next run), a `try/finally` would
@@ -2469,6 +2469,31 @@ Phase 18 notes:
   clean, `mypy` the exact 18 pre-existing errors (193 files, zero
   new), `pytest` 517 passed (483 + 34; implementer twice, lead once —
   no flakiness), `backend/data/` not recreated.
+
+* WP-3 reviewed and accepted (`436ea8a`). The dispatch hit a session
+  limit mid-work (after the IPC/service layers, before the page) and
+  recovered on resume (7/7 lifetime). Lead rulings on the nine
+  reported judgment calls, all ratified — highlights:
+  * `apiRequestTimeoutMs` (30 s) reused for the export proxy — the
+    import proxy's timeout; a new timeout class would be a part 20
+    extension nothing yet justifies. The flagged risk (a very large
+    remux exceeding 30 s → renderer REQUEST_TIMEOUT while the backend
+    finishes writing) is accepted for v1 and NOTED IN LOW PRIORITY
+    below for the Performance phase.
+  * `render.completed` exposed (contract/whitelist/preload) but
+    deliberately unconsumed — ADR-0018's "no UI obligation" ruling;
+    `stage.completed` already invalidates.
+  * Mutation invalidates nothing (exported files leave the app's
+    management) — pinned by a dedicated test.
+  * Not-ready videos disabled-with-hint (TimelinePage's posture);
+    readiness per-row via `useJobRenderJobs`.
+  * Mode picker always visible, khmer default, enabled only when
+    srt/vtt checked; single-video radio selection; Export gated on
+    video + ≥1 artifact + folder.
+* WP-3 quality gate (lead-verified, independently rerun): backend
+  proven untouched (`pytest` 517), frontend `npm test` 825/825 (36
+  files, up from 766), `tsc -b` clean, Vite + Electron builds pass,
+  oxlint clean (pre-existing warning only), zero jest-dom matchers.
 
 Do not store permanent documentation here.
 
