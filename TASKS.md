@@ -20,116 +20,147 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 15 — Audio Synchronization**
+**Phase 16 — Rendering Pipeline**
 
 Status
 
-✅ Complete
+🟡 In Progress
 
 ---
 
 # Sprint Goal
 
-Replace the `Stage.AUDIO_ALIGNMENT` no-op placeholder (ADR-0008's
-reserved 7th of 9 pipeline stages) with a real worker: conservatively
-stretch or compress each segment's already-synthesized Khmer TTS audio
-toward its original segment duration, pad with silence if still short,
-never truncate if still long. Full scope reasoning is recorded in
-`docs/superpowers/specs/2026-07-09-audio-synchronization-design.md`.
-This phase's own name already matches what shipped — no scope-name
-caveat needed the way Phase 14's did.
+Replace the `Stage.RENDERING` no-op placeholder (ADR-0008's 8th of 9
+pipeline stages) with a real worker that produces a playable dubbed
+MP4: assemble the Khmer dub track from each segment's aligned
+`TtsOutput` audio, normalize loudness to -16 LUFS, and encode the
+source video with the dub track as AAC — `h264_nvenc` when the GPU
+probe succeeds (a real RTX 4070 is present in this environment, so
+NVENC is genuinely live-verifiable this phase), `libx264` otherwise.
+All design rulings are recorded in **ADR-0016** (stage fold-in;
+Khmer-only mix v1; always-encode with runtime encoder detection;
+render-job replacement persistence; all-or-nothing `RENDER_FAILED`
+non-retryable failure posture; ±1000 ms output validation; subtitle
+generation and `render.completed` SSE explicitly deferred to the
+future export-stage phase — see the roadmap-gap risk below).
 
-Backend-only: no new schema, no new `Settings`, no new API endpoint, no
-new IPC channel. `GET /transcripts/{id}/tts-outputs` and the Phase 14
-review UI already transparently serve whatever `TtsOutput.audio_path`
-currently points to once this stage runs.
-
-This phase used the same process Phase 14 introduced: brainstormed
-into a written design spec, then a full TDD implementation plan
-(`docs/superpowers/plans/2026-07-09-audio-synchronization.md`), then
-executed via subagent-driven development (fresh implementer + fresh
-reviewer subagent per task, both tasks individually reviewed clean,
-plus a final whole-branch review on the most capable available model —
-zero Critical/Important findings this time, no fix cycle needed, unlike
-Phase 14's one blocking finding).
+First phase to write the Phase 4 `render_jobs` table. No schema
+migration; one narrow repository extension
+(`delete_render_jobs_for_job`). New read API
+`GET /jobs/{job_id}/render-jobs` (metadata only — deliberately NOT
+ADR-0010's base64 convention; see ADR-0016) plus a minimal IPC proxy
+and Queue-page extension so a completed render is visible and findable.
 
 Definition of Done
 
-* `align_audio` (new `infrastructure/ffmpeg/audio_alignment.py`): reads
-  a WAV's duration, computes ffmpeg `atempo`'s speed multiplier as
-  `actual_duration_ms / target_duration_ms` (not the reverse — caught
-  and fixed once while writing the plan, then independently re-verified
-  three separate times across both task reviews and the final review),
-  clamped to `[0.85, 1.15]`; applies `atempo` via a real subprocess
-  call; pads with trailing silence if still short of the target; never
-  truncates if still long, instead returning a `within_ceiling` flag
-  the caller uses to log a sync warning.
-* `AudioAlignmentWorker` (new `workers/audio_alignment_worker.py`)
-  replaces the stage's no-op in `default_stage_registry()`. Each
-  segment is aligned independently toward its own `start_ms`/`end_ms`
-  window — no cross-segment cascading timeline adjustment. A segment's
-  "ceiling" is the next segment's `start_ms`, or the video's
-  `duration_ms` for the last segment. On success, that segment's
-  existing `TtsOutput` row is refined in place (same `id`, new
-  `audio_path`/`duration_ms`/checksum under a new
-  `media/<video_id>/audio_alignment/` subdirectory) — mirroring Phase
-  12's in-place refinement of `Translation.translated_text`. On a
-  per-segment failure, the stage gracefully degrades (Phase 12's
-  posture, not Phase 13's TTS all-or-nothing posture): logs a warning,
-  leaves that segment's `TtsOutput` completely untouched, continues to
-  the next segment — the stage itself always completes.
-* Skip conditions continue the established chain: no transcript, zero
-  segments, a segment with no `Translation` yet, a segment with no
-  `TtsOutput` yet — all skip without failing.
-* Quality gates: backend `ruff` clean, `mypy` 18 pre-existing/
-  verified-benign errors (same set as Phase 14, zero new), `pytest` 367
-  passed (up from 351).
-* Live check: same environmental limitation as every phase since 8 (the
-  synthetic test video has no real speech, so this stage's zero-segments
-  skip path is what the live UI exercises) — compensated by the same
-  direct-component verification technique: real `AudioAlignmentWorker`
-  + real `align_audio` + real database against a real synthesized
-  segment, confirming the `TtsOutput` row's audio genuinely changed
-  duration/checksum.
+* Real `RenderingWorker` registered in `default_stage_registry()`
+  ("seven"→"eight" real workers); a job run against a video with
+  synthesized+aligned segments produces a playable MP4 under
+  `media/<video_id>/rendering/`, ffprobe-validated (readable container,
+  video+audio streams, duration within ±1000 ms of source).
+* One `RenderJob` row per job (replacement posture) recording the
+  encoder actually used, preset, output path, `completed=True`, and
+  wall-clock `render_duration_ms`; nothing persisted on failure.
+* Skip chain continues: no transcript / zero segments / zero segments
+  with a `TtsOutput` → logged no-op; a missing per-segment `TtsOutput`
+  among present ones is omitted with a warning, not a failure.
+* `RENDER_FAILED` in the retry policy's non-retryable set; missing
+  source video reports the existing `SOURCE_FILE_MISSING`.
+* `GET /jobs/{job_id}/render-jobs` + IPC proxy + Queue-page render
+  output display, tested end to end.
+* Quality gates: backend `ruff` clean, `mypy` no new errors beyond the
+  18 pre-existing/verified-benign, `pytest` all green; frontend
+  `npm test`, `tsc -b`, Vite + Electron builds, oxlint (pre-existing
+  `button.tsx` warning only).
+* Live check: CDP-driven UI pass (synthetic test video exercises the
+  zero-segments skip path, as every phase since 8) plus the established
+  direct-component verification: real `RenderingWorker` + real ffmpeg
+  + real database against a real synthesized/aligned segment,
+  confirming a genuine ffprobe-playable MP4 and its `RenderJob` row.
 
 ---
 
 # Work Packages
 
-Recorded after the fact — see Sprint Goal for why this phase used
-subagent-driven development instead of the usual work-package
-sub-agent cycle. Task numbers match
-`docs/superpowers/plans/2026-07-09-audio-synchronization.md`.
+Per-WP sub-agent cycle (the default process for ordinary phase
+execution): one work package per dispatch in dependency order
+WP-1 → WP-2 → WP-3; lead reviews the diff, independently reruns the
+quality gates, commits, and merges before the next dispatch.
 
-## Task 1: `align_audio` ffmpeg wrapper ✅
+## WP-1: FFmpeg rendering infrastructure (backend)
 
-* [x] `AudioAlignmentError`, `AlignedAudio` (frozen dataclass:
-  `output_path`/`duration_ms`/`within_ceiling`), `align_audio()` — pure
-  I/O, mirrors `audio_extraction.py`/`waveform.py`'s established
-  ffmpeg-wrapper conventions exactly (argument-list `subprocess.run`,
-  explicit timeout, structured exception with a short generic reason)
-* [x] Tests: within-bound stretch, within-bound compress,
-  pad-with-silence when the bound can't close the gap,
-  overflow-within-ceiling (never truncated), overflow-past-ceiling
-  (flagged, still never truncated), exact-match needs no stretch,
-  missing-source raises a structured error — all against real tiny WAV
-  fixtures and real `ffmpeg atempo` subprocess calls, no mocks
+* [ ] `infrastructure/ffmpeg/render_presets.py`: the four ADR-0016
+  presets (`draft`/`standard`/`high_quality`/`archival`) as
+  encoder-parameter maps for both `h264_nvenc` and `libx264`;
+  `standard` is the default
+* [ ] `infrastructure/ffmpeg/encoder_detection.py`:
+  `detect_video_encoder()` — probes `h264_nvenc` with a real tiny test
+  encode (not just `-encoders` listing), caches the result per
+  process, falls back to `libx264`
+* [ ] `infrastructure/ffmpeg/dub_mix.py`: `mix_dub_track()` — silent
+  `anullsrc` base of the video's `duration_ms`, each segment's WAV
+  placed at its `start_ms` via `adelay`, `amix` with input
+  normalization disabled, `loudnorm` to -16 LUFS, 48 kHz WAV output;
+  MUST use `-filter_complex_script` (argv-limit safety) from the start
+* [ ] `infrastructure/ffmpeg/render.py`: `render_video()` — re-encodes
+  the source video with the dub track as AAC 48 kHz into MP4 using the
+  detected encoder + preset, subprocess timeout scaled to video
+  duration; `validate_render()` — ffprobe the output (readable, ≥1
+  video + ≥1 audio stream, duration within ±1000 ms of source)
+* [ ] Structured exceptions and conventions exactly per the existing
+  wrappers (`audio_extraction.py`/`audio_alignment.py`: argument-list
+  `subprocess.run`, explicit timeout, structured exception with a
+  short generic reason, no user paths in messages)
+* [ ] Tests: real ffmpeg subprocess calls against real tiny fixtures
+  (existing `make_sample_video` lavfi helper + tiny WAVs), no mocks —
+  encoder detection (mock only the probe failure path), preset map
+  integrity, mix places segments at correct offsets (probe the mixed
+  WAV), overlap tolerated, loudnorm applied, render produces a valid
+  MP4, validation rejects a too-short/corrupt output, missing source
+  raises structured error
 
-## Task 2: `AudioAlignmentWorker` ✅
+## WP-2: `RenderingWorker` + persistence (backend)
 
-* [x] Per-segment independent alignment loop, ceiling computed from the
-  next segment's `start_ms` (or the video's `duration_ms` for the
-  last), in-place `TtsOutput` refinement via the existing
-  `save_tts_output` (same `id` — an update, not an insert), graceful
-  per-segment degrade on `AudioAlignmentError`
-* [x] Registered in `default_stage_registry()`; docstring updated
-  "six"→"seven" real workers
-* [x] Tests: in-place refinement, ceiling-source correctness (two
-  `caplog`-based regression guards — independently re-derived and
-  confirmed non-tautological by both the task reviewer and the final
-  reviewer), graceful degrade leaves a failing segment's row untouched
-  while a sibling segment still succeeds, all four skip conditions,
-  missing-job-record failure
+* [ ] `workers/rendering_worker.py`: skip chain (no transcript / zero
+  segments / zero `TtsOutput`s), per-segment gap tolerance (warn +
+  omit), mix → render → validate orchestration, coarse
+  `report_progress` milestones, temp files removed on success and
+  preserved on failure (ADR-0016 / rendering-spec cleanup policy),
+  all-or-nothing failure with `RENDER_FAILED` (validation failures
+  included) and `SOURCE_FILE_MISSING` for a missing source video
+* [ ] `JobRepository.delete_render_jobs_for_job` (narrow delete, same
+  posture as Phase 13's `delete_tts_outputs_for_transcript`) +
+  replacement persistence: previous rows deleted, one new `RenderJob`
+  row on success only
+* [ ] `RENDER_FAILED` added to the retry policy's explicit
+  non-retryable set
+* [ ] Registered in `default_stage_registry()`; docstring updated
+  "seven"→"eight" real workers
+* [ ] Tests: all skip conditions, replacement (re-run leaves exactly
+  one row, old MP4 path reused), all-or-nothing (validation failure
+  persists nothing, preserves temp files), per-segment omission
+  warning (`caplog`, non-tautological — assert the rendered output's
+  real property, not just the log), NVENC-fallback path, missing
+  job/video failure, proof that a render re-run never touches
+  `TtsOutput`/`Translation` rows
+
+## WP-3: Render-jobs read API, IPC, and Queue-page surface
+
+* [ ] `GET /jobs/{job_id}/render-jobs`: the job's render records
+  (encoder, preset, `output_path`, `completed`,
+  `render_duration_ms`, timestamps), `JOB_NOT_FOUND` on unknown id;
+  metadata only, no base64 (ADR-0016)
+* [ ] IPC data proxy channel following the established `IPC_ROUTES`
+  pattern; preload exposure; Zod schema + renderer service
+  (snake_case wire → camelCase)
+* [ ] Queue page: a completed job surfaces its latest render output
+  (encoder, preset, duration, output path) — minimal display,
+  follow existing Queue-page component patterns; richer export UX
+  belongs to the future export-stage phase
+* [ ] Tests: API integration tests (real `TestClient`), IPC proxy
+  tests, component tests — REMINDER: this repo has NO
+  `@testing-library/jest-dom`; use native `getAttribute`/`!== null`
+  assertions
 
 ---
 
@@ -322,6 +353,37 @@ None
   no-graceful-degrade failure posture matching ADR-0013's translation
   posture, not ADR-0012's diarization posture; the TTS-outputs read
   API reusing ADR-0010's base64 asset-delivery convention).
+* `IMPLEMENTATION_SPEC.md`'s "Phase 13" (its older numbering) is this
+  roadmap's Phase 16 — Rendering Pipeline. `ROADMAP.md` v2.0 and this
+  file govern phase order.
+* A completed job after this phase means "dubbed MP4 rendered," not
+  "fully processed" — `export` (the 9th stage) is still the Phase 6
+  `NoOpStageWorker` until Phase 17 replaces it.
+* The v1 render is Khmer-voice-only (ADR-0016): the output MP4 carries
+  NO original audio — background music/ambience is absent until a
+  future source-separation capability enables the spec's other mixing
+  modes. Users may perceive this as a defect; it is the documented v1
+  scope.
+* Subtitle generation (the rendering spec's pipeline lists it between
+  mixing and encoding) is deliberately NOT in this phase — SRT/VTT are
+  export-stage deliverables; burned-in subtitles are not needed for a
+  playable MP4 (ADR-0016). Don't rediscover this as a gap mid-phase.
+* **Roadmap gap discovered while planning this phase (ADR-0016):
+  ROADMAP.md v2.0 names NO Export phase** — its phases 17–24 run Asset
+  Management → Release Candidate, yet ADR-0008's 9th stage (`export`)
+  and IMPLEMENTATION_SPEC's Export deliverables (MOV/MKV/WAV/MP3/
+  SRT/VTT, "All exports validated") need an owning phase. Everything
+  this phase defers "to the future export-stage phase" (subtitle
+  generation, non-MP4 containers, `render.completed` SSE, export UX)
+  is parked on resolving this when Phase 17 is planned. ROADMAP.md is
+  user-authored and canonical — surface this to the user at Phase 16
+  closure rather than editing the phase table unilaterally.
+* Long videos mean long encodes: the render wrapper's subprocess
+  timeout must scale with video duration, and `amix` filter graphs for
+  long transcripts must be passed via `-filter_complex_script` to
+  avoid argv limits (both assigned to WP-1).
+* Encode quality/size across NVENC vs libx264 at the same named preset
+  differs — presets are named tiers, not bitrate contracts (ADR-0016).
 
 ---
 
@@ -354,6 +416,8 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 11 — Translation Engine (WP-1 → WP-4: schema migration & Ollama provider foundation, translation stage, translations API, translations IPC & viewer extension; ADR-0013; 300 backend + 669 frontend tests; CDP-driven live check passed the real pipeline end to end plus a real-component direct check producing genuine Khmer translations)
 * [x] Phase 12 — Khmer Refinement (WP-1 → WP-2: refinement provider methods, translation stage refinement pass; ADR-0014; 314 backend tests, no frontend changes needed; CDP-driven live check passed the real pipeline end to end plus a real-component direct check producing a genuinely refined Khmer translation with a live-triggered fallback on both passes)
 * [x] Phase 13 — Text-to-Speech (WP-1 → WP-4: MMS-TTS provider foundation, real tts stage, tts-outputs API, IPC & viewer extension; ADR-0015; 344 backend + 687 frontend tests; CDP-driven live check passed the real pipeline end to end plus a real-component direct check producing genuine, ffprobe-verified Khmer audio and a byte-for-byte-verified API round trip)
+* [x] Phase 14 — Timeline Editor (delivered at a scope narrower than the name — a translation review & correct workflow; design spec + TDD plan + subagent-driven development in an isolated worktree; 351 backend + 722 frontend tests; final whole-branch review caught and fixed the 16-bit waveform scaling bug before merge)
+* [x] Phase 15 — Audio Synchronization (Tasks 1–2: `align_audio` ffmpeg atempo wrapper + `AudioAlignmentWorker` in-place TtsOutput refinement; same spec → plan → subagent-driven process as Phase 14; 367 backend tests; zero Critical/Important findings in the final whole-branch review)
 
 ---
 
@@ -2021,15 +2085,43 @@ Phase 13 notes:
   against a real synthesized segment, confirming the `TtsOutput` row's
   audio genuinely changed duration and checksum.
 
+Phase 16 notes:
+
+* Scope derivation: ROADMAP v2.0 names the phase; scope comes from
+  IMPLEMENTATION_SPEC.md's Rendering phase (its "Phase 13" — older
+  numbering: audio mixing, subtitle rendering, NVENC encoding; DoD
+  "Playable MP4 exported"), part 07 Stages 15–16, part 09, part 22,
+  and `docs/specifications/rendering/ffmpeg.md` (the authoritative
+  rendering spec). Design rulings recorded as ADR-0016.
+* Pre-ADR verification (the practice that has paid off in Phases
+  11/12/13) done directly, not assumed: `h264_nvenc`/`libx264`/`aac`
+  encoders and `adelay`/`amix`/`loudnorm`/`anullsrc` filters all
+  present in this environment's ffmpeg; a real RTX 4070 Laptop GPU
+  (the rendering spec's own named target hardware) confirmed via
+  `nvidia-smi` — unlike Phases 10/13, the recommended tool is
+  genuinely available and live-verifiable, so no user tradeoff
+  decision was needed. Schema check: `render_jobs` + `RenderJob` +
+  `save_render_job`/`list_render_jobs` exist since Phase 4 (this
+  phase is their first writer); no migration needed; the only
+  repository extension is the narrow `delete_render_jobs_for_job`.
+* One real gap surfaced by the same check: **ROADMAP.md has no Export
+  phase** (see Risks) — everything this phase defers lands on
+  resolving that at closure, with the user.
+* Execution model: the default per-WP sub-agent cycle (Phases 6–13's
+  pattern — the user asked to continue with sub-agents doing the
+  implementation, no specific process named), WP-1 → WP-2 → WP-3 in
+  dependency order, lead review + independent gate rerun + commit +
+  merge between dispatches.
+
 Do not store permanent documentation here.
 
 ---
 
 # Next Phase
 
-**Phase 16 — Rendering Pipeline** (per `ROADMAP.md` v2.0)
+**Phase 17 — Asset Management** (per `ROADMAP.md` v2.0)
 
-Do not begin this phase until Phase 15 is complete.
+Do not begin this phase until Phase 16 is complete.
 
 ---
 

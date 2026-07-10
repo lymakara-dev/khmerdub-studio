@@ -2283,11 +2283,247 @@ ADR-0013 (the translation hard-failure posture this ADR does follow)
 
 ---
 
+# ADR-0016
+
+Title
+
+Rendering Pipeline: Khmer-Only Dub Mix, NVENC-with-Fallback MP4
+Encode, and Render-Job Replacement
+
+Date
+
+2026-07-10
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 16 replaces `Stage.RENDERING` (the 8th of ADR-0008's 9 canonical
+stages, a `NoOpStageWorker` since Phase 6) with a real worker. Scope
+comes from IMPLEMENTATION_SPEC.md's Rendering phase ("Audio mixing,
+Subtitle rendering, NVENC encoding"; DoD "Playable MP4 exported"),
+part 07 Stages 15–16 (Audio Mixing, Rendering), part 09 (Rendering /
+Rendering Queue / Quality Validation), part 22 (Audio Mixing, Video
+Encoding, presets), and `docs/specifications/rendering/ffmpeg.md`
+(the authoritative rendering spec: -16 LUFS loudness target, encoder
+detection, preset set, validation checklist, temp-file policy).
+
+Environment and schema were verified directly before this ADR was
+written (the practice that has paid off in Phases 11/12/13):
+
+* `ffmpeg` here has `h264_nvenc`, `hevc_nvenc`, `av1_nvenc`, `libx264`,
+  `libx265`, and `aac` encoders, and the `adelay`/`amix`/`loudnorm`/
+  `anullsrc` filters the mix needs. A real NVIDIA RTX 4070 Laptop GPU
+  (the rendering spec's own named target hardware) is present — unlike
+  Phase 10's Pyannote token gap and Phase 13's XTTS language gap, this
+  phase's recommended tool is genuinely available and live-verifiable,
+  so no user tradeoff decision is needed and none was requested.
+* The `render_jobs` table (part 19), the `RenderJob` domain entity, and
+  `JobRepository.save_render_job`/`list_render_jobs` have existed since
+  Phase 4 with nothing writing to them — this phase is their first real
+  writer. No schema migration is needed; the only repository extension
+  is a narrow delete (below).
+* Upstream artifacts this stage consumes all exist: `videos.source_path`
+  and `videos.duration_ms` (Phase 7), per-segment `TtsOutput` rows
+  (Phase 13) whose audio Phase 15's alignment stage refines in place
+  under `media/<video_id>/audio_alignment/`.
+
+---
+
+## Decision
+
+**Stage fold-in — ADR-0008 is not reopened.** Audio mixing (part 07
+Stage 15), loudness normalization, video encoding (Stage 16), and
+output validation (part of Stage 17's checklist) all fold into the one
+canonical `Stage.RENDERING`, the same fold-in posture as ADR-0011 (VAD)
+and ADR-0014 (refinement). **Subtitle generation is explicitly NOT in
+this phase**: the rendering spec's pipeline diagram places "Subtitle
+Generation" between mixing and encoding, but subtitle *files*
+(SRT/VTT) are export-stage deliverables (IMPLEMENTATION_SPEC's Export
+phase) and burned-in subtitles are not required for a "playable MP4."
+Note a real roadmap gap discovered while writing this ADR: ROADMAP.md
+v2.0 names no Export phase at all (its 17–24 run Asset Management →
+Release Candidate), so ADR-0008's 9th stage (`export`) and
+IMPLEMENTATION_SPEC's export formats currently have no named owning
+phase — flagged in TASKS.md Risks so it is resolved when Phase 17 is
+planned, not rediscovered.
+Deferring them keeps this phase's delivered scope honest without
+renaming anything — the same narrower-than-aspirational-spec posture as
+Phase 6's queue columns and Phase 13's voice selection.
+
+**Mixing — Khmer voice only, v1.** The dub track is assembled from each
+segment's *current* `TtsOutput` audio (post-alignment): each WAV is
+placed at its segment's `start_ms` via `adelay`, all segments are mixed
+over a silent `anullsrc` base lasting the video's `duration_ms` with
+`amix` (input normalization disabled so amix's default per-input
+attenuation doesn't silence quiet segments), then `loudnorm` normalizes
+to the spec's -16 LUFS. Output: one intermediate 48 kHz WAV (part 07:
+"48 kHz retained for final rendering"). Overlapping segments (possible,
+because Phase 15 never truncates overflow) simply mix — no truncation
+here either. The spec's other modes ("Khmer + background audio",
+"Original audio only", ducking) are deferred: background-audio modes
+require source separation, which does not exist anywhere in the
+project yet.
+
+**Encoding — always re-encode, `h264_nvenc` preferred, `libx264`
+fallback, MP4 only.** Encoder availability is detected at first use by
+actually running a tiny test encode (an encoder listed by
+`ffmpeg -encoders` can still fail at runtime without a usable driver),
+cached per process. The worker falls back to `libx264` automatically if
+the NVENC probe or the NVENC encode itself fails — so a transient GPU
+problem degrades to a slower CPU encode rather than a failed stage.
+Audio is AAC 48 kHz. Container is MP4 only; MOV/MKV belong to the
+future export-stage phase. Source resolution and frame rate are
+preserved; no scaling options this phase (the export stage owns
+optional resolutions).
+The four spec presets (`draft`, `standard`, `high_quality`,
+`archival`) ship as an encoder-parameter map with `standard` as the
+stage's default; wiring preset choice to user-facing Settings is the
+Settings phase's job, not this one's.
+
+**Persistence — replacement, all-or-nothing.** On success the worker
+deletes the job's previous render rows via a new, deliberately narrow
+`JobRepository.delete_render_jobs_for_job` (the same narrow-delete
+posture as Phase 13's `delete_tts_outputs_for_transcript`) and inserts
+one `RenderJob` row: the encoder actually used, the preset, the output
+path (`media/<video_id>/rendering/<job_id>.mp4`), `completed=True`,
+and the encode's wall-clock `render_duration_ms`. On any failure
+nothing is persisted (ADR-0013/0015's posture, not ADR-0012's): a
+failed render leaves no usable artifact, so there is nothing worth a
+row. Intermediate files are removed on success and preserved on
+failure for diagnostics, per the rendering spec's cleanup policy.
+
+**Failure and skip semantics.** Failures report part 20's registered
+`RENDER_FAILED` code, added explicitly to the retry policy's
+non-retryable set: with the NVENC→libx264 fallback absorbing transient
+GPU trouble inside the worker, what remains (bad media, filter/encode
+errors, validation failures) is deterministic and not worth an
+automatic retry loop. A missing source video file reports the existing
+`SOURCE_FILE_MISSING`. Skip conditions continue the established chain:
+no transcript, zero segments, or zero segments with a `TtsOutput` →
+the stage completes as a logged no-op. A segment *without* a
+`TtsOutput` while others have one is logged and omitted from the mix
+(tolerating upstream graceful degrade), not a failure.
+
+**Validation before completion.** After encoding, the worker ffprobes
+its own output and requires: readable container, at least one video
+and one audio stream, and duration within ±1000 ms of the source
+video's duration. Anything else fails the stage as `RENDER_FAILED` —
+the rendering spec's "Reject invalid outputs."
+
+**Progress and events.** `report_progress` emits coarse milestones
+(mix complete, encode complete, validated); parsing ffmpeg's
+`-progress` stream for frame/ETA granularity is deferred with part
+09's other transient render-queue fields (Phase 6 WP-4's precedent).
+Part 20's `render.completed` SSE event is also deferred to the future
+export-stage phase: `StageContext` deliberately has no event-bus seam,
+the generic `queue.updated`/`progress.updated` events already notify
+the UI of stage completion, and no UI consumes a render-specific event
+yet.
+
+**Read API and frontend surface.** `GET /jobs/{job_id}/render-jobs`
+returns the job's render records (encoder, preset, output path,
+completed, duration) — metadata only, NOT ADR-0010's base64 asset
+convention: a rendered MP4 is orders of magnitude too large to ship
+base64 over IPC, and the point of exposing it is that the user can
+find the file on disk. `output_path` is an application-managed path
+under the app's own data directory, not a user-personal path, so
+returning it does not conflict with part 15's no-user-paths logging
+posture. The existing `JOB_NOT_FOUND` covers the error case. A minimal
+IPC data proxy plus a Queue-page extension shows a completed job's
+render output; richer export UX (destination choice, reveal-in-folder,
+format pickers) belongs to the future export-stage phase.
+
+---
+
+## Alternatives Considered
+
+* **Stream-copy the video track (`-c:v copy`) instead of re-encoding**
+  — rejected for v1 despite part 22's "avoid unnecessary transcoding":
+  the phase's named deliverable is NVENC encoding, the authoritative
+  rendering spec unconditionally specifies encoder detection and
+  presets, `render_jobs.encoder` expects a real encoder, and stream
+  copy silently breaks for inputs whose codecs MP4 cannot carry.
+  Revisit as a fast path in Phase 19 (Performance Optimization).
+* **Graceful per-segment degrade (ADR-0012 posture)** — rejected: a
+  render is one indivisible artifact; there is no meaningful "partial
+  MP4." The all-or-nothing posture matches translation (ADR-0013) and
+  TTS (ADR-0015).
+* **Append-only render history** — rejected: every other stage's re-run
+  posture is replacement (one canonical current artifact set per job),
+  and the deterministic output path would leave stale rows pointing at
+  an overwritten file.
+* **Classifying `RENDER_FAILED` as retryable** — rejected: the
+  in-worker NVENC→libx264 fallback already absorbs the transient class;
+  retrying deterministic failures would loop uselessly (the same
+  safety reasoning the retry policy's unrecognized-code default
+  records).
+* **Building `render.completed` SSE emission now** — rejected (YAGNI):
+  requires expanding the `StageContext` worker contract for an event
+  nothing consumes yet.
+
+---
+
+## Migration
+
+None. No schema change; `render_jobs` has been in place since Phase 4.
+The stage registry swaps the no-op for the real worker exactly as
+Phases 8–15 did.
+
+---
+
+## Risks
+
+* Long videos mean long encodes; the ffmpeg wrapper must scale its
+  subprocess timeout with video duration rather than reusing the short
+  fixed timeouts of the existing wrappers.
+* NVENC output quality/size differs from libx264 at the same preset —
+  acceptable for v1; presets are named tiers, not bitrate contracts.
+* `amix` with many inputs plus `filter_complex` on the command line can
+  exceed argv limits on very long transcripts — the wrapper must use
+  `-filter_complex_script` (a file) from the start.
+* The dubbed MP4 has no original audio at all (Khmer-only mode) —
+  correct per spec for v1, but users may expect background sound;
+  revisit when source separation lands.
+
+---
+
+## Related Documents
+
+07 AI Pipeline (Stages 15–17)
+
+09 Video Processing
+
+19 Database ERD & Schema Specification (`render_jobs`)
+
+20 API & IPC Specification (`RENDER_FAILED`, `render.completed`)
+
+22 FFmpeg Cookbook
+
+docs/specifications/rendering/ffmpeg.md (authoritative rendering spec)
+
+ADR-0008 (canonical stage vocabulary, not reopened)
+
+ADR-0010 (per-video media directory convention; base64 convention
+deliberately NOT reused here, with reasoning)
+
+ADR-0013 / ADR-0015 (the all-or-nothing failure posture this ADR
+follows)
+
+ADR-0012 (the graceful-degrade posture this ADR does NOT follow, with
+reasoning)
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0016
+ADR-0017
 
 ...
 
