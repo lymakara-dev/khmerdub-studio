@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from backend.app.domain.entities.job import Job, RenderJob, StageCheckpoint
 from backend.app.domain.repositories.job import JobRepository
@@ -209,3 +209,17 @@ class SqliteJobRepository(SqliteRepository, JobRepository):
         return [
             _render_job_to_domain(model) for model in self._session.scalars(statement)
         ]
+
+    def delete_render_jobs_for_job(self, job_id: UUID) -> None:
+        """Bulk-delete every ``RenderJob`` row belonging to a job.
+
+        The narrow delete backing the ``RenderingWorker``'s replacement
+        persistence (ADR-0016; the same posture as Phase 13's
+        ``delete_tts_outputs_for_transcript``): only the job's render
+        rows are removed — never the job itself or its checkpoints. A
+        no-op when the job has no render jobs.
+        """
+        self._session.execute(
+            delete(models.RenderJob).where(models.RenderJob.job_id == job_id)
+        )
+        self._session.flush()

@@ -18,11 +18,16 @@ def test_classify_error_marks_transient_failures_retryable(error_code: str) -> N
     assert classify_error(error_code) is ErrorClass.RETRYABLE
 
 
-@pytest.mark.parametrize("error_code", ["INVALID_MEDIA", "CONFIGURATION_ERROR"])
+@pytest.mark.parametrize(
+    "error_code",
+    ["INVALID_MEDIA", "CONFIGURATION_ERROR", "SOURCE_FILE_MISSING", "RENDER_FAILED"],
+)
 def test_classify_error_marks_invalid_media_and_config_non_retryable(
     error_code: str,
 ) -> None:
-    """Invalid media and configuration errors are never retried (part 10)."""
+    """Invalid media, configuration, missing-source, and render errors are
+    never retried (part 10; ``RENDER_FAILED`` per ADR-0016 — the worker's
+    in-encode NVENC fallback already absorbed the transient class)."""
     assert classify_error(error_code) is ErrorClass.NON_RETRYABLE
 
 

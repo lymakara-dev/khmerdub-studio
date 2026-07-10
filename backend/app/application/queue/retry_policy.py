@@ -14,11 +14,14 @@ class ErrorClass(StrEnum):
 # Part 10: retry temporary network failures, provider rate limits, and
 # timeouts; never retry invalid media or configuration errors. Part 20's
 # error-code registry supplies the concrete codes used here.
+# RENDER_FAILED is explicitly non-retryable (ADR-0016): the worker's
+# in-encode NVENC→libx264 fallback already absorbs the transient GPU
+# class, so what remains is deterministic and would loop uselessly.
 _RETRYABLE_ERROR_CODES: frozenset[str] = frozenset(
     {"NETWORK_ERROR", "RATE_LIMITED", "TIMEOUT", "PROVIDER_UNAVAILABLE"}
 )
 _NON_RETRYABLE_ERROR_CODES: frozenset[str] = frozenset(
-    {"INVALID_MEDIA", "CONFIGURATION_ERROR", "SOURCE_FILE_MISSING"}
+    {"INVALID_MEDIA", "CONFIGURATION_ERROR", "SOURCE_FILE_MISSING", "RENDER_FAILED"}
 )
 
 

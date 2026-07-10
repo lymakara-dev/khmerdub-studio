@@ -75,3 +75,16 @@ class JobRepository(ABC):
     @abstractmethod
     def list_render_jobs(self, job_id: UUID) -> list[RenderJob]:
         """Return a job's render jobs ordered by creation time."""
+
+    @abstractmethod
+    def delete_render_jobs_for_job(self, job_id: UUID) -> None:
+        """Bulk-delete every ``RenderJob`` row belonging to a job.
+
+        Used by Phase 16 WP-2's ``RenderingWorker`` re-run-replace
+        (ADR-0016), the same narrow-delete posture as Phase 13's
+        ``delete_tts_outputs_for_transcript``: deliberately narrower
+        than :meth:`delete` — it must **not** touch the job row itself,
+        its checkpoints, or any other dependent rows, only its render
+        jobs. A render re-run replaces the render record, not the job
+        that produced it. A no-op when the job has no render jobs.
+        """

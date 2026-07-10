@@ -13,6 +13,8 @@ import array
 import asyncio
 import json
 import logging
+import math
+import subprocess
 import wave
 from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
@@ -21,7 +23,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from backend.app.config import Settings
-from backend.app.domain.entities.job import Job
+from backend.app.domain.entities.job import Job, RenderJob
 from backend.app.domain.entities.project import Project
 from backend.app.domain.entities.transcript import Transcript, TranscriptSegment
 from backend.app.domain.entities.translation import Translation, TtsOutput
@@ -41,6 +43,9 @@ from backend.app.infrastructure.database.session import (
     session_scope,
 )
 from backend.app.infrastructure.ffmpeg.audio_extraction import AudioExtractionError
+from backend.app.infrastructure.ffmpeg.encoder_detection import detect_video_encoder
+from backend.app.infrastructure.ffmpeg.probe import probe_media
+from backend.app.infrastructure.ffmpeg.render import VideoRenderError, render_video
 from backend.app.infrastructure.filesystem.checksum import compute_sha256
 from backend.app.providers.base import ProviderHealth, ProviderStatus
 from backend.app.providers.diarization import (
@@ -67,6 +72,7 @@ from backend.app.providers.tts import SynthesizedAudio, TTSProvider
 from backend.app.workers.audio_alignment_worker import AudioAlignmentWorker
 from backend.app.workers.context import StageContext
 from backend.app.workers.extract_audio_worker import ExtractAudioWorker
+from backend.app.workers.rendering_worker import RenderingWorker
 from backend.app.workers.speaker_detection_worker import SpeakerDetectionWorker
 from backend.app.workers.speech_recognition_worker import SpeechRecognitionWorker
 from backend.app.workers.stage import StageOutcome, StageResult
@@ -1897,3 +1903,601 @@ def test_audio_alignment_worker_fails_when_job_record_missing() -> None:
 
     assert result.outcome is StageOutcome.FAILED
     assert result.error_code == "INVALID_MEDIA"
+
+
+# -- RenderingWorker ----------------------------------------------------------
+
+_RENDER_SILENCE_PEAK_CEILING = 100  # int16 amplitude regarded as silence
+_RENDER_TONE_PEAK_FLOOR = 1000  # int16 amplitude regarded as audible tone
+
+
+def _seed_rendering_video(
+    tmp_path: Path,
+    make_sample_video: Callable[..., Path],
+    segments: list[tuple[int, int, str]],
+    *,
+    real_duration_s: float = 1.0,
+    row_duration_ms: int | None = None,
+    width: int = 64,
+    height: int = 48,
+) -> tuple[UUID, UUID, UUID]:
+    """Seed a REAL video file + job + transcript for the rendering stage.
+
+    Unlike ``_seed_video``'s hardcoded 500 ms row, the ``Video`` row's
+    ``duration_ms`` here matches the real rendered fixture (the worker
+    validates its output against that row), unless ``row_duration_ms``
+    deliberately diverges to force a validation failure.
+    """
+    source = make_sample_video(
+        tmp_path / "clip.mp4",
+        duration=real_duration_s,
+        width=width,
+        height=height,
+    )
+    duration_ms = (
+        row_duration_ms
+        if row_duration_ms is not None
+        else int(real_duration_s * 1000)
+    )
+    with session_scope() as session:
+        project = SqliteProjectRepository(session).save(
+            Project(name="Demo", root_path="/projects/demo")
+        )
+        video = SqliteVideoRepository(session).save(
+            Video(
+                project_id=project.id,
+                filename=source.name,
+                source_path=str(source),
+                width=width,
+                height=height,
+                fps=10.0,
+                duration_ms=duration_ms,
+                video_codec="h264",
+                audio_codec="aac",
+                checksum="abc123",
+            )
+        )
+    job_id = _seed_job(video.id, stage=Stage.RENDERING)
+    transcript_id = _seed_transcript(video.id, segments)
+    return video.id, job_id, transcript_id
+
+
+def _seed_rendering_tts_output(
+    transcript_id: UUID,
+    segment_id: UUID,
+    tmp_path: Path,
+    *,
+    duration_ms: int,
+    label: str,
+) -> tuple[Translation, TtsOutput]:
+    """Persist one Translation + a real sine-tone WAV + its TtsOutput row.
+
+    A clearly audible 220 Hz tone (not the alignment tests' quiet
+    constant) so tests can assert the tone's presence inside the
+    rendered MP4's decoded audio — the non-tautological proof that a
+    segment really made it into the mix.
+    """
+    sample_rate = 24_000
+    sample_count = int(sample_rate * duration_ms / 1000)
+    with session_scope() as session:
+        segment = next(
+            s
+            for s in SqliteTranscriptRepository(session).list_segments(
+                transcript_id
+            )
+            if s.id == segment_id
+        )
+        translation = SqliteTranslationRepository(session).save(
+            Translation(
+                transcript_id=transcript_id,
+                segment_id=segment_id,
+                source_text=segment.text,
+                translated_text=f"khmer-{label}",
+                provider="fake-translation",
+            )
+        )
+    wav_path = tmp_path / f"dub-{label}.wav"
+    samples = array.array(
+        "h",
+        (
+            int(8000 * math.sin(2 * math.pi * 220 * index / sample_rate))
+            for index in range(sample_count)
+        ),
+    )
+    with wave.open(str(wav_path), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(samples.tobytes())
+    with session_scope() as session:
+        tts_output = SqliteTranslationRepository(session).save_tts_output(
+            TtsOutput(
+                translation_id=translation.id,
+                audio_path=str(wav_path),
+                duration_ms=duration_ms,
+                checksum=compute_sha256(wav_path),
+            )
+        )
+    return translation, tts_output
+
+
+def _run_rendering_worker(job_id: UUID) -> tuple[StageResult, list[float]]:
+    """Run the worker recording every progress call."""
+    progress_calls: list[float] = []
+    context = StageContext(
+        job_id=job_id,
+        stage=Stage.RENDERING,
+        attempt=1,
+        report_progress=progress_calls.append,
+        is_cancelled=lambda: False,
+    )
+    result = asyncio.run(RenderingWorker().run(context))
+    return result, progress_calls
+
+
+def _list_render_jobs(job_id: UUID) -> list[RenderJob]:
+    """Return the job's persisted render rows."""
+    with session_scope() as session:
+        return SqliteJobRepository(session).list_render_jobs(job_id)
+
+
+def _rendering_media_dir(tmp_path: Path, video_id: UUID) -> Path:
+    """Return the per-video rendering media directory under the test data dir."""
+    return tmp_path / "data" / "media" / str(video_id) / "rendering"
+
+
+def _decode_rendered_audio(
+    mp4_path: Path, wav_path: Path
+) -> tuple[array.array[int], int]:
+    """Decode the rendered MP4's audio track to PCM samples (test-only)."""
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            str(mp4_path),
+            "-vn",
+            "-c:a",
+            "pcm_s16le",
+            str(wav_path),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    with wave.open(str(wav_path), "rb") as wav_file:
+        assert wav_file.getnchannels() == 1  # the dub track is mono
+        sample_rate = wav_file.getframerate()
+        raw = wav_file.readframes(wav_file.getnframes())
+    samples: array.array[int] = array.array("h")
+    samples.frombytes(raw)
+    return samples, sample_rate
+
+
+def _peak_between(
+    samples: array.array[int], sample_rate: int, start_ms: int, end_ms: int
+) -> int:
+    """Return the absolute peak amplitude within a millisecond window."""
+    window = samples[
+        int(sample_rate * start_ms / 1000) : int(sample_rate * end_ms / 1000)
+    ]
+    if not window:
+        return 0
+    return max(max(window), -min(window))
+
+
+def _force_libx264(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the worker's detected encoder to libx264 for determinism.
+
+    The suite's tiny 64x48 fixtures are below NVENC's minimum frame
+    size, so on a GPU machine the real detection would pick
+    ``h264_nvenc`` and every render would exercise the in-worker
+    fallback instead of the path under test.
+    """
+    monkeypatch.setattr(
+        "backend.app.workers.rendering_worker.detect_video_encoder",
+        lambda: "libx264",
+    )
+
+
+def test_rendering_worker_renders_mp4_and_persists_one_render_job_row(
+    tmp_path: Path,
+    database: Settings,
+    make_sample_video: Callable[..., Path],
+) -> None:
+    """The success path: a real, ffprobe-valid MP4 plus one completed row.
+
+    Uses a 256x144 source (valid for both encoders — above NVENC's
+    minimum frame size) and whatever encoder the real detection picks,
+    asserting the row records exactly that pick.
+    """
+    video_id, job_id, transcript_id = _seed_rendering_video(
+        tmp_path,
+        make_sample_video,
+        [(0, 800, "hello")],
+        real_duration_s=1.0,
+        width=256,
+        height=144,
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    _seed_rendering_tts_output(
+        transcript_id, segments[0].id, tmp_path, duration_ms=700, label="hello"
+    )
+
+    result, progress_calls = _run_rendering_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert progress_calls[0] == 0.0
+    assert progress_calls[-1] == 1.0
+    assert progress_calls == sorted(progress_calls)
+    # coarse milestones: mix complete, encode complete, validated
+    assert {0.4, 0.8, 0.9}.issubset(set(progress_calls))
+
+    rendering_dir = _rendering_media_dir(tmp_path, video_id)
+    output_path = rendering_dir / f"{job_id}.mp4"
+    assert output_path.is_file()
+    probed = probe_media(output_path)
+    assert probed.video_codec == "h264"
+    assert probed.audio_codec == "aac"
+    assert abs(probed.duration_ms - 1000) <= 1000
+
+    rows = _list_render_jobs(job_id)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.completed is True
+    assert row.encoder == detect_video_encoder()  # the actual cached pick
+    assert row.preset == "standard"
+    assert row.output_path == str(output_path)
+    assert row.render_duration_ms is not None
+    assert row.render_duration_ms > 0
+    assert str(database.data_directory) in row.output_path
+
+    # temp/intermediate files are removed on success (rendering spec)
+    assert not list(rendering_dir.glob("*.dub.wav"))
+    assert not list(rendering_dir.glob("*.filter_complex"))
+
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata["mixed_segment_count"] == 1
+    assert metadata["omitted_segment_count"] == 0
+    assert metadata["encoder"] == row.encoder
+
+
+def test_rendering_worker_skips_when_no_transcript(tmp_path: Path) -> None:
+    """A video with no transcript completes as a logged no-op, nothing persisted."""
+    source = tmp_path / "silent.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec=None)
+    job_id = _seed_job(video_id, stage=Stage.RENDERING)
+
+    result, progress_calls = _run_rendering_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert progress_calls[-1] == 1.0
+    assert _list_render_jobs(job_id) == []
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata == {"mixed_segment_count": 0}
+
+
+def test_rendering_worker_skips_when_transcript_has_zero_segments(
+    tmp_path: Path,
+) -> None:
+    """A transcript with zero segments completes with nothing rendered."""
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec="aac")
+    job_id = _seed_job(video_id, stage=Stage.RENDERING)
+    _seed_transcript(video_id, [])
+
+    result, _progress_calls = _run_rendering_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert _list_render_jobs(job_id) == []
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata == {"mixed_segment_count": 0}
+
+
+def test_rendering_worker_skips_when_no_segment_has_tts_output(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Zero segments with a TtsOutput is a skip, not per-segment warnings.
+
+    One segment has a Translation but no TtsOutput, the other nothing at
+    all — the stage completes as a no-op and the per-segment omission
+    warning must NOT fire (it is reserved for a segment missing audio
+    while others have it).
+    """
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"irrelevant")
+    video_id = _seed_video(source, audio_codec="aac")
+    job_id = _seed_job(video_id, stage=Stage.RENDERING)
+    transcript_id = _seed_transcript(
+        video_id, [(0, 400, "translated"), (400, 500, "bare")]
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+        SqliteTranslationRepository(session).save(
+            Translation(
+                transcript_id=transcript_id,
+                segment_id=segments[0].id,
+                source_text="translated",
+                translated_text="khmer-translated",
+                provider="fake-translation",
+            )
+        )
+
+    with caplog.at_level(logging.WARNING):
+        result, _progress_calls = _run_rendering_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert _list_render_jobs(job_id) == []
+    assert not any(
+        "omitting segment" in record.getMessage() for record in caplog.records
+    )
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata == {"mixed_segment_count": 0}
+
+
+def test_rendering_worker_omits_tts_less_segment_and_renders_the_rest(
+    tmp_path: Path,
+    make_sample_video: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A segment without a TtsOutput is warned about and omitted, not fatal.
+
+    Non-tautological beyond the log line: the rendered MP4's decoded
+    audio is genuinely audible inside the covered segment's window and
+    genuinely silent inside the omitted segment's window — proving the
+    mix really contained exactly the one available segment.
+    """
+    _force_libx264(monkeypatch)
+    video_id, job_id, transcript_id = _seed_rendering_video(
+        tmp_path,
+        make_sample_video,
+        [(500, 1_300, "voiced"), (2_000, 2_800, "unvoiced")],
+        real_duration_s=3.0,
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    _seed_rendering_tts_output(
+        transcript_id, segments[0].id, tmp_path, duration_ms=800, label="voiced"
+    )
+
+    with caplog.at_level(logging.WARNING):
+        result, _progress_calls = _run_rendering_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert any(
+        "omitting segment" in record.getMessage()
+        and str(segments[1].id) in record.getMessage()
+        for record in caplog.records
+    )
+
+    rows = _list_render_jobs(job_id)
+    assert len(rows) == 1
+    samples, sample_rate = _decode_rendered_audio(
+        Path(rows[0].output_path), tmp_path / "decoded.wav"
+    )
+    assert (
+        _peak_between(samples, sample_rate, 600, 1_200) > _RENDER_TONE_PEAK_FLOOR
+    )
+    assert (
+        _peak_between(samples, sample_rate, 0, 400) < _RENDER_SILENCE_PEAK_CEILING
+    )
+    assert (
+        _peak_between(samples, sample_rate, 2_000, 2_900)
+        < _RENDER_SILENCE_PEAK_CEILING
+    )
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata["mixed_segment_count"] == 1
+    assert metadata["omitted_segment_count"] == 1
+
+
+def test_rendering_worker_rerun_replaces_prior_render_job_row(
+    tmp_path: Path,
+    make_sample_video: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A re-run leaves exactly ONE row (old rows deleted), output path reused."""
+    _force_libx264(monkeypatch)
+    _video_id, job_id, transcript_id = _seed_rendering_video(
+        tmp_path, make_sample_video, [(0, 800, "hello")], real_duration_s=1.0
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    _seed_rendering_tts_output(
+        transcript_id, segments[0].id, tmp_path, duration_ms=700, label="hello"
+    )
+
+    first_result, _calls = _run_rendering_worker(job_id)
+    assert first_result.outcome is StageOutcome.COMPLETED
+    first_rows = _list_render_jobs(job_id)
+    assert len(first_rows) == 1
+
+    second_result, _calls = _run_rendering_worker(job_id)
+
+    assert second_result.outcome is StageOutcome.COMPLETED
+    second_rows = _list_render_jobs(job_id)
+    assert len(second_rows) == 1
+    assert second_rows[0].id != first_rows[0].id
+    assert second_rows[0].output_path == first_rows[0].output_path
+    assert Path(second_rows[0].output_path).is_file()
+
+
+def test_rendering_worker_rerun_never_touches_tts_outputs_or_translations(
+    tmp_path: Path,
+    make_sample_video: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Render runs/re-runs replace only render rows (Phase 13 precedent).
+
+    ``Translation`` and ``TtsOutput`` rows must survive two full render
+    runs byte-for-byte: same ids, same text, same audio paths, same
+    checksums.
+    """
+    _force_libx264(monkeypatch)
+    _video_id, job_id, transcript_id = _seed_rendering_video(
+        tmp_path, make_sample_video, [(0, 800, "hello")], real_duration_s=1.0
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    translation, tts_output = _seed_rendering_tts_output(
+        transcript_id, segments[0].id, tmp_path, duration_ms=700, label="hello"
+    )
+
+    first_result, _calls = _run_rendering_worker(job_id)
+    second_result, _calls = _run_rendering_worker(job_id)
+
+    assert first_result.outcome is StageOutcome.COMPLETED
+    assert second_result.outcome is StageOutcome.COMPLETED
+    with session_scope() as session:
+        repository = SqliteTranslationRepository(session)
+        surviving_translations = repository.list_for_transcript(transcript_id)
+        surviving_outputs = repository.list_tts_outputs(translation.id)
+    assert [t.id for t in surviving_translations] == [translation.id]
+    assert surviving_translations[0].translated_text == translation.translated_text
+    assert [o.id for o in surviving_outputs] == [tts_output.id]
+    assert surviving_outputs[0].audio_path == tts_output.audio_path
+    assert surviving_outputs[0].checksum == tts_output.checksum
+    assert Path(tts_output.audio_path).is_file()
+
+
+def test_rendering_worker_validation_failure_persists_nothing_and_preserves_temp(
+    tmp_path: Path,
+    make_sample_video: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """All-or-nothing: an out-of-tolerance output persists NO row.
+
+    The Video row claims 1000 ms but the real file lasts 3000 ms, so the
+    encoded output's duration lands ~2000 ms outside ADR-0016's ±1000 ms
+    tolerance — a genuine end-to-end validation failure, no mocks. The
+    intermediate dub WAV must be preserved for diagnostics.
+    """
+    _force_libx264(monkeypatch)
+    video_id, job_id, transcript_id = _seed_rendering_video(
+        tmp_path,
+        make_sample_video,
+        [(0, 800, "hello")],
+        real_duration_s=3.0,
+        row_duration_ms=1_000,
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    _seed_rendering_tts_output(
+        transcript_id, segments[0].id, tmp_path, duration_ms=700, label="hello"
+    )
+
+    result, _progress_calls = _run_rendering_worker(job_id)
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "RENDER_FAILED"
+    assert result.error_message == "output duration outside tolerance"
+    assert _list_render_jobs(job_id) == []
+    # the intermediate dub WAV is preserved on failure (rendering spec)
+    rendering_dir = _rendering_media_dir(tmp_path, video_id)
+    assert (rendering_dir / f"{job_id}.dub.wav").is_file()
+
+
+def test_rendering_worker_falls_back_to_libx264_when_nvenc_encode_fails(
+    tmp_path: Path,
+    make_sample_video: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An nvenc encode failure retries once on libx264 and records libx264.
+
+    The detection is pinned to ``h264_nvenc`` and the nvenc encode
+    forced to raise — the ADR-0016 in-worker degrade must complete the
+    stage on the CPU encoder and persist the encoder ACTUALLY used.
+    """
+    monkeypatch.setattr(
+        "backend.app.workers.rendering_worker.detect_video_encoder",
+        lambda: "h264_nvenc",
+    )
+    encode_attempts: list[str] = []
+
+    def flaky_render_video(
+        source_path: Path,
+        dub_audio_path: Path,
+        output_path: Path,
+        *,
+        encoder: str,
+        source_duration_ms: int,
+        preset: str,
+    ) -> None:
+        encode_attempts.append(encoder)
+        if encoder == "h264_nvenc":
+            raise VideoRenderError("nvenc encode exited with a non-zero status")
+        render_video(
+            source_path,
+            dub_audio_path,
+            output_path,
+            encoder=encoder,
+            source_duration_ms=source_duration_ms,
+            preset=preset,
+        )
+
+    monkeypatch.setattr(
+        "backend.app.workers.rendering_worker.render_video", flaky_render_video
+    )
+    _video_id, job_id, transcript_id = _seed_rendering_video(
+        tmp_path, make_sample_video, [(0, 800, "hello")], real_duration_s=1.0
+    )
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    _seed_rendering_tts_output(
+        transcript_id, segments[0].id, tmp_path, duration_ms=700, label="hello"
+    )
+
+    with caplog.at_level(logging.WARNING):
+        result, _progress_calls = _run_rendering_worker(job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert encode_attempts == ["h264_nvenc", "libx264"]
+    assert any(
+        "retrying once with libx264" in record.getMessage()
+        for record in caplog.records
+    )
+    rows = _list_render_jobs(job_id)
+    assert len(rows) == 1
+    assert rows[0].encoder == "libx264"
+    assert rows[0].completed is True
+    assert probe_media(Path(rows[0].output_path)).video_codec == "h264"
+    metadata = json.loads(result.metadata_json or "{}")
+    assert metadata["encoder"] == "libx264"
+
+
+def test_rendering_worker_fails_when_source_video_file_missing(
+    tmp_path: Path,
+) -> None:
+    """A missing source video fails with SOURCE_FILE_MISSING, nothing persisted."""
+    source = tmp_path / "missing.mp4"  # never created
+    video_id = _seed_video(source, audio_codec="aac")
+    job_id = _seed_job(video_id, stage=Stage.RENDERING)
+    transcript_id = _seed_transcript(video_id, [(0, 400, "hello")])
+    with session_scope() as session:
+        segments = SqliteTranscriptRepository(session).list_segments(transcript_id)
+    _seed_rendering_tts_output(
+        transcript_id, segments[0].id, tmp_path, duration_ms=300, label="hello"
+    )
+
+    result, _progress_calls = _run_rendering_worker(job_id)
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "SOURCE_FILE_MISSING"
+    assert _list_render_jobs(job_id) == []
+
+
+def test_rendering_worker_fails_when_job_record_missing() -> None:
+    """A nonexistent job id fails with INVALID_MEDIA, not a crash."""
+    missing_job_id = uuid4()
+
+    result, _progress_calls = _run_rendering_worker(missing_job_id)
+
+    assert result.outcome is StageOutcome.FAILED
+    assert result.error_code == "INVALID_MEDIA"
+    assert _list_render_jobs(missing_job_id) == []
