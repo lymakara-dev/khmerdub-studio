@@ -15,6 +15,7 @@ from backend.app.application.queue.engine import (
     initialize_queue_engine,
 )
 from backend.app.application.queue.recovery import run_startup_recovery
+from backend.app.application.settings_startup import apply_settings_overrides
 from backend.app.config import Settings, get_settings
 from backend.app.infrastructure.database.session import (
     dispose_database,
@@ -35,6 +36,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         LOGGER.info("Backend startup started")
         try:
             initialize_database(app_settings)
+            # ADR-0019: stored settings overrides must apply after the
+            # database exists (the rows live there) and BEFORE the queue
+            # engine — whose construction consumes the retry/concurrency
+            # settings and builds the provider registry — so every
+            # construction-time consumer sees the effective values.
+            apply_settings_overrides(app_settings)
             initialize_queue_engine(app_settings)
             recovery_report = run_startup_recovery()
             LOGGER.info("Queue recovery report: %s", recovery_report)

@@ -93,6 +93,13 @@ class Settings(BaseSettings):
     # no UI surface (the Settings phase owns that).
     preserve_intermediate_media: bool = False
 
+    # Appearance (ADR-0019): stored backend-side so the app keeps one
+    # settings store, but consumed only by the renderer (a ``dark`` class
+    # on the document root; ``system`` resolves the OS preference
+    # client-side). The one whitelisted setting that does NOT require a
+    # restart — the renderer applies it live.
+    ui_theme: Literal["light", "dark", "system"] = "system"
+
     @model_validator(mode="after")
     def resolve_database_url(self) -> Self:
         """Derive the default SQLite URL from the configured data directory."""

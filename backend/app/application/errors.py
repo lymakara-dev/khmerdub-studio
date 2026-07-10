@@ -55,6 +55,31 @@ class ExportNotReadyError(Exception):
         self.video_id = video_id
 
 
+class UnknownSettingKeyError(Exception):
+    """Raised when a settings update references a non-whitelisted key.
+
+    Maps to the ``UNKNOWN_SETTING_KEY`` 422 code (ADR-0019): only
+    registry-whitelisted keys may be stored, so unregistered ``Settings``
+    fields and arbitrary strings are both rejected.
+    """
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f"Unknown setting key: {key}")
+        self.key = key
+
+
+class InvalidSettingValueError(Exception):
+    """Raised when a settings update value fails its field's validation.
+
+    Maps to the ``INVALID_SETTING_VALUE`` 422 code (ADR-0019). Carries
+    only the key — never the rejected value, which is user input.
+    """
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f"Invalid value for setting: {key}")
+        self.key = key
+
+
 class ExportDestinationError(Exception):
     """Raised when a user export's destination fails path validation.
 

@@ -50,3 +50,12 @@ def test_settings_default_preserve_intermediate_media_is_false() -> None:
     settings = Settings()
 
     assert settings.preserve_intermediate_media is False
+
+
+def test_settings_default_ui_theme_is_system() -> None:
+    """The theme follows the OS by default and rejects unknown values (ADR-0019)."""
+    settings = Settings()
+
+    assert settings.ui_theme == "system"
+    with pytest.raises(ValidationError):
+        Settings(ui_theme="sepia")
