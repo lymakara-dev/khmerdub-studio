@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -384,6 +384,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 15 — Audio Synchronization (Tasks 1–2: `align_audio` ffmpeg atempo wrapper + `AudioAlignmentWorker` in-place TtsOutput refinement; same spec → plan → subagent-driven process as Phase 14; 367 backend tests; zero Critical/Important findings in the final whole-branch review)
 * [x] Phase 16 — Rendering Pipeline (WP-1 → WP-3: ffmpeg rendering infrastructure, RenderingWorker + render_jobs replacement persistence, render-jobs read API/IPC/Queue-page surface; ADR-0016; 429 backend + 745 frontend tests; direct-component check rendered a real Khmer-dubbed MP4 via genuine h264_nvenc on this machine's GPU; CDP live check verified the new IPC surface end to end)
 * [x] Phase 17 — Asset Management (WP-1 → WP-3: project thumbnails backend + read endpoint, keep-set-guarded derived-media cleanup with the preserve_intermediate_media flag, Project Library thumbnail surface; ADR-0017; 450 backend + 766 frontend tests; CDP live check imported a real video and saw the project card render its genuine JPEG thumbnail; direct check proved the cleanup disjointness guarantees on a real media tree)
+* [x] Phase 18 — Export (WP-1 → WP-3: ExportWorker completing all nine pipeline stages + render.completed, user export API with per-artifact partial success, ExportPage + ninth bridge event; ADR-0018; 517 backend + 825 frontend tests; direct check produced six real-Khmer subtitle files and all seven validated export artifacts in a real folder; CDP live check verified the export IPC surface and page end to end)
 
 ---
 
@@ -2494,6 +2495,36 @@ Phase 18 notes:
   proven untouched (`pytest` 517), frontend `npm test` 825/825 (36
   files, up from 766), `tsc -b` clean, Vite + Electron builds pass,
   oxlint clean (pre-existing warning only), zero jest-dom matchers.
+
+* Phase 18 closure — combined final gate on `main`: backend `ruff`
+  clean, `mypy` 18 pre-existing/verified-benign (193 files, zero
+  new), `pytest` 517 passed; frontend `npm test` 825/825 (36 files),
+  `tsc -b` clean, Vite + Electron builds pass, oxlint clean.
+* Direct-component check (real everything, no mocks): the real
+  `ExportWorker` produced all six subtitle files with genuine Khmer
+  content (round-tripped through khmer.srt; WEBVTT header + bilingual
+  cues verified; six Asset rows); the real `export_video` command
+  then produced ALL SEVEN artifacts into a real folder, each
+  individually validated — ffprobe-valid MP4 (h264/aac), remuxed
+  MOV/MKV, 48 kHz pcm_s16le WAV, non-trivial MP3, Khmer content in
+  the copied `<stem>.khmer.srt`/`.vtt`.
+* CDP live check through the running app (Phase 16/17 environment
+  lessons applied: fresh `build:electron`, `KHMERDUB_PORT=8016`):
+  `exportVideo`/`onRenderCompleted` on the preload; live-IPC video
+  import; `EXPORT_NOT_READY` returned as the structured 409 envelope
+  through the full path; a relative destination rejected client-side
+  by the main-process validator before reaching the backend; and the
+  ExportPage rendering the imported video disabled-with-hint (not
+  render-ready) with all seven artifact checkboxes — after driving
+  the REAL Projects-page Open click (the long-standing caveat held
+  again: raw `window.khmerdub` calls don't set the renderer's active
+  project; drive real DOM clicks when the check needs UI state).
+* **With this phase the core product loop is feature-complete**:
+  import → validate → extract → transcribe → diarize → translate →
+  refine → synthesize → align → render → export subtitles → user
+  export of the dubbed MP4 + companions, all real, all tested. What
+  remains (phases 19–25) is configuration/management surface,
+  optimization, QA, plugins, packaging, docs, and release.
 
 Do not store permanent documentation here.
 

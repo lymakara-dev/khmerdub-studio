@@ -42,7 +42,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 15    | Audio Synchronization          | ✅ Complete    |
 | 16    | Rendering Pipeline             | ✅ Complete    |
 | 17    | Asset Management               | ✅ Complete    |
-| 18    | Export                         | 🟡 In Progress |
+| 18    | Export                         | ✅ Complete    |
 | 19    | Settings & Provider Management | ⬜ Not Started |
 | 20    | Performance Optimization       | ⬜ Not Started |
 | 21    | Testing & Quality Assurance    | ⬜ Not Started |
@@ -57,11 +57,11 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 18 — Export**
+**Phase 19 — Settings & Provider Management**
 
 Status
 
-🟡 In Progress
+⬜ Not Started
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 
@@ -380,6 +380,22 @@ Deliverables
 
 ---
 
+## Phase 18 — Export
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* **The pipeline is complete: all nine ADR-0008 stages now run real workers.** The `ExportWorker` (the last no-op, placeholder since Phase 6) generates six subtitle files per video — SRT + VTT in original/khmer/bilingual modes (pure builders in `infrastructure/subtitles.py`, UTF-8 without BOM, real Khmer content, never truncated) — under `media/<video_id>/export/`, persisted as the first `asset_type='subtitle'` rows with replacement posture (new narrow `delete_subtitle_assets_for_video`); untranslated segments degrade to original text with a warning; read-back validation precedes persistence; failures report the new non-retryable `EXPORT_FAILED`. The scheduler emits part 20's `render.completed` `{jobId, videoId}` when a job's export stage completes (design rulings in ADR-0018).
+* User export: `POST /videos/{video_id}/export` produces chosen deliverables into a validated user folder with per-artifact partial success — MP4 byte copy, MOV/MKV remux (`-c copy`, new `remux.py`), WAV/MP3 dub-audio extraction (new `audio_export.py`, 48 kHz), subtitle copies as `<stem>.<mode>.<ext>`; every artifact ffprobe/read-back validated before being reported successful; `EXPORT_NOT_READY` (409) without a completed render; `EXPORT_DESTINATION_INVALID` (422) for rejected destinations; exported files never tracked as Asset rows.
+* ExportPage (replacing the Phase 2 placeholder): active-project gate, per-video render readiness (not-ready shown disabled with a hint), artifact checkboxes, subtitle-mode picker, destination via the existing directory-picker flow, per-artifact results. `render.completed` is the ninth whitelisted bridge event, exposed on the preload (deliberately unconsumed this phase per ADR-0018). ASS format, re-encode options, the Export Wizard dialog, and Recent Exports deferred.
+* Quality gates: backend `ruff` clean, `mypy` 18 pre-existing/verified-benign errors (zero new), `pytest` 517 passed (up from 450); frontend 825 tests (up from 766), `tsc -b` clean, Vite + Electron builds, oxlint clean (pre-existing warning only).
+* Live checks: direct-component verification ran the REAL path — six subtitle files with genuine Khmer content and Asset rows from the real `ExportWorker`, then all seven artifacts exported into a real folder and individually validated (ffprobe: h264/aac MP4, remuxed MOV/MKV, 48 kHz PCM WAV; Khmer content in the copied SRT/VTT). CDP live check verified the export IPC surface end to end through the running app (`EXPORT_NOT_READY` 409 envelope, client-side destination rejection, and the ExportPage rendering the imported video disabled-with-hint after a real UI project-open click).
+
+---
+
 # Phase Completion Rules
 
 A phase is considered complete only when:
@@ -408,7 +424,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 18 — Export**
+**Phase 19 — Settings & Provider Management**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 
