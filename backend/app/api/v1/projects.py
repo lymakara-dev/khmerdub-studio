@@ -29,6 +29,19 @@ class ProjectData(BaseModel):
     updated_at: datetime | None
 
 
+class ProjectThumbnailData(BaseModel):
+    """A project's thumbnail content (ADR-0017, via ADR-0010's convention).
+
+    ``content_base64`` is the raw thumbnail file bytes base64-encoded,
+    mirroring ``GET /videos/{id}/assets``'s field shape. Both fields are
+    null when the project has no thumbnail yet or its stored path is
+    unreadable on disk — success, not an error.
+    """
+
+    content_base64: str | None
+    mime_type: str | None
+
+
 class ProjectCreateRequest(BaseModel):
     """Payload creating a new project (ADR-0007: name plus root directory)."""
 
@@ -144,6 +157,32 @@ def get_project(project_id: UUID) -> SuccessResponse[ProjectData]:
     except ProjectNotFoundError as exc:
         raise _project_not_found() from exc
     return SuccessResponse(data=_to_data(project))
+
+
+@router.get(
+    "/{project_id}/thumbnail",
+    response_model=SuccessResponse[ProjectThumbnailData],
+    responses={status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}},
+    summary="Get a project's thumbnail content",
+)
+def get_project_thumbnail(
+    project_id: UUID,
+) -> SuccessResponse[ProjectThumbnailData]:
+    """Return the project's thumbnail base64-encoded (ADR-0017).
+
+    Null content (success, not an error) when the project has no
+    thumbnail yet or the stored path is unreadable on disk.
+    """
+    try:
+        thumbnail = project_queries.get_project_thumbnail(project_id)
+    except ProjectNotFoundError as exc:
+        raise _project_not_found() from exc
+    return SuccessResponse(
+        data=ProjectThumbnailData(
+            content_base64=thumbnail.content_base64,
+            mime_type=thumbnail.mime_type,
+        )
+    )
 
 
 @router.patch(

@@ -32,7 +32,10 @@ from backend.app.infrastructure.database.session import (
     initialize_database,
     session_scope,
 )
-from backend.app.infrastructure.ffmpeg.thumbnail import ThumbnailExtractionError
+from backend.app.infrastructure.ffmpeg.thumbnail import (
+    ThumbnailExtractionError,
+    extract_thumbnail,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -307,3 +310,144 @@ def test_delete_video_removes_media_directory(
     delete_video(imported.id)
 
     assert not media_dir.exists()
+
+
+# -- Phase 17, ADR-0017: project thumbnail assignment ----------------------
+
+
+def _project_thumbnail_path(project_id: UUID) -> str | None:
+    """Return the project's stored ``thumbnail_path``."""
+    with session_scope() as session:
+        project = SqliteProjectRepository(session).get(project_id)
+    assert project is not None
+    return project.thumbnail_path
+
+
+def _video_thumbnail_path(video_id: UUID) -> str:
+    """Return the file path of the video's single thumbnail asset."""
+    with session_scope() as session:
+        assets = SqliteVideoRepository(session).list_assets(video_id)
+    thumbnails = [asset for asset in assets if asset.asset_type == "thumbnail"]
+    assert len(thumbnails) == 1
+    return thumbnails[0].file_path
+
+
+def test_import_assigns_project_thumbnail(
+    tmp_path: Path, make_sample_video: Callable[..., Path]
+) -> None:
+    """A successful import points the project at the video's thumbnail."""
+    project_id = _create_project()
+    video_path = make_sample_video(tmp_path / "clip.mp4")
+
+    imported = import_videos(project_id, [str(video_path)]).imported[0]
+
+    thumbnail_path = _project_thumbnail_path(project_id)
+    assert thumbnail_path == _video_thumbnail_path(imported.id)
+    assert thumbnail_path is not None
+    assert Path(thumbnail_path).is_file()
+
+
+def test_import_newest_video_wins_project_thumbnail(
+    tmp_path: Path, make_sample_video: Callable[..., Path]
+) -> None:
+    """A later import replaces the project thumbnail with the newest video's."""
+    project_id = _create_project()
+    first_path = make_sample_video(tmp_path / "first.mp4", duration=0.4)
+    second_path = make_sample_video(tmp_path / "second.mp4", duration=0.6)
+
+    first = import_videos(project_id, [str(first_path)]).imported[0]
+    assert _project_thumbnail_path(project_id) == _video_thumbnail_path(first.id)
+
+    second = import_videos(project_id, [str(second_path)]).imported[0]
+
+    assert _project_thumbnail_path(project_id) == _video_thumbnail_path(second.id)
+
+
+def test_import_skips_degraded_thumbnail_video_as_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    make_sample_video: Callable[..., Path],
+) -> None:
+    """The newest import without a thumbnail falls back to the newest that has one."""
+    project_id = _create_project()
+    older_path = make_sample_video(tmp_path / "older.mp4", duration=0.4)
+    newest_path = make_sample_video(tmp_path / "newest.mp4", duration=0.6)
+
+    def _degrade_newest(
+        source_path: Path, output_path: Path, *, timestamp_ms: int
+    ) -> None:
+        if source_path.name == "newest.mp4":
+            raise ThumbnailExtractionError("simulated failure")
+        extract_thumbnail(source_path, output_path, timestamp_ms=timestamp_ms)
+
+    monkeypatch.setattr(
+        "backend.app.application.commands.video.extract_thumbnail",
+        _degrade_newest,
+    )
+
+    result = import_videos(project_id, [str(older_path), str(newest_path)])
+
+    assert len(result.imported) == 2
+    older = next(video for video in result.imported if video.filename == "older.mp4")
+    assert _project_thumbnail_path(project_id) == _video_thumbnail_path(older.id)
+
+
+def test_all_degraded_import_leaves_project_thumbnail_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    make_sample_video: Callable[..., Path],
+) -> None:
+    """A batch with no thumbnail candidates never touches the project row."""
+    project_id = _create_project()
+    first_path = make_sample_video(tmp_path / "first.mp4", duration=0.4)
+    import_videos(project_id, [str(first_path)])
+    existing = _project_thumbnail_path(project_id)
+    assert existing is not None
+
+    def _always_degrade(*_args: object, **_kwargs: object) -> None:
+        raise ThumbnailExtractionError("simulated failure")
+
+    monkeypatch.setattr(
+        "backend.app.application.commands.video.extract_thumbnail",
+        _always_degrade,
+    )
+    second_path = make_sample_video(tmp_path / "second.mp4", duration=0.6)
+
+    result = import_videos(project_id, [str(second_path)])
+
+    assert len(result.imported) == 1
+    assert _project_thumbnail_path(project_id) == existing
+
+
+def test_delete_video_reassigns_project_thumbnail_then_nulls_it(
+    tmp_path: Path, make_sample_video: Callable[..., Path]
+) -> None:
+    """Deleting the thumbnail's source reassigns; deleting the last nulls."""
+    project_id = _create_project()
+    first_path = make_sample_video(tmp_path / "first.mp4", duration=0.4)
+    second_path = make_sample_video(tmp_path / "second.mp4", duration=0.6)
+    first = import_videos(project_id, [str(first_path)]).imported[0]
+    second = import_videos(project_id, [str(second_path)]).imported[0]
+    first_thumbnail = _video_thumbnail_path(first.id)
+
+    delete_video(second.id)
+    assert _project_thumbnail_path(project_id) == first_thumbnail
+
+    delete_video(first.id)
+    assert _project_thumbnail_path(project_id) is None
+
+
+def test_delete_of_non_candidate_video_keeps_project_thumbnail(
+    tmp_path: Path, make_sample_video: Callable[..., Path]
+) -> None:
+    """Deleting an older, non-thumbnail video leaves the pointer intact."""
+    project_id = _create_project()
+    first_path = make_sample_video(tmp_path / "first.mp4", duration=0.4)
+    second_path = make_sample_video(tmp_path / "second.mp4", duration=0.6)
+    first = import_videos(project_id, [str(first_path)]).imported[0]
+    second = import_videos(project_id, [str(second_path)]).imported[0]
+    second_thumbnail = _video_thumbnail_path(second.id)
+
+    delete_video(first.id)
+
+    assert _project_thumbnail_path(project_id) == second_thumbnail

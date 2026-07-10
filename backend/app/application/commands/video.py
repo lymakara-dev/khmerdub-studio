@@ -10,10 +10,12 @@ never blocks the rest of the batch (ADR-0009, partial success).
 import logging
 import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
+
+from sqlalchemy.orm import Session
 
 from backend.app.application.commands.queue import create_job
 from backend.app.application.errors import ProjectNotFoundError, VideoNotFoundError
@@ -176,10 +178,67 @@ def _generate_thumbnail(video: Video) -> None:
                     file_path=str(thumbnail_path),
                 )
             )
+            _assign_project_thumbnail(
+                session, video.project_id, str(thumbnail_path)
+            )
     except (ThumbnailExtractionError, OSError) as exc:
         LOGGER.warning(
             "Thumbnail generation failed for video %s: %s", video.id, exc
         )
+
+
+def _assign_project_thumbnail(
+    session: Session, project_id: UUID, thumbnail_path: str
+) -> None:
+    """Point the owning project's thumbnail at a fresh video thumbnail.
+
+    Runs inside the caller's transaction so the thumbnail asset row and
+    the project pointer commit together — the assignment can never
+    half-apply (ADR-0017 Risks). ``import_videos`` generates thumbnails
+    in batch order, so the last successful assignment is the newest
+    imported video that HAS a thumbnail; a video whose generation
+    degraded (ADR-0010) never writes, which is exactly ADR-0017's
+    skip-and-fall-back rule, and an all-degraded batch leaves the
+    project's existing value unchanged.
+    """
+    repository = SqliteProjectRepository(session)
+    project = repository.get(project_id)
+    if project is None:
+        return
+    repository.save(replace(project, thumbnail_path=thumbnail_path))
+    LOGGER.info(
+        "Project %s thumbnail assigned from newly imported video", project_id
+    )
+
+
+def _recompute_project_thumbnail(session: Session, project_id: UUID) -> None:
+    """Recompute the project's thumbnail from its remaining videos.
+
+    The newest remaining video that has a thumbnail asset wins; NULL when
+    none remain (ADR-0017). Runs unconditionally inside ``delete_video``'s
+    transaction: the result depends only on the surviving rows, so the
+    recompute is idempotent whether or not the deleted video supplied the
+    previous thumbnail, and can never half-apply.
+    """
+    videos = SqliteVideoRepository(session)
+    candidate: str | None = None
+    for video in reversed(videos.list_for_project(project_id)):
+        thumbnails = [
+            asset
+            for asset in videos.list_assets(video.id)
+            if asset.asset_type == "thumbnail"
+        ]
+        if thumbnails:
+            candidate = thumbnails[-1].file_path
+            break
+    projects = SqliteProjectRepository(session)
+    project = projects.get(project_id)
+    if project is None or project.thumbnail_path == candidate:
+        return
+    projects.save(replace(project, thumbnail_path=candidate))
+    LOGGER.info(
+        "Project %s thumbnail recomputed after video deletion", project_id
+    )
 
 
 def _create_job_for_video(video_id: UUID) -> None:
@@ -198,18 +257,21 @@ def _create_job_for_video(video_id: UUID) -> None:
 def delete_video(video_id: UUID) -> None:
     """Delete a video and its dependent rows atomically.
 
-    Best-effort removes the video's ``media/<video_id>/`` directory of
-    generated assets after the DB transaction commits (ADR-0010): the DB
-    rows are the source of truth, so a filesystem failure here is logged,
-    not raised — a stray directory is a harmless leak, not a correctness
-    problem.
+    Recomputes the owning project's thumbnail in the same transaction as
+    the delete (ADR-0017): the newest remaining video with a thumbnail
+    asset, or NULL when none remain. Best-effort removes the video's
+    ``media/<video_id>/`` directory of generated assets after the DB
+    transaction commits (ADR-0010): the DB rows are the source of truth,
+    so a filesystem failure here is logged, not raised — a stray
+    directory is a harmless leak, not a correctness problem.
     """
     with session_scope() as session:
         repository = SqliteVideoRepository(session)
-        found = repository.get(video_id) is not None
-        if found:
+        video = repository.get(video_id)
+        if video is not None:
             repository.delete(video_id)
-    if not found:
+            _recompute_project_thumbnail(session, video.project_id)
+    if video is None:
         raise VideoNotFoundError(video_id)
 
     media_dir = get_settings().data_directory / "media" / str(video_id)

@@ -1,9 +1,11 @@
 """Project endpoint integration tests."""
 
 import asyncio
-from collections.abc import AsyncIterator
+import base64
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -432,3 +434,107 @@ def test_delete_project_removes_subtree_without_orphans(
     finally:
         engine.dispose()
     assert result.is_clean
+
+
+# -- GET /projects/{id}/thumbnail (ADR-0017) --------------------------------
+
+
+_NULL_THUMBNAIL_ENVELOPE = {
+    "success": True,
+    "data": {"content_base64": None, "mime_type": None},
+    "meta": {},
+}
+
+
+def test_get_project_thumbnail_round_trips_real_file(
+    settings: Settings, tmp_path: Path, make_sample_video: Callable[..., Path]
+) -> None:
+    """The endpoint's base64 decodes byte-for-byte to the real thumbnail file."""
+    source = make_sample_video(tmp_path / "clip.mp4")
+
+    async def scenario() -> tuple[int, dict[str, Any], str]:
+        async with _client(settings) as client:
+            created = await client.post("/api/v1/projects", json=_create_payload())
+            project_id = str(created.json()["data"]["id"])
+            imported = await client.post(
+                "/api/v1/videos/import",
+                json={"project_id": project_id, "paths": [str(source)]},
+            )
+            video_id = str(imported.json()["data"]["imported"][0]["id"])
+            response = await client.get(f"/api/v1/projects/{project_id}/thumbnail")
+        return response.status_code, response.json(), video_id
+
+    status_code, payload, video_id = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload["success"] is True
+    data = payload["data"]
+    assert data["mime_type"] == "image/jpeg"
+    thumbnail_file = tmp_path / "data" / "media" / video_id / "thumbnail.jpg"
+    assert thumbnail_file.is_file()
+    assert base64.b64decode(data["content_base64"]) == thumbnail_file.read_bytes()
+
+
+def test_get_project_thumbnail_unknown_project_returns_not_found(
+    settings: Settings,
+) -> None:
+    """An unknown project id returns the 404 ``PROJECT_NOT_FOUND`` envelope."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            response = await client.get(f"/api/v1/projects/{uuid4()}/thumbnail")
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 404
+    assert payload == {
+        "success": False,
+        "error": {
+            "code": "PROJECT_NOT_FOUND",
+            "message": "The requested project does not exist.",
+            "recoverable": True,
+        },
+    }
+
+
+def test_get_project_thumbnail_null_when_project_has_none(
+    settings: Settings,
+) -> None:
+    """A project with no thumbnail returns success with null content."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            created = await client.post("/api/v1/projects", json=_create_payload())
+            project_id = str(created.json()["data"]["id"])
+            response = await client.get(f"/api/v1/projects/{project_id}/thumbnail")
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload == _NULL_THUMBNAIL_ENVELOPE
+
+
+def test_get_project_thumbnail_null_for_dangling_path(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """A stored path with no file behind it returns null content, not an error."""
+
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            with session_scope() as session:
+                project = SqliteProjectRepository(session).save(
+                    Project(
+                        name="Dangling",
+                        root_path="/projects/dangling",
+                        thumbnail_path=str(tmp_path / "missing-thumbnail.jpg"),
+                    )
+                )
+            response = await client.get(f"/api/v1/projects/{project.id}/thumbnail")
+        return response.status_code, response.json()
+
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert payload == _NULL_THUMBNAIL_ENVELOPE
