@@ -20,56 +20,67 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 19 — Settings & Provider Management**
+**Phase 20 — Performance Optimization**
 
 Status
 
-✅ Complete
+🟡 In Progress
 
 ---
 
 # Sprint Goal
 
-Deliver user-tunable settings and provider management per
-**ADR-0019**: a whitelisted, typed settings layer over the Phase 4
-`settings` table (its first writer) — DB overrides validated and
-applied ONCE at backend startup onto the process-wide `Settings`,
-precedence defaults < database < environment (env wins via
-`model_fields_set`), changes take effect on next launch
-(`requires_restart` reported per key) — plus part 20's provider
-endpoints running the existing `health_check()`s on demand (never at
-startup), and the real Settings page with part 21's six tabs
-including a working theme picker. Keyboard shortcuts deferred again
-(no shortcut infrastructure; pending since Phase 5).
+Close three real, verified performance gaps per **ADR-0020**: the
+scheduler's `GpuResourceManager` is a dead, permissive stub never
+wired into `scheduler.py` (only the render slot is resource-gated
+today; the AI slot is bounded by `queue_ai_concurrency` alone, with
+no GPU/VRAM awareness — a real risk now that Phase 19 exposed that
+setting to users with no upper bound); every provider's already-
+correct `shutdown()` is never called outside tests, so a loaded
+model stays resident for the backend's entire process lifetime
+instead of being released after a heavy stage; and `cache_entries`
+(Phase 4 schema, full repository scaffolding already built) still has
+no payload column, the exact gap ADR-0014 named and deferred to this
+phase. `torch` (already installed transitively via `pyannote.audio`)
+gives real VRAM querying at zero new dependency cost. The Phase 2
+`DashboardPage` placeholder — whose own description already promises
+"system health" — becomes the real home for the new metrics.
 
 Definition of Done
 
-* Settings registry (whitelist): queue tuning (`queue_max_retries`,
-  `queue_ai_concurrency`, `queue_render_concurrency`), provider
-  model/device fields (whisper/ollama/mms), `preserve_intermediate_
-  media`, and the new `ui_theme` (light/dark/system, default system).
-* `GET /settings` (effective value + source + type +
-  requires_restart per key) and `PATCH /settings` (partial map,
-  upsert; `null` resets to default/env; 422 on unknown keys or
-  type-invalid values; global scope only).
-* Startup override application runs BEFORE the engine/providers are
-  constructed — ordering pinned by a dedicated test; invalid stored
-  values logged and skipped, never fatal.
-* `GET /providers` (metadata only, no model loads),
-  `GET /providers/health`, `POST /providers/test {provider_id}` —
-  on-demand health checks only.
-* Settings page: General / Appearance (theme via `dark` root class,
-  `system` resolves the OS preference) / Providers (health + test +
-  model fields) / Queue / Rendering / Advanced (raw list + reset);
-  `settings:get`/`settings:update` IPC per part 20; restart notes
-  where applicable.
+* `TorchGpuResourceManager` (`torch.cuda.mem_get_info()`-based,
+  permissive when CUDA/`torch` is unavailable, mirroring
+  `StdlibResourceManager`'s own posture) replaces
+  `AlwaysAvailableGpuResourceManager` and is wired into `scheduler.py`
+  to gate BOTH the AI slot (currently ungated) and the render slot
+  (currently CPU/RAM/disk-only).
+* Idle-timeout provider unloading: a provider's model is released
+  (via its existing `shutdown()`) after its category has had no stage
+  activity for a configurable idle window — no eager per-job unload
+  (that would reintroduce cold-load latency on the very next job).
+* `GET /system/metrics`: CPU/GPU/VRAM/RAM/disk/queue-throughput/
+  provider-latency snapshot (part 15's Monitoring list), built on the
+  same resource manager plus the existing queue-status query.
+* Additive Alembic migration: nullable `cache_entries.payload`. Cache
+  repository extended to store/retrieve payloads keyed by a checksum
+  of source text + provider/stage; wired into the translation stage
+  (and its in-stage refinement pass) to skip a duplicate LLM call for
+  an identical already-cached segment; respects the schema's existing
+  `expires_at` with a sane default TTL; cache hit/miss reported via a
+  `metadata_json` flag, mirroring `SpeakerDetectionWorker`'s
+  `"fallback"` convention.
+* Real Dashboard page (replacing the placeholder): recent projects /
+  queue activity / system health, consuming `/system/metrics` via a
+  new poll-based IPC data proxy (`backend:get-x` convention — no push
+  event, mirroring Phase 19's provider-health precedent).
 * Quality gates: backend `ruff` clean, `mypy` zero new errors,
   `pytest` all green; frontend `npm test`, `tsc -b`, both builds,
   oxlint (pre-existing warning only).
-* Live check: CDP-driven pass (change a setting via the real UI,
-  verify the DB row and the restart note; toggle the theme and see
-  the class flip) plus direct-component verification of the startup
-  override application.
+* Live check: CDP-driven pass over the real Dashboard page (real
+  metrics rendering) plus direct-component verification of the real
+  GPU-gated scheduling, idle-unload, and cache-hit paths (this dev
+  machine has a real CUDA GPU, so the real `TorchGpuResourceManager`
+  path can run for real, not just the permissive fallback).
 
 ---
 
@@ -77,47 +88,63 @@ Definition of Done
 
 Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
 
-## WP-1: Settings registry, API, and startup overrides (backend) ✅
+## WP-1: Real resource monitoring, provider idle-unload, system metrics (backend)
 
-* [x] Settings registry module: whitelisted keys derived from the
-  pydantic fields (type/validation/default), `requires_restart`
-  flags, `ui_theme` addition to `Settings`
-* [x] Startup application: global-scope DB rows validated and applied
-  onto the process Settings BEFORE engine/provider construction;
-  env-set fields (via `model_fields_set`) never overridden; invalid
-  values logged + skipped
-* [x] `GET /settings` + `PATCH /settings` (upsert via the existing
-  repository; `null` resets; 422 unknown/invalid; global scope)
-* [x] Tests: precedence matrix (default/db/env), ordering pin
-  (overrides visible to the engine's construction), invalid-value
-  skip, PATCH round-trip + reset, unknown-key 422, type validation
-  per registered type, first-writer proof (rows actually in the
-  `settings` table)
+* [ ] `TorchGpuResourceManager` (real `torch.cuda.mem_get_info()`
+  headroom check against a configured minimum-free-VRAM threshold;
+  permissive fallback when `torch`/CUDA is unavailable, logged once
+  like `StdlibResourceManager`'s own unavailable-metric warnings)
+  replacing `AlwaysAvailableGpuResourceManager`; wired into
+  `scheduler.py` to gate the AI slot (new) and the render slot
+  (extending the existing `ResourceManager.check_render_capacity()`
+  call site, implementer reports exact composition choice)
+* [ ] Idle-timeout provider unloader: tracks last-activity time per
+  provider category, calls the category's provider `shutdown()` after
+  a configurable idle window with no stage activity (implementer
+  reports where this lives — e.g. a scheduler-tick hook or a small
+  dedicated component — and the default window)
+* [ ] `GET /system/metrics`: CPU/RAM/disk (reuse
+  `StdlibResourceManager`'s existing checks/values), GPU/VRAM (reuse
+  the new `TorchGpuResourceManager`), queue throughput (reuse the
+  existing queue-status query), provider latency (implementer reports
+  source — e.g. tracked per-call timing, or derived from existing
+  progress/checkpoint timestamps)
+* [ ] Tests: GPU-gated AI/render slot behavior (headroom present vs.
+  absent, permissive fallback when torch/CUDA unavailable), idle-
+  unload firing after the configured window and NOT firing before it,
+  metrics endpoint shape and each figure's source
 
-## WP-2: Provider management API (backend) ✅
+## WP-2: Phrase cache (backend)
 
-* [x] `GET /providers`: the four categories with id/name from the
-  registry — constructed lazily, NO model loads (dedicated test
-  guards this)
-* [x] `GET /providers/health` (all four) and `POST /providers/test`
-  `{provider_id}` (one) — run the existing `health_check()`s
-  on demand; unknown provider id -> 404 extension code per
-  convention (implementer reports choice)
-* [x] Tests: metadata endpoint loads nothing (mock/instrument the
-  model factories), health endpoints against fake providers
-  (established provider-test patterns), unknown id
+* [ ] Alembic migration: nullable `cache_entries.payload` column
+  (additive only, no backfill)
+* [ ] Cache repository extended to store/retrieve the payload,
+  keyed by a checksum of source text + provider/stage (implementer
+  reports the exact key derivation); `expires_at` honored with a
+  sane default TTL
+* [ ] Wired into the translation stage worker's translate + in-stage
+  refine passes: a cache hit skips the LLM call for that segment; a
+  cache miss translates/refines normally and stores the result;
+  cache hit/miss reported via a `metadata_json` flag (mirroring
+  `SpeakerDetectionWorker`'s `"fallback"` pattern)
+* [ ] Tests: cache hit skips the provider call (call-counter
+  assertion, mirroring the existing translation-fallback test
+  pattern), cache miss stores correctly, expiry is honored, a
+  changed source text is a cache miss (checksum changes)
 
-## WP-3: Settings page + IPC (frontend/electron) ✅
+## WP-3: Dashboard page + IPC (frontend/electron)
 
-* [x] IPC: `settings:get`/`settings:update` (part 20 names) +
-  provider data proxies; preload exposure
-* [x] Settings page with the six part 21 tabs; theme applied via
-  root `dark` class with `system` resolving `prefers-color-scheme`
-  and reacting to OS changes; restart notes from `requires_restart`;
-  Providers tab health/test flows; Advanced raw list + reset
-* [x] Tests: contract/handlers/preload, service/schema, theme hook
-  (class flip incl. system resolution), tab components, restart
-  note rendering; NO jest-dom
+* [ ] IPC: a `backend:get-system-metrics`-style data proxy (or
+  reuses `backend:get-x` naming convention, implementer reports exact
+  name) for `GET /system/metrics`; preload exposure
+* [ ] Real Dashboard page (replacing the placeholder): recent
+  projects, queue activity, system health (CPU/GPU/VRAM/RAM/disk/
+  queue-throughput/provider-latency) rendered from the new metrics
+  endpoint; poll-based refresh (no push event; implementer reports
+  the refresh interval)
+* [ ] Tests: contract/handlers/preload for the new channel,
+  service/schema for the metrics payload, Dashboard page rendering
+  each metric and its loading/error states; NO jest-dom
 
 # Low Priority
 
@@ -2668,16 +2695,34 @@ Phase 19 notes:
   this file's Progress/Current-Phase sections updated; Phase 20
   (Performance Optimization) is next, not yet planned.
 
+Phase 20 notes:
+
+* Scope derivation: no IMPLEMENTATION_SPEC counterpart (same
+  situation Phase 17 was in) — assembled from part 15's Performance/
+  Monitoring sections plus three gaps verified directly against the
+  running code before writing ADR-0020, not invented from the
+  handbook's qualitative guidelines alone: `GpuResourceManager` is a
+  dead stub (grep-confirmed unreferenced in `scheduler.py`); provider
+  `shutdown()` is grep-confirmed never called outside tests; and
+  `cache_entries` still has no payload column, the exact gap ADR-0014
+  named and deferred to this phase.
+* `torch` is already installed transitively (via `pyannote.audio`,
+  confirmed `2.12.1+cu130`, `torch.cuda.is_available() == True` in
+  this environment) — `torch.cuda.mem_get_info()` gives real VRAM
+  querying at zero new dependency cost.
+* Execution model: default per-WP sub-agent cycle, WP-1 → WP-2 →
+  WP-3.
+
 Do not store permanent documentation here.
 
 ---
 
 # Next Phase
 
-**Phase 20 — Performance Optimization** (per `ROADMAP.md`,
+**Phase 21 — Testing & Quality Assurance** (per `ROADMAP.md`,
 post-insertion numbering)
 
-Phase 19 is complete. Phase 20 is not yet planned.
+Do not begin this phase until Phase 20 is complete.
 
 ---
 

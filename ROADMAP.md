@@ -44,7 +44,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 17    | Asset Management               | ✅ Complete    |
 | 18    | Export                         | ✅ Complete    |
 | 19    | Settings & Provider Management | ✅ Complete    |
-| 20    | Performance Optimization       | ⬜ Not Started |
+| 20    | Performance Optimization       | 🟡 In Progress |
 | 21    | Testing & Quality Assurance    | ⬜ Not Started |
 | 22    | Plugin System                  | ⬜ Not Started |
 | 23    | Packaging & Auto Update        | ⬜ Not Started |
@@ -61,7 +61,7 @@ Current Phase
 
 Status
 
-⬜ Not Started
+🟡 In Progress
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 

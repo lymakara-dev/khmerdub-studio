@@ -3061,11 +3061,207 @@ setting)
 
 ---
 
+# ADR-0020
+
+Title
+
+Performance Optimization: Real GPU/VRAM-Aware Scheduling, Provider
+Idle-Unload, Phrase Caching, and a Live System Dashboard
+
+Date
+
+2026-07-11
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 20 (Performance Optimization) has no IMPLEMENTATION_SPEC
+counterpart (the same situation Phase 17 was in) — its source is part
+15's "Performance Goals" through "Monitoring" sections plus the
+scattered "Performance"/"Performance Guidelines" sections in parts 02,
+04, 05, 06, 09, 10, 11, 13, 19, 21, 22. Read in full: these are almost
+entirely qualitative guidelines and techniques ("lazy-load models",
+"stream large files", "avoid N+1 queries", "virtualize long lists"),
+not numeric SLAs — the only quantitative figure anywhere is part 02's
+"GPU memory below 8 GB". Scope for this phase is therefore assembled
+from concrete, already-real gaps verified directly against the
+running code, not invented from the qualitative guidelines alone.
+
+Four gaps, all verified directly before writing this ADR:
+
+**GPU/VRAM scheduling is a dead stub.** `GpuResourceManager` /
+`AlwaysAvailableGpuResourceManager`
+(`backend/app/application/queue/resource_manager.py`) is a
+permissive placeholder whose own docstring already says GPU/VRAM
+monitoring is "deferred to the AI pipeline phases" — and a repo-wide
+grep confirms it is not even referenced in `scheduler.py`. Only the
+render-pipeline slot is gated, on `ResourceManager.check_render_
+capacity()` (CPU/RAM/disk via the standard library); the AI slot is
+bounded purely by the `queue_ai_concurrency` integer, with zero
+GPU/VRAM awareness. Phase 19 (just closed) made this more urgent, not
+less: it exposed `queue_ai_concurrency` as a user-tunable setting
+(`ge=1`, no upper bound) with no GPU-aware guard behind it.
+
+**Providers never release their models.** Every provider's
+`shutdown()` (already correctly implemented since Phases 9–13 — e.g.
+`self._model = None` plus a "released" log line) is never called
+anywhere outside tests, confirmed by a repo-wide grep for `.shutdown(
+)` call sites. Once a provider's model is first loaded — lazily, on
+first use — it stays resident in memory/VRAM for the rest of the
+backend process's life. Nothing implements part 05/15's own words,
+"release GPU memory after each heavy stage": four heavy models
+(Whisper, Pyannote, Ollama, MMS-TTS) can end up simultaneously
+resident with no mechanism to free any of them.
+
+**The phrase-cache schema gap ADR-0014 flagged is still open.**
+`cache_entries` (Phase 4) plus its full domain entity, repository
+interface, and SQLite implementation already exist end to end
+(`backend/app/{domain,infrastructure}/.../cache.py`) — but the table
+has no payload column, so nothing can actually be cached through it.
+ADR-0014 named this gap explicitly and deferred it to this phase by
+name ("the Phase 4 `cache_entries` table has no payload column so
+part 07's 'cache repeated phrases' cannot be built against it as-is
+... explicitly deferred to Phase 19, Performance Optimization" — pre-
+insertion numbering, this phase).
+
+**A real GPU/VRAM query mechanism is already available at zero new
+dependency cost.** `torch` is already installed transitively (via
+`pyannote.audio`) — confirmed directly in this environment:
+`torch.__version__` is `2.12.1+cu130` and `torch.cuda.is_available()`
+is `True` on the target RTX 4070 hardware. `torch.cuda.mem_get_info()`
+reports free/total VRAM bytes with no new dependency, mirroring
+`StdlibResourceManager`'s own established posture of being
+permissive when a metric is unenforceable on a given platform (no
+CUDA, no `torch`, or a non-NVIDIA GPU).
+
+`DashboardPage` (`frontend/src/pages/dashboard-page.tsx`) is still the
+Phase 2 placeholder, whose own description already promises "system
+health" — the natural home for part 15's "Monitoring ... Expose
+metrics in the dashboard."
+
+---
+
+## Decision
+
+**WP-1 (backend): real resource monitoring, wired in, plus idle
+unload.** A `TorchGpuResourceManager` replaces
+`AlwaysAvailableGpuResourceManager`: it reports headroom via
+`torch.cuda.mem_get_info()` against a configured minimum-free-VRAM
+threshold, and is permissive (matching `StdlibResourceManager`'s
+posture) whenever `torch`/CUDA is unavailable. It is wired into
+`scheduler.py` to gate BOTH the AI slot (currently ungated) and the
+render slot (currently CPU/RAM/disk-only) — a job's pipeline slot
+requires GPU headroom in addition to the existing checks. Separately,
+an idle-unload mechanism releases a provider's model after its
+category has had no stage activity for a configurable idle window,
+by calling the provider's own already-correct `shutdown()` — closing
+the "release GPU memory after each heavy stage" gap without paying an
+eager per-job reload cost (a cold model load is multi-second; unload
+only after genuine idle time preserves warm-model reuse across
+back-to-back jobs of the same kind). A new `GET /system/metrics`
+endpoint reports CPU/GPU/VRAM/RAM/disk/queue-throughput/provider-
+latency — part 15's Monitoring list — built on the same resource
+manager plus the existing queue-status query.
+
+**WP-2 (backend): phrase caching.** An additive Alembic migration adds
+a nullable `payload` column to `cache_entries` (matching this
+project's established additive-migration convention). The cache
+repository is extended to actually store and retrieve payloads, keyed
+by a checksum of the source text plus provider/stage, and wired into
+the translation stage (and its in-stage refinement pass) to skip a
+duplicate LLM call when an identical segment has already been
+translated/refined by the same provider — satisfying part 04's "avoid
+duplicate translations" and part 07's "cache repeated phrases." Cache
+entries respect the schema's existing `expires_at` with a sane default
+TTL; a cache hit/miss is reported the same way `SpeakerDetectionWorker`
+reports its `"fallback"` flag (a `metadata_json` indicator), not a new
+ad hoc shape.
+
+**WP-3 (frontend/electron): the real Dashboard page.** Replaces the
+placeholder with recent-projects/queue-activity/system-health panels
+(per the placeholder's own existing description), consuming WP-1's
+`/system/metrics` endpoint via a new IPC data proxy following the
+established `backend:get-x` convention. Poll-based refresh, not a push
+event — consistent with Phase 19's provider-health precedent (no ADR
+has ever committed to a push channel for this class of on-demand
+data); a dashboard refresh interval is a simpler, sufficient fit.
+
+---
+
+## Alternatives Considered
+
+* **`pynvml`/`nvidia-ml-py` for VRAM querying** — rejected: `torch` is
+  already installed transitively at the exact version this environment
+  uses; no new dependency is needed for the same information.
+* **Eager per-job provider unload** (call `shutdown()` after every
+  single job) — rejected: reintroduces the multi-second-to-tens-of-
+  seconds cold-load cost on the very next job of the same kind; an
+  idle-timeout preserves warm-model reuse for back-to-back jobs while
+  still bounding worst-case simultaneous VRAM residency.
+* **A push-based `system.metrics` SSE event** — rejected: no ADR has
+  ever committed one for this class of data (mirrors Phase 19's
+  provider-health decision); a poll-based dashboard refresh is simpler
+  and sufficient for a desktop app's own resource metrics.
+* **Exposing the render/GPU resource thresholds via Phase 19's
+  settings registry** — deferred: keeps this phase's DB/settings
+  surface unchanged; thresholds stay code-level constants for now,
+  revisit only if real usage shows the defaults wrong.
+
+---
+
+## Migration
+
+One additive Alembic migration: `cache_entries.payload` (nullable, no
+backfill needed — existing rows, if any, simply have no payload yet).
+No other schema changes.
+
+---
+
+## Risks
+
+* `torch.cuda.mem_get_info()` reports device-wide free VRAM, not
+  KhmerDub-Studio-specific usage — another process on the same GPU
+  (e.g. the user's own tools) affects the reading. Accepted: the
+  render-slot's existing CPU/RAM/disk check has the identical
+  whole-machine-visibility posture already.
+  * The idle-unload window is a single global constant this phase, not
+  per-category — a worse fit for a category with very different usage
+  cadences (e.g. TTS synthesized once near the end of a job vs.
+  translation used mid-pipeline) is a real possibility; revisit with
+  per-category windows only if real usage shows the single constant
+  wrong.
+* Phrase-cache hits change provider-latency metrics (a cached hit is
+  near-instant) — WP-1's `/system/metrics` "provider latency" figure
+  and WP-2's cache land in the same phase, so this interaction is
+  intentional, not a surprise discovered later.
+
+---
+
+## Related Documents
+
+15 Security & Performance / 02 System Architecture / 04 Coding
+Standards / 05 Backend Architecture / 10 Queue System
+
+ADR-0008 (the scheduler and resource-manager shape this phase
+extends, not replaces)
+
+ADR-0014 (the `cache_entries` payload-column gap this phase resolves)
+
+ADR-0019 (the unguarded `queue_ai_concurrency` exposure this phase
+makes safe)
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0020
+ADR-0021
 
 ...
 
