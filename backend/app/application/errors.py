@@ -90,3 +90,19 @@ class ExportDestinationError(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class ProviderNotFoundError(Exception):
+    """Raised when ``POST /providers/test`` names an unregistered provider id.
+
+    Maps to the ``PROVIDER_NOT_FOUND`` 404 code (ADR-0019, WP-2) — the
+    same extension-code convention as ``JOB_NOT_FOUND``/
+    ``EXPORT_DESTINATION_INVALID``. Distinct from
+    ``ProviderNotRegisteredError`` (``backend.app.providers.registry``),
+    which signals a missing *category* registration, an internal wiring
+    bug never reachable from this request.
+    """
+
+    def __init__(self, provider_id: str) -> None:
+        super().__init__(f"No provider registered with id {provider_id!r}")
+        self.provider_id = provider_id
