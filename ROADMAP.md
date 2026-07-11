@@ -43,7 +43,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 16    | Rendering Pipeline             | ✅ Complete    |
 | 17    | Asset Management               | ✅ Complete    |
 | 18    | Export                         | ✅ Complete    |
-| 19    | Settings & Provider Management | 🟡 In Progress |
+| 19    | Settings & Provider Management | ✅ Complete    |
 | 20    | Performance Optimization       | ⬜ Not Started |
 | 21    | Testing & Quality Assurance    | ⬜ Not Started |
 | 22    | Plugin System                  | ⬜ Not Started |
@@ -57,11 +57,11 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 19 — Settings & Provider Management**
+**Phase 20 — Performance Optimization**
 
 Status
 
-🟡 In Progress
+⬜ Not Started
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 
@@ -396,6 +396,23 @@ Deliverables
 
 ---
 
+## Phase 19 — Settings & Provider Management
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* **A whitelisted, typed settings layer over the Phase 4 `settings` table (its first writer, ADR-0019).** A code-driven registry (`backend/app/config/settings_registry.py`) declares the eleven backend-consumed whitelisted keys (queue tuning, provider model/device fields, `preserve_intermediate_media`) plus the one frontend-only `ui_theme`. `GET /settings` reports every key's effective value, source (`default`/`database`/`environment`), type, and `requires_restart`; `PATCH /settings` upserts a partial map (atomic, `null` resets, 422 `UNKNOWN_SETTING_KEY`/`INVALID_SETTING_VALUE`). Global-scope DB overrides are validated and applied onto the process-wide `Settings` object once at startup, before the engine or any provider is constructed — env vars still win via `model_fields_set`. Backend-consumed keys take effect on next launch; `ui_theme` is the one live exception (`requires_restart: false`), consumed directly by the renderer.
+* **Provider management API**: `GET /providers` lists the four registered providers (speech/diarization/translation/tts) by id/name/category — metadata only, structurally proven never to trigger a model load. `GET /providers/health` and `POST /providers/test` run the providers' existing on-demand `health_check()`s (verified directly: none of the four real implementations load a model as a side effect of a health check). Unknown `provider_id` → 404 `PROVIDER_NOT_FOUND`.
+* **The Settings page** (replacing the Phase 2 placeholder) with all six part 21 tabs — General (read-only app/backend info), Appearance (theme picker; `ui_theme` applied live as a `dark` class on the document root, `system` resolving and tracking `prefers-color-scheme`), Providers (list + health/test actions + the seven model/device fields), Queue (retry/concurrency tuning), Rendering (`preserve_intermediate_media`; the render preset itself stays fixed, deferred), Advanced (raw whitelisted key/value list + per-key reset-to-default). A shared restart-note indicator renders wherever a displayed setting's `requires_restart` is true. `settings:get`/`settings:update` and three provider data-proxy IPC channels, following this project's established accepted-extension convention. No `provider.health` push event exists or was built — the handbook lists one, but no ADR ever committed to it and provider health is on-demand only by design; the Providers tab polls via explicit Refresh/Test actions instead.
+* Cloud providers and their secure-key-storage prerequisite (deferred by ADR-0011/0012/0013 to this phase, under the pre-insertion numbering) are re-deferred again, explicitly: the project stays local-first this phase, with no cloud credentials to store. Keyboard shortcuts deferred again (pending since Phase 5; no shortcut infrastructure yet).
+* Quality gates: backend `ruff` clean, `mypy` 18 pre-existing/verified-benign errors (204 files, zero new), `pytest` 554 passed (up from 517); frontend `npm test` 955/955 passed (up from 825), `tsc -b` clean, Vite + Electron builds, oxlint clean (pre-existing warning only), zero jest-dom matchers.
+* Live check: CDP-driven pass through the real running app (fresh `build:electron`, `KHMERDUB_PORT=8016`) — the Settings page rendered all six tabs; the Providers tab listed the four real providers with genuine `health_check()` results (Ollama reachable, `status: ok` across all four) and a single-provider Test action re-ran cleanly; changing `queue_max_retries` via a real input and clicking Save persisted to the actual `settings` table (verified directly against `GET /settings`: `source: "database"`) with the restart note rendered; toggling the Appearance tab's theme radios flipped `document.documentElement`'s `dark` class live, with no restart, confirming the `ui_theme` live-apply path end to end. Test values were reset to defaults after the check.
+
+---
+
 # Phase Completion Rules
 
 A phase is considered complete only when:
@@ -424,7 +441,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 19 — Settings & Provider Management**
+**Phase 20 — Performance Optimization**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 

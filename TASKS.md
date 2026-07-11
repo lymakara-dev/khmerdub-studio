@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -107,15 +107,15 @@ Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
   model factories), health endpoints against fake providers
   (established provider-test patterns), unknown id
 
-## WP-3: Settings page + IPC (frontend/electron)
+## WP-3: Settings page + IPC (frontend/electron) ✅
 
-* [ ] IPC: `settings:get`/`settings:update` (part 20 names) +
+* [x] IPC: `settings:get`/`settings:update` (part 20 names) +
   provider data proxies; preload exposure
-* [ ] Settings page with the six part 21 tabs; theme applied via
+* [x] Settings page with the six part 21 tabs; theme applied via
   root `dark` class with `system` resolving `prefers-color-scheme`
   and reacting to OS changes; restart notes from `requires_restart`;
   Providers tab health/test flows; Advanced raw list + reset
-* [ ] Tests: contract/handlers/preload, service/schema, theme hook
+* [x] Tests: contract/handlers/preload, service/schema, theme hook
   (class flip incl. system resolution), tab components, restart
   note rendering; NO jest-dom
 
@@ -373,6 +373,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 16 — Rendering Pipeline (WP-1 → WP-3: ffmpeg rendering infrastructure, RenderingWorker + render_jobs replacement persistence, render-jobs read API/IPC/Queue-page surface; ADR-0016; 429 backend + 745 frontend tests; direct-component check rendered a real Khmer-dubbed MP4 via genuine h264_nvenc on this machine's GPU; CDP live check verified the new IPC surface end to end)
 * [x] Phase 17 — Asset Management (WP-1 → WP-3: project thumbnails backend + read endpoint, keep-set-guarded derived-media cleanup with the preserve_intermediate_media flag, Project Library thumbnail surface; ADR-0017; 450 backend + 766 frontend tests; CDP live check imported a real video and saw the project card render its genuine JPEG thumbnail; direct check proved the cleanup disjointness guarantees on a real media tree)
 * [x] Phase 18 — Export (WP-1 → WP-3: ExportWorker completing all nine pipeline stages + render.completed, user export API with per-artifact partial success, ExportPage + ninth bridge event; ADR-0018; 517 backend + 825 frontend tests; direct check produced six real-Khmer subtitle files and all seven validated export artifacts in a real folder; CDP live check verified the export IPC surface and page end to end)
+* [x] Phase 19 — Settings & Provider Management (WP-1 → WP-3: whitelisted typed settings registry + startup overrides, provider management API structurally proven not to load models, six-tab Settings page with live theme apply; ADR-0019; 554 backend + 955 frontend tests; CDP live check changed a real setting and verified the DB row + restart note, tested a real provider's health check, and flipped the `dark` class live via the theme picker)
 
 ---
 
@@ -2601,6 +2602,71 @@ Phase 19 notes:
   worktree before merge, not just implementer-reported): `ruff`
   clean, `mypy` the exact 18 pre-existing errors (204 files, zero
   new), `pytest` 554 passed (549 + 5), `backend/data/` not recreated.
+* WP-3 reviewed and accepted (`bd68871`). Lead rulings on the six
+  reported judgment calls, all ratified:
+  * New IPC channel names `backend:list-providers`/
+    `backend:get-provider-health`/`backend:test-provider` — accepted,
+    consistent with the established accepted-extension convention
+    (`backend:get-status`, the project/job/video data proxies).
+  * One file per Settings tab under `components/settings/` rather
+    than one large file — accepted, matches this codebase's existing
+    per-feature component granularity.
+  * `PATCH /settings` validates shape + value type only at the IPC
+    layer (the key whitelist stays backend-owned, never duplicated);
+    `POST /providers/test` validates `{provider_id: non-blank string}`
+    with `extra: forbid` in a dedicated `provider-payloads.ts`,
+    mirroring `project-payloads.ts` — accepted.
+  * A single shared `RestartNote` component driven by each setting's
+    real `requiresRestart` flag (not per-tab hardcoded text) —
+    accepted; verified live to render on every restart-gated field and
+    nowhere on Appearance.
+  * Appearance auto-saves per radio click; Queue/Rendering/Providers
+    use an explicit "Save changes" button that PATCHes the whole
+    field group at once; Advanced offers per-key reset — accepted as
+    simpler than per-key diffing (PATCH is idempotent). Lead note: a
+    whole-group save writes every displayed field's current value,
+    which converts even untouched fields from `source: "default"` to
+    `"database"` with the same value — harmless, but worth knowing if
+    `source` is ever surfaced as "this was intentionally changed."
+  * `useLayoutEffect` + a synchronous `matchMedia`-resolved default
+    (ADR-0019's `system` default) before the settings query resolves,
+    to avoid a light-then-dark flash on launch — accepted, documented
+    residual limitation: a stored non-default theme loading
+    asynchronously after a differing OS-resolved default can still
+    cause one flip.
+  * No `provider.health` push event was built — confirmed correct:
+    the event bus/SSE bridge never publishes it and no ADR ever
+    committed to it; the handbook's part 20 IPC Events list is simply
+    ahead of what any phase actually built. Recorded here so this
+    doesn't get rediscovered as a missing feature in a later phase.
+* WP-3 quality gate (lead-verified, independently rerun in the
+  worktree before merge): `npx vitest run` 955/955 passed (51 files,
+  up from the pre-WP-3 baseline), `tsc -b` clean, `npm run build`
+  clean, `npm run build:electron` clean, `oxlint` clean (pre-existing
+  `button.tsx` warning only).
+* **Phase 19 closure — CDP live check through the real running app**
+  (fresh `build:electron`, `KHMERDUB_PORT=8016`, same environment
+  recipe as Phases 16–18): navigated to the Settings page and
+  confirmed all six tabs render; the Providers tab listed the four
+  real providers (`faster-whisper`/`pyannote`/`ollama`/`mms-tts`) with
+  genuine `health_check()` results merged in (`status: "ok"` across
+  all four — Ollama genuinely reachable in this environment) and a
+  per-provider "Test" click re-ran cleanly; changed
+  `queue_max_retries` to `7` via a real `<input>` and the real "Save
+  changes" button, and confirmed directly against `GET /settings`
+  that the row now reads `source: "database"`, plus the restart note
+  rendered; clicked the Appearance tab's Dark then Light radios and
+  confirmed `document.documentElement.classList.contains("dark")`
+  flipped `true` then `false` live, no restart — the one
+  `requires_restart: false` key behaving exactly as ADR-0019 designed.
+  Every changed value was reset to its default afterward via `PATCH
+  {key: null}`.
+* **Phase 19 closed.** All three work packages shipped, reviewed, and
+  live-verified: the settings registry/API/startup-override layer,
+  the provider management API, and the six-tab Settings page with a
+  live theme apply. 554 backend / 955 frontend tests. ROADMAP.md and
+  this file's Progress/Current-Phase sections updated; Phase 20
+  (Performance Optimization) is next, not yet planned.
 
 Do not store permanent documentation here.
 
@@ -2611,7 +2677,7 @@ Do not store permanent documentation here.
 **Phase 20 — Performance Optimization** (per `ROADMAP.md`,
 post-insertion numbering)
 
-Do not begin this phase until Phase 19 is complete.
+Phase 19 is complete. Phase 20 is not yet planned.
 
 ---
 
