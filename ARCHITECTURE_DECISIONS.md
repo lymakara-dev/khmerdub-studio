@@ -2955,12 +2955,18 @@ existing repository upsert. `DELETE`-like reset = PATCH with `null`
 (speech/diarization/translation/tts) with id/name from the registry's
 constructed providers — metadata only, never triggers a model load.
 `GET /providers/health` and `POST /providers/test` (body:
-`{provider_id}`) run the existing `health_check()`s — health checks
-may load models (documented; that is what "test" means), run
+`{provider_id}`) run the existing `health_check()`s.
+[Corrected during this phase's planning, before implementation: an
+earlier draft of this paragraph said health checks "may load models"
+— WRONG. Part 18's contract, honored by every existing
+implementation, is that a health check must never modify provider
+state or force a load; `ProviderHealth.model_loaded` merely REPORTS
+warmth. The endpoints are therefore cheap.] Checks still run
 on-demand only, never at startup (part 08 says "at startup and on
-demand"; startup checks are deliberately skipped — loading Whisper +
-Pyannote + MMS at boot would hobble launch time, and the queue
-already degrades per-provider at use time).
+demand"; startup checks are deliberately skipped — even cheap checks
+would add boot latency for information the UI can request when the
+Providers tab opens, and the queue already degrades per-provider at
+use time).
 
 **Frontend**: the Settings page placeholder becomes real, with part
 21's six tabs: General (read-only app/backend info), Appearance
@@ -2981,6 +2987,22 @@ no shortcut infrastructure exists; menu accelerators remain the
 entry points. Deferred to whichever phase builds command-palette/
 shortcut infrastructure, not silently dropped.
 
+**Cloud providers and secure key storage are deferred AGAIN — now
+explicitly.** ADR-0011/0012/0013 deferred cloud speech/translation
+providers and their secure-key-storage prerequisite to "Phase 18"
+under the pre-insertion numbering — i.e. THIS phase. They are not
+built here: the project's current posture is local-first (every
+category has a working local provider), no cloud credentials exist
+to store, and secure key storage (Electron `safeStorage` or
+equivalent) plus cloud-provider adapters are a full phase of work on
+their own. Whitelisting the local providers' model/device settings
+covers this phase's "Providers" mandate. Re-deferred to a future
+phase (candidates: Plugin System, or a dedicated phase if cloud
+support is ever prioritized) — recorded here so the old ADRs' forward
+references don't dangle silently. The `huggingface_token` env
+setting remains env-only (it IS a secret — deliberately NOT
+whitelisted into the DB-backed settings, which store plaintext).
+
 ---
 
 ## Alternatives Considered
@@ -2995,8 +3017,9 @@ shortcut infrastructure, not silently dropped.
 * **Free-form settings API (any key)** — rejected: unvalidated keys
   rot; the whitelist keeps every stored setting typed, validated,
   and actually consumed by something.
-* **Startup provider health checks** — rejected: triple model load
-  at boot for information the UI can request on demand.
+* **Startup provider health checks** — rejected: boot latency for
+  information the UI can request on demand when the Providers tab
+  opens.
 * **Per-project settings surface** — deferred: the repository
   supports it; no feature consumes project scope yet.
 
