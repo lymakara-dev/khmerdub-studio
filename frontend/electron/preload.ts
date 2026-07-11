@@ -31,13 +31,16 @@ import type {
   BackendGetJobStagesChannel,
   BackendGetProjectChannel,
   BackendGetProjectThumbnailChannel,
+  BackendGetProviderHealthChannel,
   BackendGetQueueStatusChannel,
   BackendGetStatusChannel,
   BackendGetSystemChannel,
   BackendHttpResponse,
   BackendListJobsChannel,
   BackendListProjectsChannel,
+  BackendListProvidersChannel,
   BackendStatus,
+  BackendTestProviderChannel,
   BackendUpdateProjectChannel,
   DialogFileResult,
   DialogFilesResult,
@@ -61,6 +64,7 @@ import type {
   ProjectSaveChannel,
   ProjectSavePayload,
   ProjectUpdatePayload,
+  ProviderTestPayload,
   QueueCancelChannel,
   QueuePauseChannel,
   QueueResumeChannel,
@@ -68,6 +72,9 @@ import type {
   QueueStartChannel,
   QueueUpdatedEvent,
   RenderCompletedEvent,
+  SettingsGetChannel,
+  SettingsUpdateChannel,
+  SettingsUpdatePayload,
   StageCompletedEvent,
   StageStartedEvent,
   TranscriptGetChannel,
@@ -136,6 +143,14 @@ const TRANSCRIPT_GET_TTS_OUTPUTS: TranscriptGetTtsOutputsChannel =
   "transcript:get-tts-outputs";
 const TRANSCRIPT_UPDATE_TRANSLATION: TranscriptUpdateTranslationChannel =
   "transcript:update-translation";
+const SETTINGS_GET: SettingsGetChannel = "settings:get";
+const SETTINGS_UPDATE: SettingsUpdateChannel = "settings:update";
+const BACKEND_LIST_PROVIDERS: BackendListProvidersChannel =
+  "backend:list-providers";
+const BACKEND_GET_PROVIDER_HEALTH: BackendGetProviderHealthChannel =
+  "backend:get-provider-health";
+const BACKEND_TEST_PROVIDER: BackendTestProviderChannel =
+  "backend:test-provider";
 const DIALOG_OPEN_PROJECT: DialogOpenProjectChannel = "dialog:open-project";
 const DIALOG_SAVE_PROJECT: DialogSaveProjectChannel = "dialog:save-project";
 const DIALOG_IMPORT_VIDEOS: DialogImportVideosChannel = "dialog:import-videos";
@@ -431,6 +446,37 @@ const api: KhmerDubApi = {
       translationId,
       updates,
     ) as Promise<IpcResult<BackendHttpResponse>>;
+  },
+  // Settings commands (part 20, settings:*; ADR-0019; WP-3).
+  getSettings(): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(SETTINGS_GET) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  updateSettings(
+    payload: SettingsUpdatePayload,
+  ): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(SETTINGS_UPDATE, payload) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  // Provider data proxies (part 20, /providers; ADR-0019; WP-3).
+  listProviders(): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(BACKEND_LIST_PROVIDERS) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  getProviderHealth(): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(BACKEND_GET_PROVIDER_HEALTH) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
+  },
+  testProvider(
+    payload: ProviderTestPayload,
+  ): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(BACKEND_TEST_PROVIDER, payload) as Promise<
+      IpcResult<BackendHttpResponse>
+    >;
   },
   /**
    * Drag-and-drop path resolution (Phase 7 WP-3): the renderer's

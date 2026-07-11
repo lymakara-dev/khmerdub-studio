@@ -7,6 +7,8 @@ import type {
   KhmerDubApi,
   ProjectCreatePayload,
   ProjectUpdatePayload,
+  ProviderTestPayload,
+  SettingsUpdatePayload,
   TranslationUpdatePayload,
   VideoExportPayload,
   VideoImportPayload,
@@ -141,6 +143,15 @@ const IPC_ROUTES: Readonly<Record<string, IpcRouteInvoke>> = {
     api.getTranscriptTtsOutputs(params.id),
   "PATCH /transcripts/translations/:id": (api, params, body) =>
     api.updateTranslation(params.id, body as TranslationUpdatePayload),
+  // Settings data proxies (part 20, /settings; ADR-0019; WP-3).
+  "GET /settings": (api) => api.getSettings(),
+  "PATCH /settings": (api, _params, body) =>
+    api.updateSettings(body as SettingsUpdatePayload),
+  // Provider data proxies (part 20, /providers; ADR-0019; WP-3).
+  "GET /providers": (api) => api.listProviders(),
+  "GET /providers/health": (api) => api.getProviderHealth(),
+  "POST /providers/test": (api, _params, body) =>
+    api.testProvider(body as ProviderTestPayload),
 };
 
 /** A route resolved for a concrete request path. */

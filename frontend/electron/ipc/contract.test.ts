@@ -148,6 +148,23 @@ describe("IPC command channels", () => {
   it("includes the user export data proxy channel (Phase 18 WP-3; ADR-0018)", () => {
     expect(IPC_CHANNELS.backendExportVideo).toBe("backend:export-video");
   });
+
+  it("includes the settings commands (WP-3; ADR-0019)", () => {
+    expect(IPC_CHANNELS.settingsGet).toBe("settings:get");
+    expect(IPC_CHANNELS.settingsUpdate).toBe("settings:update");
+  });
+
+  it("includes the accepted provider data proxy extension channels (WP-3; ADR-0019)", () => {
+    // Parts 12/20 name the /providers REST endpoints but no provider:*
+    // channel list; these follow the same accepted-extension convention
+    // as the other backend:* data proxies (backend:get-status, the
+    // project/job data proxies).
+    expect(IPC_CHANNELS.backendListProviders).toBe("backend:list-providers");
+    expect(IPC_CHANNELS.backendGetProviderHealth).toBe(
+      "backend:get-provider-health",
+    );
+    expect(IPC_CHANNELS.backendTestProvider).toBe("backend:test-provider");
+  });
 });
 
 describe("IPC event channels", () => {

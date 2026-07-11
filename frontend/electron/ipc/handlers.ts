@@ -38,7 +38,9 @@ import {
   checkUpdateProjectArgs,
   extractProjectFromEnvelope,
 } from "./project-payloads";
+import { checkTestProviderArgs } from "./provider-payloads";
 import { checkJobIdArgs, checkListJobsArgs } from "./queue-payloads";
+import { checkUpdateSettingsArgs } from "./settings-payloads";
 import {
   checkListTranscriptsArgs,
   checkTranscriptIdArgs,
@@ -608,6 +610,91 @@ export function registerIpcHandlers(
     },
   );
 
+  // WP-3 settings commands (part 20, settings:*; ADR-0019): typed,
+  // sender-validated proxies to the two /settings REST endpoints. The
+  // whitelist of settable keys is enforced backend-side (422
+  // UNKNOWN_SETTING_KEY/INVALID_SETTING_VALUE); this layer validates
+  // shape and value types only (part 12: "Validate every payload").
+  ipcMain.handle(
+    IPC_CHANNELS.settingsGet,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      if (args.length > 0) {
+        return Promise.resolve(invalidPayloadResult(IPC_CHANNELS.settingsGet));
+      }
+      return client.get("/settings", apiTimeoutMs);
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.settingsUpdate,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkUpdateSettingsArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(
+          malformedPayloadResult(IPC_CHANNELS.settingsUpdate, check.reason),
+        );
+      }
+      return client.patch("/settings", check.value, apiTimeoutMs);
+    },
+  );
+
+  // WP-3 provider data proxies (part 20, /providers; ADR-0019): the same
+  // per-endpoint proxy pattern as the project/job data proxies above.
+  // GET /providers is metadata-only (never triggers a model load); the
+  // two health routes run the providers' existing on-demand
+  // health_check()s.
+  ipcMain.handle(
+    IPC_CHANNELS.backendListProviders,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      if (args.length > 0) {
+        return Promise.resolve(
+          invalidPayloadResult(IPC_CHANNELS.backendListProviders),
+        );
+      }
+      return client.get("/providers", apiTimeoutMs);
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.backendGetProviderHealth,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      if (args.length > 0) {
+        return Promise.resolve(
+          invalidPayloadResult(IPC_CHANNELS.backendGetProviderHealth),
+        );
+      }
+      return client.get("/providers/health", apiTimeoutMs);
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.backendTestProvider,
+    (event, ...args: unknown[]): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      const check = checkTestProviderArgs(args);
+      if (!check.ok) {
+        return Promise.resolve(
+          malformedPayloadResult(IPC_CHANNELS.backendTestProvider, check.reason),
+        );
+      }
+      return client.post("/providers/test", check.value, apiTimeoutMs);
+    },
+  );
+
   // WP-1 native file dialogs (part 12, File Dialogs). Each handler
   // validates the sender, rejects unexpected payloads (the channels are
   // zero-argument), and parents the dialog to the focused window when
@@ -866,6 +953,11 @@ export function unregisterIpcHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.transcriptGetTranslations);
   ipcMain.removeHandler(IPC_CHANNELS.transcriptGetTtsOutputs);
   ipcMain.removeHandler(IPC_CHANNELS.transcriptUpdateTranslation);
+  ipcMain.removeHandler(IPC_CHANNELS.settingsGet);
+  ipcMain.removeHandler(IPC_CHANNELS.settingsUpdate);
+  ipcMain.removeHandler(IPC_CHANNELS.backendListProviders);
+  ipcMain.removeHandler(IPC_CHANNELS.backendGetProviderHealth);
+  ipcMain.removeHandler(IPC_CHANNELS.backendTestProvider);
   ipcMain.removeHandler(IPC_CHANNELS.dialogOpenProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogSaveProject);
   ipcMain.removeHandler(IPC_CHANNELS.dialogImportVideos);

@@ -264,6 +264,11 @@ const IMPLEMENTED_CHANNELS = [
   IPC_CHANNELS.transcriptGetTranslations,
   IPC_CHANNELS.transcriptGetTtsOutputs,
   IPC_CHANNELS.transcriptUpdateTranslation,
+  IPC_CHANNELS.settingsGet,
+  IPC_CHANNELS.settingsUpdate,
+  IPC_CHANNELS.backendListProviders,
+  IPC_CHANNELS.backendGetProviderHealth,
+  IPC_CHANNELS.backendTestProvider,
   IPC_CHANNELS.dialogOpenProject,
   IPC_CHANNELS.dialogSaveProject,
   IPC_CHANNELS.dialogImportVideos,
@@ -1835,6 +1840,244 @@ describe("transcript data proxy channels (Phase 9 WP-4; ADR-0011)", () => {
       trustedEvent(),
       TRANSCRIPT_ID,
     );
+    expect(result).toEqual(notFound);
+  });
+});
+
+describe("settings channels (WP-3; ADR-0019)", () => {
+  it("settings:get proxies GET /settings with the API timeout", async () => {
+    register();
+    const proxied = {
+      ok: true,
+      data: { status: 200, payload: { success: true, data: [] } },
+    };
+    mocks.clientGet.mockResolvedValue(proxied);
+
+    const result = await invoke(IPC_CHANNELS.settingsGet, trustedEvent());
+
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      "/settings",
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxied);
+  });
+
+  it("settings:get rejects an unexpected payload with IPC_INVALID_PAYLOAD", async () => {
+    register();
+    const result = await invoke(IPC_CHANNELS.settingsGet, trustedEvent(), {
+      unexpected: true,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "IPC_INVALID_PAYLOAD" },
+    });
+    expect(mocks.clientGet).not.toHaveBeenCalled();
+  });
+
+  it("settings:update patches the validated payload with the API timeout", async () => {
+    register();
+    const patch = { queue_max_retries: 5, ui_theme: "dark", preserve_intermediate_media: null };
+    const proxied = {
+      ok: true,
+      data: { status: 200, payload: { success: true, data: [] } },
+    };
+    mocks.clientPatch.mockResolvedValue(proxied);
+
+    const result = await invoke(IPC_CHANNELS.settingsUpdate, trustedEvent(), patch);
+
+    expect(mocks.clientPatch).toHaveBeenCalledExactlyOnceWith(
+      "/settings",
+      patch,
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxied);
+  });
+
+  const MALFORMED_SETTINGS_UPDATE_CASES = [
+    ["no arguments", []],
+    ["two arguments", [{ a: 1 }, { b: 2 }]],
+    ["non-object payload", ["not-an-object"]],
+    ["empty payload", [{}]],
+    ["blank key", [{ "": 5 }]],
+    ["array value", [{ queue_max_retries: [5] }]],
+    ["object value", [{ queue_max_retries: { nested: true } }]],
+  ] as const;
+
+  it.each(MALFORMED_SETTINGS_UPDATE_CASES)(
+    "settings:update rejects %s with IPC_INVALID_PAYLOAD",
+    async (_label, args) => {
+      register();
+      const result = await invoke(IPC_CHANNELS.settingsUpdate, trustedEvent(), ...args);
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "IPC_INVALID_PAYLOAD" },
+      });
+      expect(mocks.clientPatch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("settings:update forwards a 422 UNKNOWN_SETTING_KEY envelope untouched", async () => {
+    register();
+    const unknownKey = {
+      ok: true,
+      data: {
+        status: 422,
+        payload: {
+          success: false,
+          error: {
+            code: "UNKNOWN_SETTING_KEY",
+            message: "Unknown setting key: bogus_key.",
+            recoverable: true,
+          },
+        },
+      },
+    };
+    mocks.clientPatch.mockResolvedValue(unknownKey);
+
+    const result = await invoke(IPC_CHANNELS.settingsUpdate, trustedEvent(), {
+      bogus_key: 1,
+    });
+    expect(result).toEqual(unknownKey);
+  });
+});
+
+describe("provider data proxy channels (WP-3; ADR-0019)", () => {
+  it("backend:list-providers proxies GET /providers with the API timeout", async () => {
+    register();
+    const proxied = {
+      ok: true,
+      data: { status: 200, payload: { success: true, data: [] } },
+    };
+    mocks.clientGet.mockResolvedValue(proxied);
+
+    const result = await invoke(IPC_CHANNELS.backendListProviders, trustedEvent());
+
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      "/providers",
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxied);
+  });
+
+  it("backend:list-providers rejects an unexpected payload with IPC_INVALID_PAYLOAD", async () => {
+    register();
+    const result = await invoke(
+      IPC_CHANNELS.backendListProviders,
+      trustedEvent(),
+      { unexpected: true },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "IPC_INVALID_PAYLOAD" },
+    });
+    expect(mocks.clientGet).not.toHaveBeenCalled();
+  });
+
+  it("backend:get-provider-health proxies GET /providers/health with the API timeout", async () => {
+    register();
+    const proxied = {
+      ok: true,
+      data: { status: 200, payload: { success: true, data: [] } },
+    };
+    mocks.clientGet.mockResolvedValue(proxied);
+
+    const result = await invoke(
+      IPC_CHANNELS.backendGetProviderHealth,
+      trustedEvent(),
+    );
+
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      "/providers/health",
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxied);
+  });
+
+  it("backend:get-provider-health rejects an unexpected payload with IPC_INVALID_PAYLOAD", async () => {
+    register();
+    const result = await invoke(
+      IPC_CHANNELS.backendGetProviderHealth,
+      trustedEvent(),
+      { unexpected: true },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "IPC_INVALID_PAYLOAD" },
+    });
+    expect(mocks.clientGet).not.toHaveBeenCalled();
+  });
+
+  it("backend:test-provider posts the validated payload with the API timeout", async () => {
+    register();
+    const payload = { provider_id: "faster-whisper" };
+    const proxied = {
+      ok: true,
+      data: { status: 200, payload: { success: true, data: {} } },
+    };
+    mocks.clientPost.mockResolvedValue(proxied);
+
+    const result = await invoke(
+      IPC_CHANNELS.backendTestProvider,
+      trustedEvent(),
+      payload,
+    );
+
+    expect(mocks.clientPost).toHaveBeenCalledExactlyOnceWith(
+      "/providers/test",
+      payload,
+      API_TIMEOUT_MS,
+    );
+    expect(result).toEqual(proxied);
+  });
+
+  const MALFORMED_TEST_PROVIDER_CASES = [
+    ["no arguments", []],
+    ["two arguments", [{ provider_id: "a" }, { provider_id: "b" }]],
+    ["non-object payload", ["not-an-object"]],
+    ["missing provider_id", [{}]],
+    ["blank provider_id", [{ provider_id: "  " }]],
+    ["non-string provider_id", [{ provider_id: 7 }]],
+    ["unexpected field", [{ provider_id: "faster-whisper", extra: true }]],
+  ] as const;
+
+  it.each(MALFORMED_TEST_PROVIDER_CASES)(
+    "backend:test-provider rejects %s with IPC_INVALID_PAYLOAD",
+    async (_label, args) => {
+      register();
+      const result = await invoke(
+        IPC_CHANNELS.backendTestProvider,
+        trustedEvent(),
+        ...args,
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "IPC_INVALID_PAYLOAD" },
+      });
+      expect(mocks.clientPost).not.toHaveBeenCalled();
+    },
+  );
+
+  it("backend:test-provider forwards a 404 PROVIDER_NOT_FOUND envelope untouched", async () => {
+    register();
+    const notFound = {
+      ok: true,
+      data: {
+        status: 404,
+        payload: {
+          success: false,
+          error: {
+            code: "PROVIDER_NOT_FOUND",
+            message: "No provider registered with id 'bogus'.",
+            recoverable: true,
+          },
+        },
+      },
+    };
+    mocks.clientPost.mockResolvedValue(notFound);
+
+    const result = await invoke(IPC_CHANNELS.backendTestProvider, trustedEvent(), {
+      provider_id: "bogus",
+    });
     expect(result).toEqual(notFound);
   });
 });

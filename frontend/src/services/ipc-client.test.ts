@@ -63,6 +63,11 @@ function createApi(overrides: Partial<KhmerDubApi> = {}): KhmerDubApi {
     getTranscriptTranslations: vi.fn().mockResolvedValue(okResult()),
     getTranscriptTtsOutputs: vi.fn().mockResolvedValue(okResult()),
     updateTranslation: vi.fn().mockResolvedValue(okResult()),
+    getSettings: vi.fn().mockResolvedValue(okResult()),
+    updateSettings: vi.fn().mockResolvedValue(okResult()),
+    listProviders: vi.fn().mockResolvedValue(okResult()),
+    getProviderHealth: vi.fn().mockResolvedValue(okResult()),
+    testProvider: vi.fn().mockResolvedValue(okResult()),
     resolveDroppedFiles: vi.fn().mockReturnValue([]),
     showOpenProjectDialog: vi.fn(),
     showSaveProjectDialog: vi.fn(),
@@ -541,6 +546,54 @@ describe("ipcRequest transcript data-proxy routing (ADR-0011)", () => {
       "transcript-1",
     );
     expect(api.getTranscript).not.toHaveBeenCalled();
+  });
+});
+
+describe("ipcRequest settings data-proxy routing (ADR-0019)", () => {
+  it("routes GET /settings to settings:get", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/settings" });
+
+    expect(api.getSettings).toHaveBeenCalledOnce();
+  });
+
+  it("routes PATCH /settings with the wire body to settings:update", async () => {
+    const api = createApi();
+    const body = { queue_max_retries: 5, ui_theme: null };
+
+    await ipcRequest(api, { method: "PATCH", path: "/settings", body });
+
+    expect(api.updateSettings).toHaveBeenCalledExactlyOnceWith(body);
+  });
+});
+
+describe("ipcRequest provider data-proxy routing (ADR-0019)", () => {
+  it("routes GET /providers to backend:list-providers", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/providers" });
+
+    expect(api.listProviders).toHaveBeenCalledOnce();
+    expect(api.getProviderHealth).not.toHaveBeenCalled();
+  });
+
+  it("routes GET /providers/health to backend:get-provider-health", async () => {
+    const api = createApi();
+
+    await ipcRequest(api, { method: "GET", path: "/providers/health" });
+
+    expect(api.getProviderHealth).toHaveBeenCalledOnce();
+    expect(api.listProviders).not.toHaveBeenCalled();
+  });
+
+  it("routes POST /providers/test with the wire body to backend:test-provider", async () => {
+    const api = createApi();
+    const body = { provider_id: "faster-whisper" };
+
+    await ipcRequest(api, { method: "POST", path: "/providers/test", body });
+
+    expect(api.testProvider).toHaveBeenCalledExactlyOnceWith(body);
   });
 });
 

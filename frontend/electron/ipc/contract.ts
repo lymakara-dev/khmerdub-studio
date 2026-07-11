@@ -98,6 +98,29 @@ export interface ProjectSavePayload {
 }
 
 /**
+ * Partial update for `settings:update` (part 20, PATCH /settings;
+ * ADR-0019). A `{key: value}` map over the whitelisted setting keys
+ * (`backend/app/config/settings_registry.py`); a `null` value resets that
+ * key to its default/environment value. Deliberately not a closed type —
+ * the whitelist is enforced backend-side (422 `UNKNOWN_SETTING_KEY`/
+ * `INVALID_SETTING_VALUE`), so the IPC layer validates value *types* only,
+ * mirroring the settings API's own posture.
+ */
+export type SettingsUpdatePayload = Readonly<
+  Record<string, boolean | number | string | null>
+>;
+
+/**
+ * Payload for `backend:test-provider` (part 20, POST /providers/test;
+ * ADR-0019). `provider_id` is one of the four registered provider ids
+ * (`faster-whisper`, `pyannote`, `ollama`, `mms-tts`); an unknown id maps
+ * to 404 `PROVIDER_NOT_FOUND` from the backend.
+ */
+export interface ProviderTestPayload {
+  readonly provider_id: string;
+}
+
+/**
  * ADR-0008 canonical job status vocabulary, usable as the optional
  * `backend:list-jobs` filter (`GET /api/v1/jobs?status=`).
  */
@@ -227,7 +250,18 @@ export const IPC_CHANNELS = {
    * `backend:get-status` (Phase 2) and the project data proxies.
    */
   queueRetry: "queue:retry",
+  // Settings commands (part 12/20, settings:*; ADR-0019; WP-3). Proxies
+  // the two /settings REST endpoints; the raw part 20 envelope is
+  // forwarded and Zod validation stays in the renderer service layer.
+  /** Proxies `GET /api/v1/settings`: every whitelisted setting's
+   * effective value, source, type, and `requires_restart` flag. */
   settingsGet: "settings:get",
+  /**
+   * Proxies `PATCH /api/v1/settings`: a partial `{key: value | null}` map
+   * (`null` resets to default/environment); atomic, 422
+   * `UNKNOWN_SETTING_KEY`/`INVALID_SETTING_VALUE` on bad input. Returns
+   * the refreshed effective settings list.
+   */
   settingsUpdate: "settings:update",
   logsStream: "logs:stream",
   progressSubscribe: "progress:subscribe",
@@ -372,6 +406,24 @@ export const IPC_CHANNELS = {
    * unknown id.
    */
   transcriptUpdateTranslation: "transcript:update-translation",
+  // Provider data proxy channels (part 20, /providers; ADR-0019; WP-3).
+  // Part 12/20 name the REST endpoints but no provider:* channel list, so
+  // these follow the same accepted-extension convention as the other
+  // backend:* data proxies (backend:get-status, the project/job data
+  // proxies): metadata-only GET /providers never triggers a model load;
+  // the two health routes run the providers' existing on-demand
+  // health_check()s. Raw part 20 envelopes forwarded; Zod validation
+  // stays in the renderer service layer.
+  /** Proxies `GET /api/v1/providers`: id/name/category, metadata only. */
+  backendListProviders: "backend:list-providers",
+  /** Proxies `GET /api/v1/providers/health`: health-checks all four. */
+  backendGetProviderHealth: "backend:get-provider-health",
+  /**
+   * Proxies `POST /api/v1/providers/test` (body `{provider_id}`):
+   * health-checks one provider by id. 404 `PROVIDER_NOT_FOUND` for an
+   * unknown id.
+   */
+  backendTestProvider: "backend:test-provider",
   // Native file dialog channels (part 12, File Dialogs). Dialogs run in
   // the main process only; each channel takes no payload and returns a
   // DialogFileResult / DialogFilesResult inside the IpcResult envelope.
@@ -484,6 +536,12 @@ export type TranscriptGetTtsOutputsChannel =
   typeof IPC_CHANNELS.transcriptGetTtsOutputs;
 export type TranscriptUpdateTranslationChannel =
   typeof IPC_CHANNELS.transcriptUpdateTranslation;
+export type SettingsGetChannel = typeof IPC_CHANNELS.settingsGet;
+export type SettingsUpdateChannel = typeof IPC_CHANNELS.settingsUpdate;
+export type BackendListProvidersChannel = typeof IPC_CHANNELS.backendListProviders;
+export type BackendGetProviderHealthChannel =
+  typeof IPC_CHANNELS.backendGetProviderHealth;
+export type BackendTestProviderChannel = typeof IPC_CHANNELS.backendTestProvider;
 export type DialogOpenProjectChannel = typeof IPC_CHANNELS.dialogOpenProject;
 export type DialogSaveProjectChannel = typeof IPC_CHANNELS.dialogSaveProject;
 export type DialogImportVideosChannel = typeof IPC_CHANNELS.dialogImportVideos;
@@ -690,6 +748,38 @@ export interface KhmerDubApi {
   updateTranslation(
     translationId: string,
     updates: TranslationUpdatePayload,
+  ): Promise<IpcResult<BackendHttpResponse>>;
+  // Settings commands (part 20, settings:*; ADR-0019; WP-3). Raw part 20
+  // envelopes; Zod validation stays in the renderer service layer.
+  /**
+   * `settings:get`: proxy `GET /api/v1/settings`. Every whitelisted
+   * setting's effective value, source (`default`/`database`/
+   * `environment`), type, and `requires_restart` flag.
+   */
+  getSettings(): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * `settings:update`: proxy `PATCH /api/v1/settings`. A partial
+   * `{key: value | null}` map; `null` resets a key to its default/
+   * environment value. Atomic — 422 `UNKNOWN_SETTING_KEY`/
+   * `INVALID_SETTING_VALUE` rejects the whole request and stores
+   * nothing. Returns the refreshed effective settings list.
+   */
+  updateSettings(
+    payload: SettingsUpdatePayload,
+  ): Promise<IpcResult<BackendHttpResponse>>;
+  // Provider data proxies (part 20, /providers; ADR-0019; WP-3).
+  /** Proxy `GET /api/v1/providers`; metadata only (id/name/category),
+   * never triggers a model load. */
+  listProviders(): Promise<IpcResult<BackendHttpResponse>>;
+  /** Proxy `GET /api/v1/providers/health`; runs all four providers'
+   * existing on-demand `health_check()`s. */
+  getProviderHealth(): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * Proxy `POST /api/v1/providers/test`; runs one provider's
+   * `health_check()` by id. 404 `PROVIDER_NOT_FOUND` for an unknown id.
+   */
+  testProvider(
+    payload: ProviderTestPayload,
   ): Promise<IpcResult<BackendHttpResponse>>;
   /**
    * Resolve dropped renderer `File` objects to real filesystem paths via
