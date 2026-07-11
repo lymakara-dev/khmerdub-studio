@@ -94,16 +94,16 @@ Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
   per registered type, first-writer proof (rows actually in the
   `settings` table)
 
-## WP-2: Provider management API (backend)
+## WP-2: Provider management API (backend) ✅
 
-* [ ] `GET /providers`: the four categories with id/name from the
+* [x] `GET /providers`: the four categories with id/name from the
   registry — constructed lazily, NO model loads (dedicated test
   guards this)
-* [ ] `GET /providers/health` (all four) and `POST /providers/test`
+* [x] `GET /providers/health` (all four) and `POST /providers/test`
   `{provider_id}` (one) — run the existing `health_check()`s
   on demand; unknown provider id -> 404 extension code per
   convention (implementer reports choice)
-* [ ] Tests: metadata endpoint loads nothing (mock/instrument the
+* [x] Tests: metadata endpoint loads nothing (mock/instrument the
   model factories), health endpoints against fake providers
   (established provider-test patterns), unknown id
 
@@ -2566,6 +2566,41 @@ Phase 19 notes:
   clean, `mypy` the exact 18 pre-existing errors (201 files, zero
   new), `pytest` 549 passed (517 + 32; implementer twice, lead once —
   no flakiness), `backend/data/` not recreated.
+* Before WP-2 was dispatched, the lead corrected an inaccuracy caught
+  in ADR-0019's own text during re-review: an earlier draft said
+  provider health checks "may load models" — verified false by
+  reading all four providers' real `health_check()` bodies directly
+  (`0b4011b`). Each only reads an in-memory flag or does a cheap
+  version/reachability check; none call `initialize()`/`.load()`.
+  Corrected in the ADR before WP-2's dispatch prompt was written, so
+  the implementer built against accurate text.
+* WP-2 reviewed and accepted (`f1898fc`). Lead rulings on the five
+  reported judgment calls, all ratified:
+  * A new `application/queries/provider.py` query-layer module
+    (`list_providers`/`check_all_health`/`check_one_health`) rather
+    than `system.py`'s inline-in-router counter-example — accepted;
+    the three operations have distinct iteration/error semantics and
+    `ProviderNotFoundError` belongs in application code, not the
+    router, matching where `UnknownSettingKeyError` lives.
+  * 404 extension code `PROVIDER_NOT_FOUND`, structurally identical
+    to `JOB_NOT_FOUND`/`EXPORT_DESTINATION_INVALID` — accepted.
+  * "All four" health response is a flat `list[ProviderHealthData]`
+    (id/name/category + the `ProviderHealth` fields inlined, no
+    nested `health: {...}` object) — accepted, matches `SettingData`'s
+    flat style.
+  * `Depends(default_provider_registry)` (not a bare in-body call) so
+    tests substitute fakes via `app.dependency_overrides`, mirroring
+    `create_app`'s existing `get_settings` override — accepted;
+    preserves "fresh registry per request" semantics.
+  * No-model-load guard patches every real provider's `initialize()`
+    (the uniform, documented part-18 load hook) rather than each
+    provider's differently-named private loader — accepted as the
+    more structurally uniform choice; the dedicated test asserts it's
+    never called when `GET /providers` runs.
+* WP-2 quality gate (lead-verified, independently rerun in the
+  worktree before merge, not just implementer-reported): `ruff`
+  clean, `mypy` the exact 18 pre-existing errors (204 files, zero
+  new), `pytest` 554 passed (549 + 5), `backend/data/` not recreated.
 
 Do not store permanent documentation here.
 
