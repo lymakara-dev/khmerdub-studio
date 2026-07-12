@@ -1,0 +1,221 @@
+{
+  "main": {
+    "id": "0bc830e7a54240fc",
+    "type": "split",
+    "children": [
+      {
+        "id": "fa15c563b4f35176",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "6ca5b01e032c4ca6",
+            "type": "leaf",
+            "state": {
+              "type": "graph",
+              "state": {},
+              "icon": "lucide-git-fork",
+              "title": "Graph view"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "vertical"
+  },
+  "left": {
+    "id": "4057fbc21f5e197d",
+    "type": "split",
+    "children": [
+      {
+        "id": "6cbf6d7675bcbe30",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "28ce5c5c3af93f5b",
+            "type": "leaf",
+            "state": {
+              "type": "file-explorer",
+              "state": {
+                "sortOrder": "alphabetical",
+                "autoReveal": false
+              },
+              "icon": "lucide-folder-closed",
+              "title": "Files"
+            }
+          },
+          {
+            "id": "8ccb32f350d0fe99",
+            "type": "leaf",
+            "state": {
+              "type": "search",
+              "state": {
+                "query": "",
+                "matchingCase": false,
+                "explainSearch": false,
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical"
+              },
+              "icon": "lucide-search",
+              "title": "Search"
+            }
+          },
+          {
+            "id": "e448195e99d315cd",
+            "type": "leaf",
+            "state": {
+              "type": "bookmarks",
+              "state": {},
+              "icon": "lucide-bookmark",
+              "title": "Bookmarks"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300
+  },
+  "right": {
+    "id": "395e5f82eea2becc",
+    "type": "split",
+    "children": [
+      {
+        "id": "053c029e27fdcac4",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "d8281ce3627d512f",
+            "type": "leaf",
+            "state": {
+              "type": "backlink",
+              "state": {
+                "file": "docs/specifications/rendering/ffmpeg.md",
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical",
+                "showSearch": false,
+                "searchQuery": "",
+                "backlinkCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-coming-in",
+              "title": "Backlinks for ffmpeg"
+            }
+          },
+          {
+            "id": "593737d693fd146d",
+            "type": "leaf",
+            "state": {
+              "type": "outgoing-link",
+              "state": {
+                "file": "docs/specifications/rendering/ffmpeg.md",
+                "linksCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-going-out",
+              "title": "Outgoing links from ffmpeg"
+            }
+          },
+          {
+            "id": "edb8473f96feb6f7",
+            "type": "leaf",
+            "state": {
+              "type": "tag",
+              "state": {
+                "sortOrder": "frequency",
+                "useHierarchy": true,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-tags",
+              "title": "Tags"
+            }
+          },
+          {
+            "id": "7e195169ad41856c",
+            "type": "leaf",
+            "state": {
+              "type": "all-properties",
+              "state": {
+                "sortOrder": "frequency",
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-archive",
+              "title": "All properties"
+            }
+          },
+          {
+            "id": "3423eadccbe9acf8",
+            "type": "leaf",
+            "state": {
+              "type": "outline",
+              "state": {
+                "file": "docs/specifications/rendering/ffmpeg.md",
+                "followCursor": false,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-list",
+              "title": "Outline of ffmpeg"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300,
+    "collapsed": true
+  },
+  "left-ribbon": {
+    "hiddenItems": {
+      "switcher:Open quick switcher": false,
+      "graph:Open graph view": false,
+      "canvas:Create new canvas": false,
+      "daily-notes:Open today's daily note": false,
+      "templates:Insert template": false,
+      "command-palette:Open command palette": false,
+      "bases:Create new base": false
+    }
+  },
+  "active": "6ca5b01e032c4ca6",
+  "lastOpenFiles": [
+    "TASKS.md.tmp.3779310.96bed8a1a9c1",
+    "TASKS.md.tmp.3779310.deab27a29e16",
+    "TASKS.md.tmp.3779310.ccee449bab99",
+    "ROADMAP.md.tmp.3779310.8a29373529dd",
+    "ROADMAP.md.tmp.3779310.b0a9460d6a5a",
+    "ROADMAP.md.tmp.3779310.9d3cc16b4327",
+    "ROADMAP.md.tmp.3779310.ba182ffdd37d",
+    "backend/tests/unit/__pycache__/test_render_presets.cpython-313-pytest-8.4.1.pyc",
+    "backend/tests/unit/__pycache__/test_ffmpeg_render.cpython-313-pytest-8.4.1.pyc",
+    "backend/tests/unit/__pycache__/test_ffmpeg_encoder_detection.cpython-313-pytest-8.4.1.pyc",
+    "backend/tests/unit/__pycache__/test_ffmpeg_dub_mix.cpython-313-pytest-8.4.1.pyc",
+    "docs/specifications/rendering/ffmpeg.md",
+    "docs/specifications/queue/scheduler.md",
+    "docs/specifications/providers/translation.md",
+    "docs/specifications/database/schema.md",
+    "docs/specifications/api/rest-api.md",
+    "docs/research/ideas.md",
+    "docs/pipeline/pipeline.md",
+    "docs/learn/guides/beginner-typescript.md",
+    "docs/engineering/07-ai-pipeline.md",
+    "docs/engineering/06-frontend-architecture.md",
+    "docs/engineering/05-backend-architecture.md",
+    "docs/engineering/04-coding-standards.md",
+    "docs/engineering/03-project-structure.md",
+    "docs/engineering/02-system-architecture.md",
+    "docs/engineering/01-project-vision.md",
+    "docs/engineering/17-ai-prompt-library.md",
+    "docs/engineering/15-security-performance.md",
+    "docs/engineering/16-deployment-roadmap.md",
+    "docs/engineering/14-testing-strategy.md",
+    "docs/engineering/13-ui-ux-guidelines.md",
+    "docs/engineering/12-electron-ipc.md",
+    "docs/engineering/11-database-design.md",
+    "docs/engineering/10-queue-system.md",
+    "docs/engineering/09-video-processing.md",
+    "docs/engineering/08-provider-system.md"
+  ]
+}
