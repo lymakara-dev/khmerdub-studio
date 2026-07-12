@@ -15,6 +15,7 @@ def _to_domain(model: models.CacheEntry) -> CacheEntry:
         cache_type=model.cache_type,
         provider=model.provider,
         checksum=model.checksum,
+        payload=model.payload,
         expires_at=model.expires_at,
         id=model.id,
         created_at=model.created_at,
@@ -37,6 +38,7 @@ class SqliteCacheRepository(SqliteRepository, CacheRepository):
         model.cache_type = entry.cache_type
         model.provider = entry.provider
         model.checksum = entry.checksum
+        model.payload = entry.payload
         model.expires_at = entry.expires_at
         self._session.flush()
         return _to_domain(model)

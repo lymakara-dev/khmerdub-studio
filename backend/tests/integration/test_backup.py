@@ -47,7 +47,7 @@ def test_backup_created_when_schema_exists(tmp_path: Path) -> None:
         revision = connection.execute(
             "SELECT version_num FROM alembic_version"
         ).fetchone()
-    assert revision == ("20260708_0004",)
+    assert revision == ("20260712_0005",)
 
 
 def test_migration_aborts_when_backup_fails(tmp_path: Path) -> None:

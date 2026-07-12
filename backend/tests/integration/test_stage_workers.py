@@ -17,12 +17,14 @@ import math
 import subprocess
 import wave
 from collections.abc import Callable, Generator, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 
 from backend.app.config import Settings
+from backend.app.domain.entities.cache import CacheEntry
 from backend.app.domain.entities.job import Job, RenderJob
 from backend.app.domain.entities.project import Project
 from backend.app.domain.entities.transcript import Transcript, TranscriptSegment
@@ -31,6 +33,7 @@ from backend.app.domain.entities.video import Asset, Video
 from backend.app.domain.value_objects.job_status import JobStatus
 from backend.app.domain.value_objects.stage import Stage
 from backend.app.infrastructure.database.repositories import (
+    SqliteCacheRepository,
     SqliteJobRepository,
     SqliteProjectRepository,
     SqliteTranscriptRepository,
@@ -77,7 +80,7 @@ from backend.app.workers.rendering_worker import RenderingWorker
 from backend.app.workers.speaker_detection_worker import SpeakerDetectionWorker
 from backend.app.workers.speech_recognition_worker import SpeechRecognitionWorker
 from backend.app.workers.stage import StageOutcome, StageResult
-from backend.app.workers.translation_worker import TranslationWorker
+from backend.app.workers.translation_worker import TranslationWorker, _cache_key
 from backend.app.workers.tts_worker import TtsWorker
 from backend.app.workers.validate_worker import ValidateWorker
 
@@ -935,12 +938,18 @@ def test_speaker_worker_fails_when_job_record_missing() -> None:
 class FakeTranslationProvider(TranslationProvider):
     """Returns canned ``translate_batch``/``refine_batch`` results or errors.
 
-    ``refine_batch_calls`` counts invocations so a test can assert
-    refinement was never attempted (e.g. when translation itself fails,
-    ADR-0014's ruling that refinement must not even be tried).
+    ``refine_batch_calls`` (and, since ADR-0020 WP-2's phrase cache,
+    ``translate_batch_calls``) count invocations so a test can assert a
+    call was never attempted at all — e.g. refinement when translation
+    itself fails (ADR-0014's ruling that refinement must not even be
+    tried), or *either* call when every segment is a cache hit.
+    ``*_call_args`` record each call's exact input tuple so a cache test
+    can assert precisely which (and how many) texts still needed a live
+    provider call. ``provider_id`` defaults to the historical hardcoded
+    ``"fake-translation"`` id but is overridable so a test can force two
+    provider instances to collide (same cache key) or stay distinct.
     """
 
-    id = "fake-translation"
     name = "Fake Translation"
 
     def __init__(
@@ -949,12 +958,17 @@ class FakeTranslationProvider(TranslationProvider):
         error: TranslationUnavailableError | None = None,
         refine_result: tuple[str, ...] | None = None,
         refine_error: TranslationUnavailableError | None = None,
+        provider_id: str = "fake-translation",
     ) -> None:
+        self.id = provider_id
         self._batch_result = batch_result
         self._error = error
         self._refine_result = refine_result
         self._refine_error = refine_error
+        self.translate_batch_calls = 0
         self.refine_batch_calls = 0
+        self.translate_batch_call_args: list[tuple[str, ...]] = []
+        self.refine_batch_call_args: list[tuple[str, ...]] = []
 
     async def initialize(self) -> None:
         """No-op: the fake has nothing to prepare."""
@@ -977,6 +991,8 @@ class FakeTranslationProvider(TranslationProvider):
 
     async def translate_batch(self, texts: Sequence[str]) -> tuple[str, ...]:
         """Return the canned batch result, or raise the canned error."""
+        self.translate_batch_calls += 1
+        self.translate_batch_call_args.append(tuple(texts))
         if self._error is not None:
             raise self._error
         assert self._batch_result is not None
@@ -989,6 +1005,7 @@ class FakeTranslationProvider(TranslationProvider):
     async def refine_batch(self, texts: Sequence[str]) -> tuple[str, ...]:
         """Return the canned refine result, or raise the canned error."""
         self.refine_batch_calls += 1
+        self.refine_batch_call_args.append(tuple(texts))
         if self._refine_error is not None:
             raise self._refine_error
         assert self._refine_result is not None
@@ -1081,7 +1098,14 @@ def test_translation_worker_persists_one_translation_per_segment(
         assert translation.reviewed is False
     assert result.metadata_json is not None
     metadata = json.loads(result.metadata_json)
-    assert metadata == {"translated_count": 2, "refined": True}
+    # Fresh per-test database: both passes miss the (empty) cache for
+    # both segments (ADR-0020 WP-2: 2 translate misses + 2 refine misses).
+    assert metadata == {
+        "translated_count": 2,
+        "refined": True,
+        "cache_hits": 0,
+        "cache_misses": 4,
+    }
 
 
 def test_translation_worker_persists_refined_text_not_raw_translation(
@@ -1109,7 +1133,12 @@ def test_translation_worker_persists_refined_text_not_raw_translation(
     assert {t.translated_text for t in translations} == {"refined-1", "refined-2"}
     assert result.metadata_json is not None
     metadata = json.loads(result.metadata_json)
-    assert metadata == {"translated_count": 2, "refined": True}
+    assert metadata == {
+        "translated_count": 2,
+        "refined": True,
+        "cache_hits": 0,
+        "cache_misses": 4,
+    }
 
 
 def test_translation_worker_degrades_to_unrefined_when_refinement_fails(
@@ -1140,13 +1169,27 @@ def test_translation_worker_degrades_to_unrefined_when_refinement_fails(
     assert {t.translated_text for t in translations} == {"raw-1", "raw-2"}
     assert result.metadata_json is not None
     metadata = json.loads(result.metadata_json)
-    assert metadata == {"translated_count": 2, "refined": False}
+    assert metadata == {
+        "translated_count": 2,
+        "refined": False,
+        "cache_hits": 0,
+        "cache_misses": 4,
+    }
 
 
 def test_translation_worker_rerun_replaces_prior_translations(
     tmp_path: Path,
 ) -> None:
-    """A re-run deletes the prior translations; only the new set survives."""
+    """A re-run deletes the prior translations; only the new set survives.
+
+    ``second_provider`` uses a distinct ``provider_id`` from
+    ``first_provider`` (both used to share the hardcoded
+    ``"fake-translation"`` id before ADR-0020 WP-2's phrase cache) —
+    otherwise the second run's identical segment texts would hit the
+    cache the first run populated and this test would only be proving
+    the cache works, not that a re-run genuinely replaces prior
+    translations with a fresh provider's output.
+    """
     _video_id, job_id, transcript_id = _seed_translatable_video(tmp_path)
     first_provider = FakeTranslationProvider(
         batch_result=("first-1", "first-2"),
@@ -1155,6 +1198,7 @@ def test_translation_worker_rerun_replaces_prior_translations(
     second_provider = FakeTranslationProvider(
         batch_result=("second-1", "second-2"),
         refine_result=("second-refined-1", "second-refined-2"),
+        provider_id="fake-translation-2",
     )
 
     first_result, _calls = _run_translation_worker(first_provider, job_id)
@@ -1254,6 +1298,208 @@ def test_translation_worker_fails_when_job_record_missing() -> None:
 
     assert result.outcome is StageOutcome.FAILED
     assert result.error_code == "INVALID_MEDIA"
+
+
+# -- TranslationWorker phrase cache (ADR-0020 WP-2) ---------------------------
+
+
+def _seed_cache_payload(
+    pass_name: str, provider_id: str, text: str, payload: str, *, expires_at: datetime
+) -> None:
+    """Directly seed one ``cache_entries`` row under the worker's own key.
+
+    Uses ``_cache_key`` (imported straight from the worker module) so
+    every test proves a real cache hit/miss against the worker's actual
+    key derivation, not a hand-rolled approximation of it.
+    """
+    with session_scope() as session:
+        SqliteCacheRepository(session).save(
+            CacheEntry(
+                cache_key=_cache_key(pass_name, provider_id, text),
+                cache_type="translation",
+                provider=provider_id,
+                payload=payload,
+                expires_at=expires_at,
+            )
+        )
+
+
+def test_translation_worker_cache_hit_skips_provider_call(tmp_path: Path) -> None:
+    """A fully cached run never calls ``translate_batch``/``refine_batch`` at all.
+
+    ``provider`` is constructed with no canned results at all: if the
+    worker mistakenly reached the provider, the fake's own
+    ``assert self._batch_result is not None`` (or the refine
+    equivalent) would fail the test just as loudly as the explicit call
+    counters below do.
+    """
+    _video_id, job_id, transcript_id = _seed_translatable_video(
+        tmp_path, segments=[(0, 1_000, "hello"), (1_000, 2_000, "world")]
+    )
+    provider = FakeTranslationProvider()
+    future = datetime.now(UTC) + timedelta(days=1)
+    for text, translated in (("hello", "cached-hello"), ("world", "cached-world")):
+        _seed_cache_payload(
+            "translate", provider.id, text, translated, expires_at=future
+        )
+    for translated, refined in (
+        ("cached-hello", "cached-hello-refined"),
+        ("cached-world", "cached-world-refined"),
+    ):
+        _seed_cache_payload(
+            "refine", provider.id, translated, refined, expires_at=future
+        )
+
+    result, _progress_calls = _run_translation_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert provider.translate_batch_calls == 0
+    assert provider.refine_batch_calls == 0
+    with session_scope() as session:
+        translations = SqliteTranslationRepository(session).list_for_transcript(
+            transcript_id
+        )
+    assert {t.translated_text for t in translations} == {
+        "cached-hello-refined",
+        "cached-world-refined",
+    }
+    assert result.metadata_json is not None
+    metadata = json.loads(result.metadata_json)
+    assert metadata == {
+        "translated_count": 2,
+        "refined": True,
+        "cache_hits": 4,
+        "cache_misses": 0,
+    }
+
+
+def test_translation_worker_cache_miss_persists_for_next_run(tmp_path: Path) -> None:
+    """A first run's cache miss is stored so an identical second run hits it.
+
+    ``second_provider`` shares ``first_provider``'s default provider id
+    but supplies no canned batch/refine results — the second run only
+    succeeds at all if it is served entirely from the cache the first
+    run wrote.
+    """
+    _video_id, job_id, transcript_id = _seed_translatable_video(tmp_path)
+    first_provider = FakeTranslationProvider(
+        batch_result=("raw-1", "raw-2"),
+        refine_result=("refined-1", "refined-2"),
+    )
+
+    first_result, _calls = _run_translation_worker(first_provider, job_id)
+    assert first_result.outcome is StageOutcome.COMPLETED
+    assert first_provider.translate_batch_calls == 1
+    assert first_provider.refine_batch_calls == 1
+
+    second_provider = FakeTranslationProvider()
+    second_result, _calls = _run_translation_worker(second_provider, job_id)
+
+    assert second_result.outcome is StageOutcome.COMPLETED
+    assert second_provider.translate_batch_calls == 0
+    assert second_provider.refine_batch_calls == 0
+    with session_scope() as session:
+        translations = SqliteTranslationRepository(session).list_for_transcript(
+            transcript_id
+        )
+    assert {t.translated_text for t in translations} == {"refined-1", "refined-2"}
+    assert second_result.metadata_json is not None
+    metadata = json.loads(second_result.metadata_json)
+    assert metadata == {
+        "translated_count": 2,
+        "refined": True,
+        "cache_hits": 4,
+        "cache_misses": 0,
+    }
+
+
+def test_translation_worker_expired_cache_entry_is_a_miss(tmp_path: Path) -> None:
+    """An expired cache entry is not served; the provider is still called."""
+    _video_id, job_id, transcript_id = _seed_translatable_video(
+        tmp_path, segments=[(0, 1_000, "hello"), (1_000, 2_000, "world")]
+    )
+    provider = FakeTranslationProvider(
+        batch_result=("fresh-1", "fresh-2"),
+        refine_result=("fresh-refined-1", "fresh-refined-2"),
+    )
+    expired = datetime.now(UTC) - timedelta(days=1)
+    for text in ("hello", "world"):
+        _seed_cache_payload(
+            "translate", provider.id, text, "stale-value", expires_at=expired
+        )
+
+    result, _progress_calls = _run_translation_worker(provider, job_id)
+
+    assert result.outcome is StageOutcome.COMPLETED
+    assert provider.translate_batch_calls == 1
+    assert provider.translate_batch_call_args == [("hello", "world")]
+    with session_scope() as session:
+        translations = SqliteTranslationRepository(session).list_for_transcript(
+            transcript_id
+        )
+    assert {t.translated_text for t in translations} == {
+        "fresh-refined-1",
+        "fresh-refined-2",
+    }
+    assert result.metadata_json is not None
+    metadata = json.loads(result.metadata_json)
+    assert metadata["cache_misses"] == 4
+    assert metadata["cache_hits"] == 0
+
+
+def test_translation_worker_changed_source_text_is_a_cache_miss(
+    tmp_path: Path,
+) -> None:
+    """Editing one segment's source text changes its checksum: a fresh miss.
+
+    Runs two separate jobs against providers sharing the same default
+    provider id: the first job caches "hello"/"world"; the second job's
+    transcript keeps "world" unchanged but replaces the other segment's
+    text with "hi there" — proving the cache miss is scoped to just the
+    one edited segment (per-segment caching, TASKS.md WP-2), not the
+    whole batch, since "world" still hits.
+    """
+    _video_id, first_job_id, _first_transcript_id = _seed_translatable_video(
+        tmp_path, segments=[(0, 1_000, "hello"), (1_000, 2_000, "world")]
+    )
+    first_provider = FakeTranslationProvider(
+        batch_result=("raw-hello", "raw-world"),
+        refine_result=("refined-hello", "refined-world"),
+    )
+    first_result, _calls = _run_translation_worker(first_provider, first_job_id)
+    assert first_result.outcome is StageOutcome.COMPLETED
+
+    source = tmp_path / "clip2.mp4"
+    source.write_bytes(b"irrelevant")
+    second_video_id = _seed_video(source, audio_codec="aac")
+    second_job_id = _seed_job(second_video_id, stage=Stage.TRANSLATION)
+    second_transcript_id = _seed_transcript(
+        second_video_id, [(0, 1_000, "hi there"), (1_000, 2_000, "world")]
+    )
+    second_provider = FakeTranslationProvider(
+        batch_result=("raw-hi-there",),
+        refine_result=("refined-hi-there",),
+    )
+
+    second_result, _calls = _run_translation_worker(second_provider, second_job_id)
+
+    assert second_result.outcome is StageOutcome.COMPLETED
+    assert second_provider.translate_batch_calls == 1
+    assert second_provider.translate_batch_call_args == [("hi there",)]
+    assert second_provider.refine_batch_calls == 1
+    assert second_provider.refine_batch_call_args == [("raw-hi-there",)]
+    with session_scope() as session:
+        translations = SqliteTranslationRepository(session).list_for_transcript(
+            second_transcript_id
+        )
+    assert {t.translated_text for t in translations} == {
+        "refined-hi-there",
+        "refined-world",
+    }
+    assert second_result.metadata_json is not None
+    metadata = json.loads(second_result.metadata_json)
+    assert metadata["cache_hits"] == 2  # translate("world") + refine("raw-world")
+    assert metadata["cache_misses"] == 2  # translate + refine of "hi there"
 
 
 # -- TtsWorker ----------------------------------------------------------------

@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, Index, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, DateTime, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.app.infrastructure.database.base import Base
@@ -31,6 +31,7 @@ class CacheEntry(UuidPrimaryKeyMixin, TimestampMixin, Base):
     cache_type: Mapped[str] = mapped_column(String(), nullable=False)
     provider: Mapped[str | None] = mapped_column(String(), nullable=True)
     checksum: Mapped[str | None] = mapped_column(String(), nullable=True)
+    payload: Mapped[str | None] = mapped_column(Text(), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

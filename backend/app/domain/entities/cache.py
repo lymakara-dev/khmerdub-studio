@@ -13,6 +13,7 @@ class CacheEntry:
     cache_type: str
     provider: str | None = None
     checksum: str | None = None
+    payload: str | None = None
     expires_at: datetime | None = None
     id: UUID = field(default_factory=uuid4)
     created_at: datetime | None = None

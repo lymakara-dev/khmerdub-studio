@@ -559,6 +559,49 @@ def test_cache_entry_upsert_by_key() -> None:
         assert repository.get_by_key("k1") is None
 
 
+def test_cache_entry_payload_round_trip() -> None:
+    """A saved payload (ADR-0020 WP-2) is retrievable unchanged.
+
+    ``payload`` is the additive column this phase adds to the Phase 4
+    ``cache_entries`` table — this proves the repository actually
+    persists and returns it, not just the pre-existing key/type/
+    checksum/expiry columns ``test_cache_entry_upsert_by_key`` covers.
+    """
+    with session_scope() as session:
+        repository = SqliteCacheRepository(session)
+        repository.save(
+            CacheEntry(
+                cache_key="phrase-1",
+                cache_type="translation",
+                provider="fake-translation",
+                payload="translated phrase",
+            )
+        )
+
+    with session_scope() as session:
+        repository = SqliteCacheRepository(session)
+        stored = repository.get_by_key("phrase-1")
+        assert stored is not None
+        assert stored.payload == "translated phrase"
+
+    with session_scope() as session:
+        repository = SqliteCacheRepository(session)
+        repository.save(
+            CacheEntry(
+                cache_key="phrase-1",
+                cache_type="translation",
+                provider="fake-translation",
+                payload="updated translated phrase",
+            )
+        )
+
+    with session_scope() as session:
+        stored = SqliteCacheRepository(session).get_by_key("phrase-1")
+        assert stored is not None
+        assert stored.payload == "updated translated phrase"
+        assert _count(session, models.CacheEntry) == 1
+
+
 def test_log_bulk_add_and_list_recent() -> None:
     """Batched log writes persist and are listed newest first."""
     with session_scope() as session:

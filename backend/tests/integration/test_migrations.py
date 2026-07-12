@@ -103,7 +103,7 @@ def test_migration_upgrade_downgrade_upgrade(tmp_path: Path) -> None:
 
     _run_alembic(database_url, "upgrade", "head")
     assert _table_names(database_path) >= SCHEMA_TABLES
-    assert _current_revision(database_path) == "20260708_0004"
+    assert _current_revision(database_path) == "20260712_0005"
 
     _run_alembic(database_url, "downgrade", "20260703_0001")
     assert _table_names(database_path) & SCHEMA_TABLES == set()
@@ -111,7 +111,7 @@ def test_migration_upgrade_downgrade_upgrade(tmp_path: Path) -> None:
 
     _run_alembic(database_url, "upgrade", "head")
     assert _table_names(database_path) >= SCHEMA_TABLES
-    assert _current_revision(database_path) == "20260708_0004"
+    assert _current_revision(database_path) == "20260712_0005"
 
 
 def test_recency_migration_is_reversible(tmp_path: Path) -> None:
@@ -132,7 +132,7 @@ def test_recency_migration_is_reversible(tmp_path: Path) -> None:
 
     _run_alembic(database_url, "upgrade", "head")
     assert "last_opened_at" in _column_names(database_path, "projects")
-    assert _current_revision(database_path) == "20260708_0004"
+    assert _current_revision(database_path) == "20260712_0005"
 
 
 def test_translation_segment_id_migration_is_reversible(tmp_path: Path) -> None:
@@ -153,4 +153,21 @@ def test_translation_segment_id_migration_is_reversible(tmp_path: Path) -> None:
 
     _run_alembic(database_url, "upgrade", "head")
     assert "segment_id" in _column_names(database_path, "translations")
+    assert _current_revision(database_path) == "20260712_0005"
+
+
+def test_cache_entry_payload_migration_is_reversible(tmp_path: Path) -> None:
+    """Migration 0005 adds and removes cache_entries.payload (ADR-0020 WP-2)."""
+    database_path = tmp_path / "application.sqlite3"
+    database_url = f"sqlite:///{database_path}"
+
+    _run_alembic(database_url, "upgrade", "head")
+    assert "payload" in _column_names(database_path, "cache_entries")
+
+    _run_alembic(database_url, "downgrade", "20260708_0004")
+    assert "payload" not in _column_names(database_path, "cache_entries")
     assert _current_revision(database_path) == "20260708_0004"
+
+    _run_alembic(database_url, "upgrade", "head")
+    assert "payload" in _column_names(database_path, "cache_entries")
+    assert _current_revision(database_path) == "20260712_0005"
