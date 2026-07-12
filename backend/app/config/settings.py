@@ -36,6 +36,33 @@ class Settings(BaseSettings):
     queue_max_cpu_load_ratio: float = Field(default=0.9, gt=0.0)
     queue_min_free_ram_bytes: int = Field(default=1024**3, ge=0)
 
+    # GPU/VRAM-aware scheduling (ADR-0020): gates BOTH pipeline slots via
+    # ``TorchGpuResourceManager`` (NVENC rendering and every AI-stage
+    # provider compete for the same physical GPU's VRAM). Default is 1
+    # GiB free — the same number as ``queue_min_free_ram_bytes`` above,
+    # for the same reasoning: a modest safety margin, not a guarantee
+    # that any specific model fits. On the target 8 GB RTX 4070 (~7.6 GB
+    # usable after driver/display overhead), reserving 1 GiB leaves
+    # ~6.6 GB of headroom for whichever single model is about to load —
+    # comfortably above Whisper large-v3 (~3 GB), Pyannote (a few
+    # hundred MB), and MMS-TTS (small); part 02's own "GPU memory below
+    # 8 GB" target is the only concrete figure this phase's source docs
+    # give. Not in the Phase 19 settings registry (ADR-0020 defers that
+    # deliberately) — a plain env-configurable field like its CPU/RAM/
+    # disk siblings.
+    queue_min_free_vram_bytes: int = Field(default=1024**3, ge=0)
+
+    # Provider idle-unload (ADR-0020): a provider's model is released via
+    # its own ``shutdown()`` after its category has gone this many
+    # seconds with no stage actively running for it (never mid-run — see
+    # ``ProviderIdleUnloader``). 300s (5 minutes) balances two costs: too
+    # short reintroduces the multi-second-to-tens-of-seconds cold-load
+    # penalty between back-to-back jobs of the same kind (explicitly
+    # rejected, ADR-0020 Alternatives); too long leaves a model resident
+    # in VRAM long after the queue has genuinely gone idle. Not in the
+    # settings registry for the same reason as the VRAM threshold above.
+    queue_provider_idle_timeout_seconds: int = Field(default=300, ge=0)
+
     # Speech recognition provider (ADR-0011; part 23 recommends large-v3
     # on the target hardware, configurable down for constrained machines).
     whisper_model: str = "large-v3"

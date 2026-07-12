@@ -184,6 +184,20 @@ class SqliteJobRepository(SqliteRepository, JobRepository):
             _checkpoint_to_domain(model) for model in self._session.scalars(statement)
         ]
 
+    def list_recent_checkpoints(self, *, limit: int) -> list[StageCheckpoint]:
+        """Return the most recently created checkpoints across every job."""
+        statement = (
+            select(models.StageCheckpoint)
+            .order_by(
+                models.StageCheckpoint.created_at.desc(),
+                models.StageCheckpoint.id.desc(),
+            )
+            .limit(limit)
+        )
+        return [
+            _checkpoint_to_domain(model) for model in self._session.scalars(statement)
+        ]
+
     def save_render_job(self, render_job: RenderJob) -> RenderJob:
         """Insert or update a render job and return the persisted state."""
         model = self._session.get(models.RenderJob, render_job.id)

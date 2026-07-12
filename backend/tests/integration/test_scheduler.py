@@ -14,6 +14,7 @@ import pytest
 
 from backend.app.application.events import Event, EventBus
 from backend.app.application.queue.resource_manager import (
+    GpuResourceManager,
     ResourceStatus,
     ResourceThresholds,
     StdlibResourceManager,
@@ -517,6 +518,95 @@ def test_render_pipeline_delays_when_resource_manager_denies_capacity(
             ),
             monitored_path=Path("."),
         ),
+        retry_policy=RetryPolicy(3),
+    )
+
+    async def scenario() -> None:
+        await scheduler.start()
+        try:
+            await scheduler.wake()
+            await asyncio.sleep(0.05)
+            assert _get_job(render_job.id).status == JobStatus.WAITING.value
+            assert scheduler.running_job_ids(PipelineKind.RENDER) == set()
+        finally:
+            await scheduler.stop()
+
+    asyncio.run(scenario())
+
+
+class _DenyGpuResourceManager(GpuResourceManager):
+    """A GPU manager that always reports no headroom."""
+
+    def has_capacity(self) -> bool:
+        return False
+
+
+def test_ai_pipeline_delays_when_gpu_resource_manager_denies_capacity(
+    tmp_path: Path,
+) -> None:
+    """An AI-stage job stays waiting while the GPU resource manager denies it.
+
+    ADR-0020: the AI slot was previously ungated by any resource check at
+    all; this proves the scheduler actually consults
+    ``gpu_resource_manager`` for it, not just the pre-existing render-slot
+    CPU/RAM/disk gate.
+    """
+    video_id = _seed_video(tmp_path)
+    job = _make_waiting_job(video_id)
+
+    bus = EventBus()
+    events: list[Event] = []
+    bus.subscribe(events.append)
+    scheduler = Scheduler(
+        event_bus=bus,
+        stage_registry=default_stage_registry(),
+        resource_manager=_always_permissive_resource_manager(),
+        gpu_resource_manager=_DenyGpuResourceManager(),
+        retry_policy=RetryPolicy(3),
+    )
+
+    async def scenario() -> None:
+        await scheduler.start()
+        try:
+            await scheduler.wake()
+            await asyncio.sleep(0.05)
+            assert _get_job(job.id).status == JobStatus.WAITING.value
+            assert scheduler.running_job_ids(PipelineKind.AI) == set()
+        finally:
+            await scheduler.stop()
+
+    asyncio.run(scenario())
+
+
+def test_render_pipeline_also_gated_by_gpu_resource_manager(
+    tmp_path: Path,
+) -> None:
+    """A render-stage job stays waiting when GPU denies, even with headroom
+    elsewhere.
+
+    ADR-0020: GPU/VRAM gates BOTH slots now — the render slot's
+    pre-existing CPU/RAM/disk gate alone is no longer sufficient to admit
+    a job when the (new) GPU/VRAM gate denies it.
+    """
+    video_id = _seed_video(tmp_path)
+    with session_scope() as session:
+        render_job = SqliteJobRepository(session).save(
+            Job(
+                video_id=video_id,
+                status=JobStatus.WAITING.value,
+                stage=Stage.RENDERING.value,
+                priority=int(Priority.NORMAL),
+            )
+        )
+
+    bus = EventBus()
+    events: list[Event] = []
+    bus.subscribe(events.append)
+    scheduler = Scheduler(
+        event_bus=bus,
+        stage_registry=default_stage_registry(),
+        resource_manager=_always_permissive_resource_manager(),
+        gpu_resource_manager=_DenyGpuResourceManager(),
         retry_policy=RetryPolicy(3),
     )
 

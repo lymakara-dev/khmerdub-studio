@@ -4,9 +4,11 @@ Part 10, Scheduler: "Select next job. Enforce concurrency limits. Respect
 priorities. Resume interrupted jobs. Balance CPU and GPU usage." Default
 execution is one AI-pipeline job and one render-pipeline job at a time
 (part 10, Priority Levels / Scheduler); each pipeline kind gets its own
-concurrency limit, and the render slot is additionally gated by the
-resource manager (see ``app.application.queue.resource_manager`` for why
-only the render slot is resource-gated).
+concurrency limit. As of ADR-0020, BOTH slots are additionally gated by
+GPU/VRAM headroom (``gpu_resource_manager``) — NVENC rendering and every
+AI-stage provider compete for the same physical GPU's VRAM — and the
+render slot keeps its pre-existing CPU/RAM/disk gate
+(``resource_manager``; see ``app.application.queue.resource_manager``).
 
 The run loop never busy-waits: it blocks on an ``asyncio.Condition`` and
 only wakes when scheduling state could have changed (a job becomes
@@ -22,6 +24,14 @@ pause as "finish current atomic operation, save checkpoint, release
 resources," and this phase's brief accepts the same cooperative model for
 cancellation. A stage worker is expected to run to completion once
 started.
+
+ADR-0020 also adds a second, independent background loop this class
+owns: a periodic idle-unload tick (``_idle_unload_loop``) that calls
+``ProviderIdleUnloader.unload_idle()`` on a fixed interval, releasing a
+provider's model after genuine idle time. It is a second asyncio task,
+not a second source of truth for job state — it never touches job rows
+or scheduling decisions, only provider lifecycle, and its own start/stop
+is tied to this scheduler's own ``start()``/``stop()``.
 """
 
 import asyncio
@@ -34,7 +44,12 @@ from uuid import UUID
 from backend.app.application.errors import JobNotFoundError
 from backend.app.application.events import EventBus
 from backend.app.application.queue.progress import ProgressPayload
-from backend.app.application.queue.resource_manager import ResourceManager
+from backend.app.application.queue.provider_idle_unloader import ProviderIdleUnloader
+from backend.app.application.queue.resource_manager import (
+    AlwaysAvailableGpuResourceManager,
+    GpuResourceManager,
+    ResourceManager,
+)
 from backend.app.application.queue.retry_policy import RetryPolicy
 from backend.app.domain.entities.job import Job, StageCheckpoint
 from backend.app.domain.state_machine import ensure_transition
@@ -75,12 +90,27 @@ class Scheduler:
         stage_registry: StageRegistry,
         resource_manager: ResourceManager,
         retry_policy: RetryPolicy,
+        gpu_resource_manager: GpuResourceManager | None = None,
+        provider_idle_unloader: ProviderIdleUnloader | None = None,
+        provider_idle_check_interval_seconds: float = 30.0,
         ai_concurrency: int = 1,
         render_concurrency: int = 1,
     ) -> None:
         self._event_bus = event_bus
         self._registry = stage_registry
         self._resource_manager = resource_manager
+        # Permissive default (judgment call): existing callers/tests that
+        # construct a ``Scheduler`` without an explicit GPU manager keep
+        # their pre-ADR-0020 behavior unchanged; production wiring
+        # (``app.application.queue.engine``) always supplies a real
+        # ``TorchGpuResourceManager``.
+        self._gpu_resource_manager = gpu_resource_manager or (
+            AlwaysAvailableGpuResourceManager()
+        )
+        self._provider_idle_unloader = provider_idle_unloader
+        self._provider_idle_check_interval_seconds = (
+            provider_idle_check_interval_seconds
+        )
         self._retry_policy = retry_policy
         self._limits: dict[PipelineKind, int] = {
             PipelineKind.AI: ai_concurrency,
@@ -98,6 +128,7 @@ class Scheduler:
         self._dirty = True
         self._stopping = False
         self._loop_task: asyncio.Task[None] | None = None
+        self._idle_unload_task: asyncio.Task[None] | None = None
 
     # -- lifecycle ---------------------------------------------------
 
@@ -107,6 +138,8 @@ class Scheduler:
             return
         self._stopping = False
         self._loop_task = asyncio.create_task(self._run())
+        if self._provider_idle_unloader is not None:
+            self._idle_unload_task = asyncio.create_task(self._idle_unload_loop())
 
     async def stop(self) -> None:
         """Stop the loop and cancel every in-flight job's asyncio task.
@@ -122,12 +155,32 @@ class Scheduler:
         if self._loop_task is not None:
             await self._loop_task
             self._loop_task = None
+        if self._idle_unload_task is not None:
+            self._idle_unload_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._idle_unload_task
+            self._idle_unload_task = None
         tasks = list(self._tasks.values())
         for task in tasks:
             task.cancel()
         for task in tasks:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+
+    async def _idle_unload_loop(self) -> None:
+        """Poll ``ProviderIdleUnloader.unload_idle()`` on a fixed interval.
+
+        A second asyncio task (not a second source of truth, module
+        docstring): it never reads or writes job state, only provider
+        lifecycle, and is started/stopped alongside the scheduler's own
+        run loop.
+        """
+        assert self._provider_idle_unloader is not None
+        while True:
+            await asyncio.sleep(self._provider_idle_check_interval_seconds)
+            if self._stopping:
+                return
+            await self._provider_idle_unloader.unload_idle()
 
     async def wake(self) -> None:
         """Notify the loop that scheduling state may have changed."""
@@ -151,19 +204,38 @@ class Scheduler:
             await self._schedule_ready_jobs()
 
     async def _schedule_ready_jobs(self) -> None:
-        """Fill every free concurrency slot with the highest-priority job."""
+        """Fill every free concurrency slot with the highest-priority job.
+
+        GPU/VRAM headroom gates BOTH slots (ADR-0020: NVENC rendering and
+        every AI-stage provider compete for the same physical GPU's
+        VRAM); the render slot additionally keeps its pre-existing
+        CPU/RAM/disk gate. Both checks are memoized for the duration of
+        this pass (computed at most once each) since resource readings
+        don't meaningfully change mid-pass and the underlying calls are
+        real syscalls/CUDA queries, not free.
+        """
         free = {
             kind: self._limits[kind] - len(self._running[kind]) for kind in PipelineKind
         }
         if free[PipelineKind.AI] <= 0 and free[PipelineKind.RENDER] <= 0:
             return
         render_status = None
+        gpu_has_capacity: bool | None = None
         waiting = await asyncio.to_thread(self._list_waiting)
         for job in waiting:
             if free[PipelineKind.AI] <= 0 and free[PipelineKind.RENDER] <= 0:
                 break
             kind = pipeline_kind_for_stage(Stage(job.stage))
             if free[kind] <= 0:
+                continue
+            if gpu_has_capacity is None:
+                gpu_has_capacity = self._gpu_resource_manager.has_capacity()
+            if not gpu_has_capacity:
+                LOGGER.info(
+                    "Delaying %s pipeline job %s: GPU/VRAM headroom unavailable",
+                    kind.value,
+                    job.id,
+                )
                 continue
             if kind is PipelineKind.RENDER:
                 if render_status is None:
@@ -234,10 +306,16 @@ class Scheduler:
 
             stage = Stage(current.stage)
             worker = self._registry.get(stage)
+            if self._provider_idle_unloader is not None:
+                self._provider_idle_unloader.mark_started(stage)
             self._event_bus.publish(
                 "stage.started", {"jobId": str(current.id), "stage": stage.value}
             )
-            result = await worker.run(self._make_context(current, stage))
+            try:
+                result = await worker.run(self._make_context(current, stage))
+            finally:
+                if self._provider_idle_unloader is not None:
+                    self._provider_idle_unloader.mark_finished(stage)
             if result.outcome is StageOutcome.FAILED:
                 await self._finish_failed(current, result)
                 return

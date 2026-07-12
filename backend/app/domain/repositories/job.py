@@ -69,6 +69,17 @@ class JobRepository(ABC):
         """Return a job's stage checkpoints ordered by creation time."""
 
     @abstractmethod
+    def list_recent_checkpoints(self, *, limit: int) -> list[StageCheckpoint]:
+        """Return the most recently created checkpoints across every job.
+
+        Ordered most-recent-first, capped at ``limit``. Backs ``GET
+        /system/metrics``'s provider-latency figure (ADR-0020, part 15
+        Monitoring): a bounded recent sample is enough for a rolling
+        per-stage average, so this deliberately does not scan the whole
+        table.
+        """
+
+    @abstractmethod
     def save_render_job(self, render_job: RenderJob) -> RenderJob:
         """Insert or update a render job and return the persisted state."""
 

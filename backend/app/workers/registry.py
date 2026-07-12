@@ -1,7 +1,7 @@
 """Stage registry: resolves a stage name to its pluggable worker."""
 
 from backend.app.domain.value_objects.stage import Stage
-from backend.app.providers import default_provider_registry
+from backend.app.providers import ProviderRegistry, default_provider_registry
 from backend.app.workers.audio_alignment_worker import AudioAlignmentWorker
 from backend.app.workers.export_worker import ExportWorker
 from backend.app.workers.extract_audio_worker import ExtractAudioWorker
@@ -40,7 +40,9 @@ class StageRegistry:
             raise StageNotRegisteredError(stage) from error
 
 
-def default_stage_registry() -> StageRegistry:
+def default_stage_registry(
+    provider_registry: ProviderRegistry | None = None,
+) -> StageRegistry:
     """Build a registry with a real worker for every one of the nine stages.
 
     ``validate`` and ``extract_audio`` get their real FFmpeg-backed
@@ -56,21 +58,28 @@ def default_stage_registry() -> StageRegistry:
     pipeline is complete: ALL NINE ADR-0008 stages run real workers, and
     the Phase 6 ``NoOpStageWorker`` placeholder is no longer registered
     anywhere.
+
+    ``provider_registry`` defaults to one fresh ``default_provider_registry()``
+    call, reused for every ``.get_*()`` below (ADR-0020 bugfix: earlier
+    code called ``default_provider_registry()`` once per accessor — four
+    times total — each building its own throwaway set of four provider
+    instances and keeping only the one accessed; harmless before now
+    since construction alone never does I/O, but it meant no caller could
+    ever hold the *same* ``ProviderRegistry`` instance the stage workers
+    actually use). ``app.application.queue.engine`` now passes in the one
+    ``ProviderRegistry`` it also hands to ``ProviderIdleUnloader``, so
+    calling ``shutdown()`` through that registry genuinely reaches the
+    provider instance a stage worker holds.
     """
-    registry = StageRegistry()
-    registry.register(ValidateWorker())
-    registry.register(ExtractAudioWorker())
-    registry.register(
-        SpeechRecognitionWorker(default_provider_registry().get_speech())
-    )
-    registry.register(
-        SpeakerDetectionWorker(default_provider_registry().get_diarization())
-    )
-    registry.register(
-        TranslationWorker(default_provider_registry().get_translation())
-    )
-    registry.register(TtsWorker(default_provider_registry().get_tts()))
-    registry.register(AudioAlignmentWorker())
-    registry.register(RenderingWorker())
-    registry.register(ExportWorker())
-    return registry
+    registry = provider_registry or default_provider_registry()
+    stage_registry = StageRegistry()
+    stage_registry.register(ValidateWorker())
+    stage_registry.register(ExtractAudioWorker())
+    stage_registry.register(SpeechRecognitionWorker(registry.get_speech()))
+    stage_registry.register(SpeakerDetectionWorker(registry.get_diarization()))
+    stage_registry.register(TranslationWorker(registry.get_translation()))
+    stage_registry.register(TtsWorker(registry.get_tts()))
+    stage_registry.register(AudioAlignmentWorker())
+    stage_registry.register(RenderingWorker())
+    stage_registry.register(ExportWorker())
+    return stage_registry
