@@ -132,17 +132,17 @@ Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
   pattern), cache miss stores correctly, expiry is honored, a
   changed source text is a cache miss (checksum changes)
 
-## WP-3: Dashboard page + IPC (frontend/electron)
+## WP-3: Dashboard page + IPC (frontend/electron) -- DONE (`2237422`)
 
-* [ ] IPC: a `backend:get-system-metrics`-style data proxy (or
+* [x] IPC: a `backend:get-system-metrics`-style data proxy (or
   reuses `backend:get-x` naming convention, implementer reports exact
   name) for `GET /system/metrics`; preload exposure
-* [ ] Real Dashboard page (replacing the placeholder): recent
+* [x] Real Dashboard page (replacing the placeholder): recent
   projects, queue activity, system health (CPU/GPU/VRAM/RAM/disk/
   queue-throughput/provider-latency) rendered from the new metrics
   endpoint; poll-based refresh (no push event; implementer reports
   the refresh interval)
-* [ ] Tests: contract/handlers/preload for the new channel,
+* [x] Tests: contract/handlers/preload for the new channel,
   service/schema for the metrics payload, Dashboard page rendering
   each metric and its loading/error states; NO jest-dom
 
@@ -2817,6 +2817,41 @@ Phase 20 notes:
   a repository-level payload-round-trip test and a migration-
   reversibility test) with no further lead-added coverage needed, unlike
   WP-1.
+* **WP-3 reviewed and accepted (`2237422`).** `backend:get-system-metrics`
+  IPC data proxy for `GET /system/metrics`, added at every layer
+  (`contract.ts` channel constant/type/`KhmerDubApi` method, `preload.ts`
+  exposure, `handlers.ts` registration + `removeHandler` cleanup,
+  `ipc-client.ts` route table) by exactly mirroring the existing
+  `backend:get-system`/`getSystem` channel end to end — same general API
+  timeout (30s), same sender-validation posture, no new pattern
+  introduced. The real Dashboard page replaces the Phase 2 placeholder
+  with three panels: recent projects and queue activity reuse the
+  existing `useProjects`/`useQueueStatus` queries (no duplicate
+  data-fetching) and the Queue page's own `QueueStatusPanel` component
+  directly (confirmed genuinely pre-existing since Phase 6 WP-4, not a
+  same-PR duplicate mislabeled as reused); system health is backed by
+  the new `useSystemMetrics` — the first poll-based TanStack Query hook
+  in this codebase (every other hook is on-demand/refetch-only, since
+  every other query either has a push event or an explicit user-action
+  refresh) — at a 5s `refetchInterval`, reasoned as a desktop app's own
+  resource dashboard rather than a real-time monitor. Null/unavailable
+  metric fields (`cpuLoadRatio`/`ramFreeBytes` on an unmeasurable
+  platform, `vramFreeBytes`/`vramTotalBytes` when no GPU) render an
+  explicit caption rather than a misleading zero, mirroring the backend
+  resource managers' own permissive posture (WP-1). All three panels
+  independently handle `isPending`/`isError`/`isSuccess` with a loading
+  skeleton and a Retry button.
+* WP-3 quality gate (lead-verified, independently rerun in the worktree
+  before merge): `npm test` 977/977 passed (up from 955, +22 WP-3
+  tests), `tsc -b` clean, `npm run build` clean, `npm run build:electron`
+  clean, `oxlint` clean (pre-existing `button.tsx` warning only). Lead's
+  file-by-file review found no gaps — every WP-3 Definition-of-Done item
+  had matching test coverage (contract/handlers/preload for the new
+  channel, ipc-client routing, service/schema round-trip, Dashboard page
+  covering every rendered metric plus each panel's independent loading/
+  error state), and no jest-dom usage introduced.
+* **Phase 20 all three work packages shipped, reviewed, and merged**:
+  581 backend / 977 frontend tests. Live check + phase closure next.
 
 Do not store permanent documentation here.
 
