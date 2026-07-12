@@ -114,20 +114,20 @@ Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
   unload firing after the configured window and NOT firing before it,
   metrics endpoint shape and each figure's source
 
-## WP-2: Phrase cache (backend)
+## WP-2: Phrase cache (backend) -- DONE (`1211521`)
 
-* [ ] Alembic migration: nullable `cache_entries.payload` column
+* [x] Alembic migration: nullable `cache_entries.payload` column
   (additive only, no backfill)
-* [ ] Cache repository extended to store/retrieve the payload,
+* [x] Cache repository extended to store/retrieve the payload,
   keyed by a checksum of source text + provider/stage (implementer
   reports the exact key derivation); `expires_at` honored with a
   sane default TTL
-* [ ] Wired into the translation stage worker's translate + in-stage
+* [x] Wired into the translation stage worker's translate + in-stage
   refine passes: a cache hit skips the LLM call for that segment; a
   cache miss translates/refines normally and stores the result;
   cache hit/miss reported via a `metadata_json` flag (mirroring
   `SpeakerDetectionWorker`'s `"fallback"` pattern)
-* [ ] Tests: cache hit skips the provider call (call-counter
+* [x] Tests: cache hit skips the provider call (call-counter
   assertion, mirroring the existing translation-fallback test
   pattern), cache miss stores correctly, expiry is honored, a
   changed source text is a cache miss (checksum changes)
@@ -2774,6 +2774,49 @@ Phase 20 notes:
   same tracked idiom as every prior instance on this list, still not
   urgent — `pytest -q` 575/575 passed (up from 554, +16 WP-1 tests +5
   lead-added coverage tests).
+* **WP-2 reviewed and accepted (`1211521`).** Additive
+  `cache_entries.payload` (nullable `Text`, migration `20260712_0005`)
+  finally makes the Phase 4 `cache_entries` table (repository/entity/
+  model already existed end to end since Phase 4, but with no column to
+  hold a result) actually usable — the exact gap ADR-0014 named and
+  deferred to this phase. `TranslationWorker`'s translate and in-stage
+  refine passes are each cache-aware PER SEGMENT: cache key is a sha256
+  digest over `f"{pass_name}:{provider_id}:{text}"` (`pass_name` is
+  `"translate"`/`"refine"`, folded into the key rather than widening the
+  closed-4-value `CACHE_TYPES` enum — every row still persists as
+  `cache_type="translation"`); a provider switch or an edited segment is
+  always a fresh miss. Reconciling per-segment caching against the
+  provider's batch-only interface: cache lookups happen first (no
+  provider call), only the miss subset is submitted as one batched
+  `translate_batch`/`refine_batch` call (never one call per miss — an
+  all-cache-hit run never touches the provider at all), results
+  reassembled by original segment position. 30-day TTL; an expired entry
+  is treated as a miss but left in place (not deleted), overwritten by
+  the next successful call's upsert. Refine-pass degrade (ADR-0014) is
+  sharpened to per-segment granularity: a batch failure on the miss
+  subset degrades only THOSE segments to unrefined text — genuinely
+  cached refined segments are kept regardless, since they never
+  depended on the failed call. `metadata_json` gains `cache_hits`/
+  `cache_misses` (per-(segment, pass) lookup counts, alongside the
+  existing `translated_count`/`refined` keys) — `refined` alone can't
+  distinguish "everything degraded" from "some segments degraded, some
+  stayed cache-refined," so a caller needing that reads the new counts
+  too. Real bug found and fixed during implementation: SQLite drops
+  timezone-offset info on `DateTime(timezone=True)` round-trip even
+  though the column is declared timezone-aware (confirmed directly) —
+  an aware `expires_at` read back as naive broke the expiry comparison;
+  fixed by treating a naive read-back value as UTC (every write in this
+  codebase already uses `datetime.now(UTC)`).
+* WP-2 quality gate (lead-verified, independently rerun in the worktree
+  before merge): `ruff check .` clean, canonical `mypy` (`backend.app`-
+  scoped) zero new errors, `pytest -q` 581/581 passed (up from 575,
+  +6 WP-2 tests). Lead's file-by-file review found no gaps this time —
+  the dispatched implementer's own tests already covered every WP-2
+  Definition-of-Done item (cache-hit-skips-provider, cache-miss-
+  persists-for-next-run, expiry-is-a-miss, changed-text-is-a-miss, plus
+  a repository-level payload-round-trip test and a migration-
+  reversibility test) with no further lead-added coverage needed, unlike
+  WP-1.
 
 Do not store permanent documentation here.
 
