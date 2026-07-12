@@ -88,9 +88,9 @@ Definition of Done
 
 Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
 
-## WP-1: Real resource monitoring, provider idle-unload, system metrics (backend)
+## WP-1: Real resource monitoring, provider idle-unload, system metrics (backend) -- DONE (`e37a7b5`)
 
-* [ ] `TorchGpuResourceManager` (real `torch.cuda.mem_get_info()`
+* [x] `TorchGpuResourceManager` (real `torch.cuda.mem_get_info()`
   headroom check against a configured minimum-free-VRAM threshold;
   permissive fallback when `torch`/CUDA is unavailable, logged once
   like `StdlibResourceManager`'s own unavailable-metric warnings)
@@ -98,18 +98,18 @@ Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
   `scheduler.py` to gate the AI slot (new) and the render slot
   (extending the existing `ResourceManager.check_render_capacity()`
   call site, implementer reports exact composition choice)
-* [ ] Idle-timeout provider unloader: tracks last-activity time per
+* [x] Idle-timeout provider unloader: tracks last-activity time per
   provider category, calls the category's provider `shutdown()` after
   a configurable idle window with no stage activity (implementer
   reports where this lives — e.g. a scheduler-tick hook or a small
   dedicated component — and the default window)
-* [ ] `GET /system/metrics`: CPU/RAM/disk (reuse
+* [x] `GET /system/metrics`: CPU/RAM/disk (reuse
   `StdlibResourceManager`'s existing checks/values), GPU/VRAM (reuse
   the new `TorchGpuResourceManager`), queue throughput (reuse the
   existing queue-status query), provider latency (implementer reports
   source — e.g. tracked per-call timing, or derived from existing
   progress/checkpoint timestamps)
-* [ ] Tests: GPU-gated AI/render slot behavior (headroom present vs.
+* [x] Tests: GPU-gated AI/render slot behavior (headroom present vs.
   absent, permissive fallback when torch/CUDA unavailable), idle-
   unload firing after the configured window and NOT firing before it,
   metrics endpoint shape and each figure's source
@@ -2712,6 +2712,68 @@ Phase 20 notes:
   querying at zero new dependency cost.
 * Execution model: default per-WP sub-agent cycle, WP-1 → WP-2 →
   WP-3.
+* **WP-1 reviewed and accepted (`e37a7b5`).** `TorchGpuResourceManager`
+  (real `torch.cuda.mem_get_info()`, Protocol-typed against `torch.cuda`
+  so mypy strict passes without a `torch` stub dependency) replaces
+  `AlwaysAvailableGpuResourceManager` and now gates BOTH the AI slot
+  (previously fully ungated by any resource check) and the render slot
+  (alongside its pre-existing CPU/RAM/disk gate) — `Scheduler` still
+  defaults to the permissive stub when no `gpu_resource_manager` is
+  passed, so every pre-ADR-0020 test/caller keeps its old behavior
+  unchanged; only `app.application.queue.engine`'s production wiring
+  supplies the real one. `ProviderIdleUnloader` tracks per-category
+  active-stage counts (never unloads mid-run, however long a single
+  stage takes) and last-activity time, polled by a second scheduler-
+  owned asyncio task on a 30s default tick; `ProviderCategory
+  .TRANSLATION` (Ollama) is deliberately excluded — verified directly
+  that its `shutdown()` closes an `httpx.AsyncClient` with no reload
+  path, so unloading it would permanently break translation after the
+  first idle timeout. `GET /system/metrics` composes CPU/RAM/disk +
+  GPU/VRAM from the exact process-wide resource-manager instances the
+  scheduler itself gates on (not fresh throwaway ones, which would also
+  reset their once-only warning-log dedup flags), queue throughput from
+  the existing queue-status query, and provider latency from a rolling
+  5-sample average over each stage's most recent completed
+  `StageCheckpoint` rows (new `list_recent_checkpoints` repository
+  method, capped at 500 rows read). Bugfix caught during implementation:
+  `default_stage_registry()` used to call `default_provider_registry()`
+  once per stage accessor (four throwaway registries); now takes an
+  optional shared `ProviderRegistry` so `engine.py` can thread the same
+  instance into both the stage registry and the idle unloader — calling
+  `shutdown()` through the unloader now genuinely reaches the provider
+  instance a stage worker holds.
+* **Lead review caught a real WP-1 test-coverage gap before merge**: the
+  dispatched implementation's own tests covered `TorchGpuResourceManager`
+  and `ProviderIdleUnloader` thoroughly at the unit level, but the WP-1
+  Definition of Done also explicitly calls for "GPU-gated AI/render slot
+  behavior" and "metrics endpoint shape and each figure's source" —
+  neither `test_scheduler.py` nor `test_system.py` (integration) had
+  been touched, so the actual scheduler-level wiring (does
+  `_schedule_ready_jobs` really consult `gpu_resource_manager` for a
+  slot that was previously ungated?) and the new `GET /system/metrics`
+  endpoint had zero test coverage. Lead added two `test_scheduler.py`
+  integration tests (AI slot and render slot each genuinely delayed by a
+  denying `GpuResourceManager`) and two `test_system.py` integration
+  tests (empty-snapshot shape incl. `gpu_available`/vram-field
+  consistency; real queue-count and provider-latency figures derived
+  from seeded rows) directly in the worktree before merge, rather than
+  a further dispatch round-trip — precedent for "lead directly fixes a
+  well-understood, narrowly-scoped gap found during review" (Phase 16's
+  conftest-fixture fix is the prior instance of this). One of the added
+  tests initially raced the live scheduler (seeded a `waiting`-status
+  job, which the background scheduler picked up and started for real,
+  same class of race the pre-existing `test_queue_status_reports_
+  counts_by_status` comment already documented) — fixed by seeding
+  `created` instead, the established non-auto-selected status.
+* WP-1 quality gate (lead-verified, independently rerun in the worktree
+  before merge, after adding the coverage above): `ruff check .` clean,
+  canonical `mypy` (`backend.app`-scoped, per `pyproject.toml`'s
+  `packages` config) zero new errors — the 18-strong pre-existing
+  outside-canonical-gate idiom count (`tests/**/response.json()`) is now
+  19, one new instance in the newly-added `test_system.py` metrics test,
+  same tracked idiom as every prior instance on this list, still not
+  urgent — `pytest -q` 575/575 passed (up from 554, +16 WP-1 tests +5
+  lead-added coverage tests).
 
 Do not store permanent documentation here.
 
