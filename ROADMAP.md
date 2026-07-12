@@ -44,7 +44,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 17    | Asset Management               | ✅ Complete    |
 | 18    | Export                         | ✅ Complete    |
 | 19    | Settings & Provider Management | ✅ Complete    |
-| 20    | Performance Optimization       | 🟡 In Progress |
+| 20    | Performance Optimization       | ✅ Complete    |
 | 21    | Testing & Quality Assurance    | ⬜ Not Started |
 | 22    | Plugin System                  | ⬜ Not Started |
 | 23    | Packaging & Auto Update        | ⬜ Not Started |
@@ -57,11 +57,11 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 20 — Performance Optimization**
+**Phase 21 — Testing & Quality Assurance**
 
 Status
 
-🟡 In Progress
+⬜ Not Started
 
 The active implementation tasks for this phase are tracked in `TASKS.md`.
 
@@ -413,6 +413,22 @@ Deliverables
 
 ---
 
+## Phase 20 — Performance Optimization
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* **Real GPU/VRAM-aware scheduling and provider idle-unload (ADR-0020 WP-1).** `TorchGpuResourceManager` (`torch.cuda.mem_get_info()`, permissive when CUDA/`torch` is unavailable) replaces the `AlwaysAvailableGpuResourceManager` dead stub and now gates BOTH the AI slot (previously fully ungated by any resource check) and the render slot (alongside its pre-existing CPU/RAM/disk gate) in `scheduler.py`. `ProviderIdleUnloader` releases a stage's provider via its own `shutdown()` after a configurable idle window with no active stage for that category (never mid-run); Ollama/`TRANSLATION` is deliberately excluded — its `shutdown()` has no reload path. `GET /system/metrics` reports a CPU/GPU/VRAM/RAM/disk/queue-throughput/provider-latency snapshot, composed from the same process-wide resource-manager instances the scheduler itself gates on.
+* **Phrase cache for the translation stage (ADR-0020 WP-2).** An additive `cache_entries.payload` column (Phase 4 schema, the exact gap ADR-0014 named and deferred to this phase) makes the table usable for the first time. `TranslationWorker`'s translate and in-stage refine passes are each cache-aware per segment: a cache hit skips the LLM call for that segment, a miss subset is still submitted as one batched provider call, and a refine-pass provider failure degrades only the segments that actually missed the cache — genuinely cached refined text is kept regardless. 30-day TTL; an expired entry is treated as a miss without being deleted.
+* **The real Dashboard page (ADR-0020 WP-3)**, replacing the Phase 2 placeholder: recent projects and queue activity reuse the existing `useProjects`/`useQueueStatus` queries and the Queue page's own `QueueStatusPanel` component (no duplicated data-fetching); system health is backed by a new poll-based `useSystemMetrics` hook (5s interval) — the first poll-based query in this codebase, since `GET /system/metrics` has no push event. Null/unavailable resource figures render an explicit caption rather than a misleading zero.
+* Quality gates: backend `ruff` clean, canonical `mypy` (`backend.app`-scoped) zero new errors, `pytest` 581 passed (up from 554); frontend `npm test` 977/977 passed (up from 955), `tsc -b` clean, Vite + Electron builds, oxlint clean (pre-existing warning only), zero jest-dom matchers.
+* Live check: CDP-driven pass through the real running app (fresh `build:electron`, `KHMERDUB_PORT=8016`) — a real sidebar click navigated to the Dashboard page, which rendered genuine data across all three panels: recent projects from the real database, real queue-status counts matching the Queue page, and real system health (CPU load 19% via `os.getloadavg()`, RAM/disk free via the stdlib checks, and genuine GPU/VRAM figures — 7.5 GB free of 7.6 GB — from this machine's real RTX 4070 via `torch.cuda.mem_get_info()`), plus real provider-latency rows derived from this database's own prior live-check history. A direct-component script separately confirmed `ProviderIdleUnloader` against a REAL (not fake-double) `FasterWhisperProvider` instance correctly withholds `shutdown()` within the idle window and calls it cleanly once the window elapses, and re-confirmed `TorchGpuResourceManager`'s real hardware query and threshold gating outside the HTTP/UI layer.
+
+---
+
 # Phase Completion Rules
 
 A phase is considered complete only when:
@@ -441,7 +457,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 20 — Performance Optimization**
+**Phase 21 — Testing & Quality Assurance**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 

@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -401,6 +401,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 17 — Asset Management (WP-1 → WP-3: project thumbnails backend + read endpoint, keep-set-guarded derived-media cleanup with the preserve_intermediate_media flag, Project Library thumbnail surface; ADR-0017; 450 backend + 766 frontend tests; CDP live check imported a real video and saw the project card render its genuine JPEG thumbnail; direct check proved the cleanup disjointness guarantees on a real media tree)
 * [x] Phase 18 — Export (WP-1 → WP-3: ExportWorker completing all nine pipeline stages + render.completed, user export API with per-artifact partial success, ExportPage + ninth bridge event; ADR-0018; 517 backend + 825 frontend tests; direct check produced six real-Khmer subtitle files and all seven validated export artifacts in a real folder; CDP live check verified the export IPC surface and page end to end)
 * [x] Phase 19 — Settings & Provider Management (WP-1 → WP-3: whitelisted typed settings registry + startup overrides, provider management API structurally proven not to load models, six-tab Settings page with live theme apply; ADR-0019; 554 backend + 955 frontend tests; CDP live check changed a real setting and verified the DB row + restart note, tested a real provider's health check, and flipped the `dark` class live via the theme picker)
+* [x] Phase 20 — Performance Optimization (WP-1 → WP-3: real GPU/VRAM-aware scheduling + provider idle-unload + `GET /system/metrics`, phrase cache for the translation stage, real Dashboard page with a poll-based system health panel; ADR-0020; 581 backend + 977 frontend tests; CDP live check navigated to the real Dashboard via a sidebar click and rendered genuine CPU/RAM/disk/GPU-VRAM/queue/provider-latency data from this machine's real RTX 4070; direct-component check confirmed idle-unload against a real, non-fake provider instance)
 
 ---
 
@@ -2852,6 +2853,43 @@ Phase 20 notes:
   error state), and no jest-dom usage introduced.
 * **Phase 20 all three work packages shipped, reviewed, and merged**:
   581 backend / 977 frontend tests. Live check + phase closure next.
+* **Phase 20 closure — CDP live check through the real running app**
+  (fresh `build:electron`, `KHMERDUB_PORT=8016`, `vite --port 5199`,
+  same environment recipe as Phases 16–19): a real sidebar click on the
+  "Dashboard" `NavLink` (the index route at `/`) rendered all three
+  panels with genuine data — Recent projects listed this database's
+  real prior project history (e.g. "Phase18 Live", "Phase 9 Live
+  Check"); Queue activity matched the real `queue/status` counts;
+  System health showed real `os.getloadavg()`-derived CPU load (19%),
+  real stdlib RAM/disk free/total figures, and genuine GPU/VRAM via
+  `torch.cuda.mem_get_info()` on this machine's real RTX 4070 (7.5 GB
+  free of 7.6 GB) — plus real provider-latency rows
+  (`faster-whisper`/`pyannote`/`ollama`/`mms-tts`, each with a genuine
+  `average_duration_ms`/`sample_count`) derived from this database's own
+  past real pipeline runs, proving the `list_recent_checkpoints`-backed
+  derivation works end to end against real persisted data, not just
+  fixtures. A separate direct-component script (outside pytest, outside
+  the HTTP/UI layer) confirmed two things pytest's own fakes/doubles
+  never had: `ProviderIdleUnloader` against a REAL
+  `default_provider_registry()`-built `FasterWhisperProvider` correctly
+  withheld `shutdown()` within the idle window and called it cleanly,
+  with no exception, once the window elapsed; and
+  `TorchGpuResourceManager.vram_snapshot()`/`has_capacity()` read genuine
+  hardware directly from a bare Python process (7.89 GB free of 8.19 GB,
+  consistent with the UI reading moments earlier), including correctly
+  denying capacity against an impossible threshold. Real GPU-gated
+  scheduling itself (the AI/render slots actually delaying a job when
+  `gpu_resource_manager.has_capacity()` is `False`) is proven by WP-1's
+  own `test_real_torch_gpu_manager_*` pytest cases, which run against
+  this machine's real CUDA device (not skipped) as part of the ordinary
+  `pytest -q` gate.
+* **Phase 20 closed.** All three work packages shipped, reviewed, and
+  live-verified: real GPU/VRAM-aware scheduling + provider idle-unload +
+  `GET /system/metrics` (WP-1), a phrase cache for the translation stage
+  (WP-2), and the real Dashboard page with a poll-based system health
+  panel (WP-3). 581 backend / 977 frontend tests. ROADMAP.md and this
+  file's Progress/Current-Phase sections updated; Phase 21 (Testing &
+  Quality Assurance) is next, not yet planned.
 
 Do not store permanent documentation here.
 
@@ -2862,7 +2900,7 @@ Do not store permanent documentation here.
 **Phase 21 — Testing & Quality Assurance** (per `ROADMAP.md`,
 post-insertion numbering)
 
-Do not begin this phase until Phase 20 is complete.
+Phase 20 is complete. Phase 21 is not yet planned.
 
 ---
 
