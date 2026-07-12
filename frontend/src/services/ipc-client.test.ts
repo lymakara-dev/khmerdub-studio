@@ -28,6 +28,7 @@ function createApi(overrides: Partial<KhmerDubApi> = {}): KhmerDubApi {
     getBackendStatus: vi.fn(),
     getHealth: vi.fn().mockResolvedValue(okResult()),
     getSystem: vi.fn().mockResolvedValue(okResult()),
+    getSystemMetrics: vi.fn().mockResolvedValue(okResult()),
     listProjectRecords: vi.fn().mockResolvedValue(okResult()),
     createProjectRecord: vi.fn().mockResolvedValue(okResult()),
     getProjectRecord: vi.fn().mockResolvedValue(okResult()),
@@ -132,6 +133,14 @@ describe("ipcGet routing", () => {
 
     expect(api.getSystem).toHaveBeenCalledOnce();
     expect(api.getHealth).not.toHaveBeenCalled();
+  });
+
+  it("routes GET /system/metrics to the backend:get-system-metrics proxy", async () => {
+    const api = createApi();
+    await ipcGet(api, "/system/metrics");
+
+    expect(api.getSystemMetrics).toHaveBeenCalledOnce();
+    expect(api.getSystem).not.toHaveBeenCalled();
   });
 
   it("returns the raw proxied response untouched", async () => {

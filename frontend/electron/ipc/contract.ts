@@ -271,6 +271,14 @@ export const IPC_CHANNELS = {
   backendGetHealth: "backend:get-health",
   /** Proxies `GET /api/v1/system`; returns the raw backend envelope. */
   backendGetSystem: "backend:get-system",
+  /**
+   * Proxies `GET /api/v1/system/metrics` (part 15, Monitoring; ADR-0020
+   * WP-1/WP-3): a CPU/GPU/VRAM/RAM/disk/queue-throughput/provider-latency
+   * snapshot for the Dashboard's system health panel. Accepted extension —
+   * the same convention as `backend:get-system` itself; returns the raw
+   * backend envelope.
+   */
+  backendGetSystemMetrics: "backend:get-system-metrics",
   // Project data proxy channels (part 20, /projects). Each proxies one
   // REST endpoint through the main-process backend client and returns
   // the raw part 20 envelope; Zod validation stays in the renderer
@@ -494,6 +502,8 @@ export type IpcEvent = (typeof IPC_EVENTS)[keyof typeof IPC_EVENTS];
 export type BackendGetStatusChannel = typeof IPC_CHANNELS.backendGetStatus;
 export type BackendGetHealthChannel = typeof IPC_CHANNELS.backendGetHealth;
 export type BackendGetSystemChannel = typeof IPC_CHANNELS.backendGetSystem;
+export type BackendGetSystemMetricsChannel =
+  typeof IPC_CHANNELS.backendGetSystemMetrics;
 export type BackendListProjectsChannel = typeof IPC_CHANNELS.backendListProjects;
 export type BackendCreateProjectChannel = typeof IPC_CHANNELS.backendCreateProject;
 export type BackendGetProjectChannel = typeof IPC_CHANNELS.backendGetProject;
@@ -576,6 +586,13 @@ export interface KhmerDubApi {
   getHealth(): Promise<IpcResult<BackendHttpResponse>>;
   /** Proxy `GET /api/v1/system` through the main process. */
   getSystem(): Promise<IpcResult<BackendHttpResponse>>;
+  /**
+   * Proxy `GET /api/v1/system/metrics` through the main process (part 15,
+   * Monitoring; ADR-0020 WP-1/WP-3): the CPU/GPU/VRAM/RAM/disk/queue-
+   * throughput/provider-latency snapshot backing the Dashboard's system
+   * health panel.
+   */
+  getSystemMetrics(): Promise<IpcResult<BackendHttpResponse>>;
   // Project data proxies (part 20, /projects). "Record" names mirror
   // ADR-0007 ("projects are database records") and keep the raw REST
   // data plane distinct from the project shell commands below.

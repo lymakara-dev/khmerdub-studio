@@ -77,6 +77,8 @@ interface QueueActionBody {
 const IPC_ROUTES: Readonly<Record<string, IpcRouteInvoke>> = {
   "GET /health": (api) => api.getHealth(),
   "GET /system": (api) => api.getSystem(),
+  // System metrics data proxy (part 15, Monitoring; ADR-0020 WP-3).
+  "GET /system/metrics": (api) => api.getSystemMetrics(),
   // Project data proxies (part 20, /projects; ADR-0007 "…Record" naming).
   "GET /projects": (api) => api.listProjectRecords(),
   "POST /projects": (api, _params, body) =>

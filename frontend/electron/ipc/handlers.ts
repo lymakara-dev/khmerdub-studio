@@ -175,6 +175,21 @@ export function registerIpcHandlers(
     },
   );
 
+  // ADR-0020 WP-3: CPU/GPU/VRAM/RAM/disk/queue-throughput/provider-latency
+  // snapshot for the Dashboard's system health panel, following the exact
+  // backend:get-system pattern above (same general API timeout, no
+  // arguments).
+  ipcMain.handle(
+    IPC_CHANNELS.backendGetSystemMetrics,
+    (event): Promise<IpcResult<BackendHttpResponse>> => {
+      if (!isTrustedSender(config, event)) {
+        return Promise.resolve(untrustedSenderResult());
+      }
+      // General API timeout per part 20 (Timeouts, API: 30s).
+      return client.get("/system/metrics", config.backend.apiRequestTimeoutMs);
+    },
+  );
+
   // Phase 5 WP-2 project data proxies (part 20, /projects): each channel
   // forwards one REST endpoint through the main-process client with the
   // part 20 API timeout (30s), following the backend:get-health /
@@ -918,6 +933,7 @@ export function unregisterIpcHandlers(): void {
   ipcMain.removeHandler(IPC_CHANNELS.backendGetStatus);
   ipcMain.removeHandler(IPC_CHANNELS.backendGetHealth);
   ipcMain.removeHandler(IPC_CHANNELS.backendGetSystem);
+  ipcMain.removeHandler(IPC_CHANNELS.backendGetSystemMetrics);
   ipcMain.removeHandler(IPC_CHANNELS.backendListProjects);
   ipcMain.removeHandler(IPC_CHANNELS.backendCreateProject);
   ipcMain.removeHandler(IPC_CHANNELS.backendGetProject);

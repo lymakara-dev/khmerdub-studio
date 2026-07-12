@@ -229,6 +229,7 @@ const IMPLEMENTED_CHANNELS = [
   IPC_CHANNELS.backendGetStatus,
   IPC_CHANNELS.backendGetHealth,
   IPC_CHANNELS.backendGetSystem,
+  IPC_CHANNELS.backendGetSystemMetrics,
   IPC_CHANNELS.backendListProjects,
   IPC_CHANNELS.backendCreateProject,
   IPC_CHANNELS.backendGetProject,
@@ -353,6 +354,7 @@ describe("sender validation", () => {
     const store = register();
     await invoke(IPC_CHANNELS.backendGetHealth, untrustedOriginEvent());
     await invoke(IPC_CHANNELS.backendGetSystem, subFrameEvent());
+    await invoke(IPC_CHANNELS.backendGetSystemMetrics, subFrameEvent());
     await invoke(IPC_CHANNELS.backendListProjects, untrustedOriginEvent());
     await invoke(IPC_CHANNELS.backendCreateProject, untrustedOriginEvent(), createPayload);
     await invoke(IPC_CHANNELS.projectOpen, untrustedOriginEvent(), PROJECT_ID);
@@ -421,6 +423,20 @@ describe("backend channels", () => {
 
     expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
       "/system",
+      API_TIMEOUT_MS,
+    );
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("backend:get-system-metrics proxies /system/metrics with the part 20 API timeout (30s)", async () => {
+    register();
+    const result = await invoke(
+      IPC_CHANNELS.backendGetSystemMetrics,
+      trustedEvent(),
+    );
+
+    expect(mocks.clientGet).toHaveBeenCalledExactlyOnceWith(
+      "/system/metrics",
       API_TIMEOUT_MS,
     );
     expect(result).toMatchObject({ ok: true });

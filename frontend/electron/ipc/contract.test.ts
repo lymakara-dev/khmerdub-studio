@@ -58,6 +58,12 @@ describe("IPC command channels", () => {
     expect(IPC_CHANNELS.backendGetSystem).toBe("backend:get-system");
   });
 
+  it("includes the backend:get-system-metrics extension channel (ADR-0020 WP-3)", () => {
+    expect(IPC_CHANNELS.backendGetSystemMetrics).toBe(
+      "backend:get-system-metrics",
+    );
+  });
+
   it("include the five project data proxy channels (Phase 5 WP-2)", () => {
     expect(IPC_CHANNELS.backendListProjects).toBe("backend:list-projects");
     expect(IPC_CHANNELS.backendCreateProject).toBe("backend:create-project");

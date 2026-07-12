@@ -35,6 +35,7 @@ import type {
   BackendGetQueueStatusChannel,
   BackendGetStatusChannel,
   BackendGetSystemChannel,
+  BackendGetSystemMetricsChannel,
   BackendHttpResponse,
   BackendListJobsChannel,
   BackendListProjectsChannel,
@@ -100,6 +101,8 @@ import type {
 const BACKEND_GET_STATUS: BackendGetStatusChannel = "backend:get-status";
 const BACKEND_GET_HEALTH: BackendGetHealthChannel = "backend:get-health";
 const BACKEND_GET_SYSTEM: BackendGetSystemChannel = "backend:get-system";
+const BACKEND_GET_SYSTEM_METRICS: BackendGetSystemMetricsChannel =
+  "backend:get-system-metrics";
 const BACKEND_LIST_PROJECTS: BackendListProjectsChannel = "backend:list-projects";
 const BACKEND_CREATE_PROJECT: BackendCreateProjectChannel = "backend:create-project";
 const BACKEND_GET_PROJECT: BackendGetProjectChannel = "backend:get-project";
@@ -220,6 +223,11 @@ const api: KhmerDubApi = {
   },
   getSystem(): Promise<IpcResult<BackendHttpResponse>> {
     return ipcRenderer.invoke(BACKEND_GET_SYSTEM) as Promise<IpcResult<BackendHttpResponse>>;
+  },
+  getSystemMetrics(): Promise<IpcResult<BackendHttpResponse>> {
+    return ipcRenderer.invoke(
+      BACKEND_GET_SYSTEM_METRICS,
+    ) as Promise<IpcResult<BackendHttpResponse>>;
   },
   // Project data proxies (part 20, /projects): raw part 20 envelopes;
   // Zod validation stays in the renderer service layer.

@@ -61,6 +61,7 @@ describe("exposed surface", () => {
         "getBackendStatus",
         "getHealth",
         "getSystem",
+        "getSystemMetrics",
         "listProjectRecords",
         "createProjectRecord",
         "getProjectRecord",
@@ -149,6 +150,11 @@ describe("request methods invoke their contract channels", () => {
     [IPC_CHANNELS.backendGetStatus, [], () => api.getBackendStatus()],
     [IPC_CHANNELS.backendGetHealth, [], () => api.getHealth()],
     [IPC_CHANNELS.backendGetSystem, [], () => api.getSystem()],
+    [
+      IPC_CHANNELS.backendGetSystemMetrics,
+      [],
+      () => api.getSystemMetrics(),
+    ],
     [IPC_CHANNELS.backendListProjects, [], () => api.listProjectRecords()],
     [
       IPC_CHANNELS.backendCreateProject,
