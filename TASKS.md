@@ -107,22 +107,32 @@ plan: `docs/superpowers/plans/2026-07-13-phase21-testing-qa.md`.
   passed (581 + 5 new), `npm test` 977/977, `tsc -b` clean, both
   builds clean, oxlint pre-existing warning only
 
-## WP-2: Targeted scenario tests (backend) -- PENDING
+## WP-2: Targeted scenario tests (backend) -- DONE (`d332eb8`)
 
-* [ ] `test_process_restart_recovery.py`: drives the real
+* [x] `test_process_restart_recovery.py`: drives the real
   `run_startup_recovery()` (already wired into `app.main`'s lifespan,
   had zero test coverage before this phase) — resume-at-correct-stage,
   all-checkpointed-but-still-running resolves to completed,
   stale-stage-column correction, validating-with-no-checkpoints,
-  waiting/completed jobs untouched
-* [ ] `test_low_disk_space.py`: drives the real
+  waiting/completed jobs untouched (5 tests)
+* [x] `test_low_disk_space.py`: drives the real
   `StdlibResourceManager.check_render_capacity()` render-slot gate
   (ADR-0020) end to end through a real `Scheduler` — job stays waiting
-  under an impossible threshold, starts under a normal one
-* [ ] `test_provider_outage_recovery.py`: a `_FlakyWorker` test double
+  under an impossible threshold, starts under a normal one (2 tests)
+* [x] `test_provider_outage_recovery.py`: a `_FlakyWorker` test double
   failing N times then recovering (or never recovering), driving the
   real `RetryPolicy` end to end through the scheduler's requeue path —
   completes within retry budget, fails permanently when exhausted
+  (2 tests)
+* [x] No production bugs found (all three targets behaved as already
+  documented); one test assertion in the implementation plan's own
+  draft was wrong and caught before running — `checkpoint_corrections`
+  reports the checkpoint-resolved *resume* stage, not the last-
+  completed stage name, verified directly against `recovery.py`'s
+  `_resolve_resume_index`
+* [x] Quality gate (lead-independently-rerun in the worktree before
+  merge): `ruff check .` clean, `mypy` (bare) clean, `pytest -q` 595
+  passed (586 + 9 new)
 
 ## WP-3: Coverage remediation, manual QA doc -- PENDING
 
