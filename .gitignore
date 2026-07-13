@@ -49,3 +49,10 @@ Thumbs.db
 
 # Claude Code local state
 .claude/
+
+# Obsidian vault (this repo is opened as a vault; not project source)
+.obsidian/
+Untitled.base
+
+# Generated pipeline media (real user data, not fixtures/source)
+backend/data/
