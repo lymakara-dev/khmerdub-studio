@@ -3257,11 +3257,211 @@ makes safe)
 
 ---
 
+# ADR-0021
+
+Title
+
+Testing & Quality Assurance: GitHub Actions CI, Per-Layer Coverage
+Enforcement, and Targeted Recovery/Outage Scenario Tests
+
+Date
+
+2026-07-13
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+Phase 21 is the first phase since Phase 6 that adds no new pipeline
+stage — the 9-stage pipeline (ADR-0008) has been fully real since
+Phase 18 (Export), and Phase 20 closed out performance work. ROADMAP.md
+leaves Phase 21's deliverables to be "defined in TASKS.md when the
+phase is planned"; a full brainstorming pass (`docs/superpowers/specs/
+2026-07-13-phase21-testing-qa-design.md`) did that planning.
+
+IMPLEMENTATION_SPEC.md's pre-insertion "Phase 17 — Testing" entry lists
+Unit/Integration/End-to-end/Benchmark tests, DoD "All tests pass." The
+engineering handbook's part 14 (Testing Strategy) describes a much
+larger aspirational scope: the full testing pyramid, AI validation,
+media validation, performance/stress/recovery/security/compatibility
+testing, a curated benchmark dataset, CI, and per-layer coverage
+targets (Domain 90% / Application 85% / Infrastructure 75% / UI 70%).
+
+Verified directly before scoping, not assumed:
+
+* 581 backend / 977 frontend tests already exist, one phase at a time
+  since Phase 6. A full 9-stage pipeline integration test already
+  exists (`backend/tests/integration/test_scheduler.py::
+  test_full_pipeline_run_persists_every_stage_and_completes`), against
+  fakes/doubles.
+* **No CI configuration exists anywhere** (`.github/workflows/` is
+  empty/absent), despite a `git remote` (`github.com/lymakara-dev/
+  khmerdub-studio`) now existing — earlier project notes recording "no
+  remote" are stale.
+* `pytest-cov` is an installed dev dependency, wired to nothing.
+* No frontend E2E tooling exists (Vitest unit tests only).
+* `docs/benchmarks/` is an empty scaffolded directory.
+* Meaningful recovery/security ground is **already** covered:
+  `test_path_validation.py`, `test_retry_policy.py`,
+  `test_settings_registry.py`, queue-recovery assertions inside
+  `test_scheduler.py`/`test_queue_api.py`. Phase 20's
+  `StdlibResourceManager` (`backend/app/application/queue/
+  resource_manager.py`) already gates render capacity on real
+  `shutil.disk_usage` checks (`check_render_capacity`/`_check_disk`) —
+  a low-disk-space scenario test can drive this real mechanism, not
+  add new production code for it.
+
+The handbook's full scope is too large for one phase: curated-media
+benchmarking with human-graded AI quality scoring is an ongoing
+practice, not a one-time deliverable; full frontend E2E automation
+(Playwright against the real Electron app) is a standing tooling
+investment with real maintenance cost. Both are named explicitly as
+deferred below, not silently dropped — confirmed with the user one
+scope decision at a time during brainstorming, not decided
+unilaterally.
+
+---
+
+## Decision
+
+**Five scope calls**, each confirmed individually before design:
+
+1. **CI: in scope.** Stand up GitHub Actions now that a remote exists,
+   mirroring the existing local quality gates exactly.
+2. **Frontend E2E: deferred.** The existing full-pipeline backend
+   integration test plus the established per-phase-closure CDP
+   live-check technique already cover this at reasonable cost.
+3. **Coverage: measured AND enforced** as CI-failing gates at the
+   handbook's four layer thresholds, not just reported.
+4. **Curated benchmark dataset + human-graded AI validation:
+   deferred.** Needs real curated media this project doesn't have;
+   better suited to its own future initiative or Phase 25's manual QA
+   pass.
+5. **Stress/recovery/security: targeted scenario tests for named gaps
+   only**, not generic volume stress (e.g. "100 queued videos" has no
+   real value for a single-user desktop app).
+
+**WP-1 (backend + frontend): CI + coverage enforcement.** A new
+`.github/workflows/ci.yml`, triggered on push to `main` and on
+`pull_request`, runs two jobs mirroring the existing local quality
+gate exactly (same commands, no CI-only divergent recipe): backend
+(`uv sync` → `ruff check .` → `mypy` bare-invocation, the canonical
+`backend.app`-only scope → `pytest -q --cov=backend/app --cov-report=
+term-missing` → build check) and frontend (`npm ci` → `tsc -b` →
+`oxlint` → `npm test` → `npm run build` → `npm run build:electron`).
+Coverage.py's `fail_under` is not natively per-directory, so a new
+`scripts/check_coverage.py` reads coverage data by module prefix
+against `backend/app`'s real layout: `domain/` ≥ 90%, `application/` ≥
+85%, and `infrastructure/` + `providers/` + `workers/` + `api/` +
+`config/` (folded together — the handbook names exactly four layers,
+and everything outside domain/application/UI is an adapter or entry
+point) ≥ 75%. Frontend UI ≥ 70% uses Vitest's own built-in
+`coverage.thresholds` (new `@vitest/coverage-v8` dependency), no
+separate script needed.
+
+**WP-2 (backend only): targeted scenario tests.** Three new
+integration test modules, each against real scheduler/worker code with
+fakes only at the provider/filesystem boundary (this project's
+established testing style, not a new one): `test_process_restart_
+recovery.py` (a fresh scheduler instance against the same DB after a
+simulated process restart — real recovery-across-restart behavior,
+distinct from the existing in-process retry-policy unit tests);
+`test_low_disk_space.py` (drives `StdlibResourceManager.
+check_render_capacity`/`_check_disk` end-to-end through the real
+scheduler with a low-threshold resource manager); `test_provider_
+outage_recovery.py` (a fake provider failing N times then recovering,
+or failing permanently, asserting the existing retry policy and
+per-segment graceful-degrade postures from Phases 12/13/15 actually
+engage end-to-end through the scheduler).
+
+**WP-3 (docs + closure): coverage remediation, manual QA doc,
+closure.** Any layer missing its WP-1 threshold after WP-2 lands gets
+targeted backfill tests, capped: a miss that isn't cheaply fixable
+becomes a Low Priority TASKS.md follow-up rather than blocking
+closure — an untuned target must not hold the phase hostage. A new
+`docs/engineering/testing/manual-qa-checklist.md` converts handbook
+part 14's "Manual Testing"/"Release Checklist" prose into an actual
+reusable checklist. Standard closure: ROADMAP.md milestone flip,
+TASKS.md rewritten for Phase 22.
+
+---
+
+## Alternatives Considered
+
+* **Scenarios-first, CI-last WP ordering** — rejected: CI would be
+  configured only once against a stable final test count, but there
+  would be zero regression protection during the exact window new
+  scenario-test-writing mistakes are most likely (WP-2).
+* **One combined WP** for CI + coverage + scenario tests — rejected:
+  a much larger single diff to review, higher risk of an implementer
+  conflating unrelated concerns (CI/build config vs. new test logic).
+* **Full frontend E2E now** (Playwright driving the real Electron app)
+  — deferred, not rejected outright: real ongoing maintenance cost
+  (fixture videos, CI wiring, flakiness triage) the existing backend
+  integration test + CDP live-check technique don't have. Revisit if
+  a UI regression actually slips through that only E2E would catch.
+* **Curated benchmark dataset now** — deferred: open-ended, ongoing
+  practice requiring real curated media (short/long/noisy/multi-
+  speaker/invalid videos) this project doesn't have; forcing it into
+  one phase's checklist would produce a token gesture, not a real
+  benchmark process.
+* **Generic volume/load stress tests** (e.g. "100 queued videos") —
+  rejected: low value for a single-user desktop app; the targeted
+  scenario tests (WP-2) address the handbook gaps that actually matter
+  here.
+
+---
+
+## Migration
+
+None. No schema changes.
+
+---
+
+## Risks
+
+* Coverage thresholds are enforced from a first real measurement, not
+  a value tuned against this codebase's actual shape — WP-3's capped
+  remediation (Low Priority follow-up, not a closure blocker) is the
+  deliberate mitigation for a threshold that turns out miscalibrated.
+* Folding `providers/`/`workers/`/`api/`/`config/` into one
+  "infrastructure" coverage bucket means a well-covered subdirectory
+  can mask a poorly-covered one within the same bucket — accepted as
+  the simplest mapping onto the handbook's four named layers; revisit
+  with finer-grained buckets only if this masking actually hides a
+  real gap.
+* GitHub Actions minutes/secrets management is new operational surface
+  for a previously CI-less, solo, direct-to-main project — no secrets
+  are required for this phase's jobs (lint/test/build only, no deploy/
+  publish step), which keeps the new surface minimal.
+
+---
+
+## Related Documents
+
+14 Testing Strategy / 02 System Architecture / 04 Coding Standards
+
+ADR-0008 (the scheduler `test_full_pipeline_run_persists_every_stage_
+and_completes` integration test already exercises, and WP-2's scenario
+tests extend)
+
+ADR-0020 (the `StdlibResourceManager` disk-space gating WP-2's
+low-disk-space test drives end-to-end)
+
+`docs/superpowers/specs/2026-07-13-phase21-testing-qa-design.md` (the
+brainstorming spec this ADR formalizes)
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0021
+ADR-0022
 
 ...
 
