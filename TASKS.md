@@ -20,101 +20,124 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 20 — Performance Optimization**
+**Phase 21 — Testing & Quality Assurance**
 
 Status
 
-✅ Complete
+🟡 In Progress
 
 ---
 
 # Sprint Goal
 
-Close three real, verified performance gaps per **ADR-0020**: the
-scheduler's `GpuResourceManager` is a dead, permissive stub never
-wired into `scheduler.py` (only the render slot is resource-gated
-today; the AI slot is bounded by `queue_ai_concurrency` alone, with
-no GPU/VRAM awareness — a real risk now that Phase 19 exposed that
-setting to users with no upper bound); every provider's already-
-correct `shutdown()` is never called outside tests, so a loaded
-model stays resident for the backend's entire process lifetime
-instead of being released after a heavy stage; and `cache_entries`
-(Phase 4 schema, full repository scaffolding already built) still has
-no payload column, the exact gap ADR-0014 named and deferred to this
-phase. `torch` (already installed transitively via `pyannote.audio`)
-gives real VRAM querying at zero new dependency cost. The Phase 2
-`DashboardPage` placeholder — whose own description already promises
-"system health" — becomes the real home for the new metrics.
+Close a testing/tooling gap per **ADR-0021**, not add a new pipeline
+stage — the 9-stage pipeline has been fully real since Phase 18, and
+Phase 20 closed out performance work. This project has no CI (`.github/
+workflows/` was empty despite a real `git remote` now existing), no
+coverage measurement/enforcement, no frontend E2E tooling, and an
+empty `docs/benchmarks/`. Five scope calls (confirmed with the user
+one at a time during brainstorming, see `docs/superpowers/specs/
+2026-07-13-phase21-testing-qa-design.md`): CI is in scope now that a
+remote exists; frontend E2E (Playwright/real Electron) is deferred —
+the existing full-pipeline backend integration test plus the CDP
+live-check technique already cover this; coverage is measured AND
+enforced at the handbook's four layer thresholds, not just reported;
+a curated benchmark dataset with human-graded AI validation is
+deferred — open-ended ongoing practice, not a one-phase deliverable;
+stress/recovery/security gets targeted scenario tests for named gaps
+only (process-restart recovery, low-disk-space, provider outages),
+not generic volume stress.
 
 Definition of Done
 
-* `TorchGpuResourceManager` (`torch.cuda.mem_get_info()`-based,
-  permissive when CUDA/`torch` is unavailable, mirroring
-  `StdlibResourceManager`'s own posture) replaces
-  `AlwaysAvailableGpuResourceManager` and is wired into `scheduler.py`
-  to gate BOTH the AI slot (currently ungated) and the render slot
-  (currently CPU/RAM/disk-only).
-* Idle-timeout provider unloading: a provider's model is released
-  (via its existing `shutdown()`) after its category has had no stage
-  activity for a configurable idle window — no eager per-job unload
-  (that would reintroduce cold-load latency on the very next job).
-* `GET /system/metrics`: CPU/GPU/VRAM/RAM/disk/queue-throughput/
-  provider-latency snapshot (part 15's Monitoring list), built on the
-  same resource manager plus the existing queue-status query.
-* Additive Alembic migration: nullable `cache_entries.payload`. Cache
-  repository extended to store/retrieve payloads keyed by a checksum
-  of source text + provider/stage; wired into the translation stage
-  (and its in-stage refinement pass) to skip a duplicate LLM call for
-  an identical already-cached segment; respects the schema's existing
-  `expires_at` with a sane default TTL; cache hit/miss reported via a
-  `metadata_json` flag, mirroring `SpeakerDetectionWorker`'s
-  `"fallback"` convention.
-* Real Dashboard page (replacing the placeholder): recent projects /
-  queue activity / system health, consuming `/system/metrics` via a
-  new poll-based IPC data proxy (`backend:get-x` convention — no push
-  event, mirroring Phase 19's provider-health precedent).
+* `.github/workflows/ci.yml`: GitHub Actions CI on push to `main` and
+  on `pull_request`, mirroring the existing local backend/frontend
+  quality gates exactly.
+* Per-layer coverage enforced as a CI-failing gate: backend via a new
+  `scripts/check_coverage.py` (domain ≥90%, application ≥85%,
+  infrastructure+providers+workers+api+config ≥75%), frontend via
+  `@vitest/coverage-v8` thresholds on `src/**` (≥70%).
+* Three new backend integration test suites for handbook gaps not
+  already covered: process-restart recovery (drives the real,
+  previously zero-coverage `run_startup_recovery()`), low-disk-space
+  scheduling (drives the real Phase 20 `StdlibResourceManager` render-
+  slot gate), provider-outage retry recovery (drives the real
+  `RetryPolicy` end to end through the scheduler).
+* Any coverage bucket that misses its threshold after the above lands
+  gets targeted backfill, capped: a genuinely expensive-to-close gap
+  becomes a recorded Low Priority follow-up rather than blocking
+  closure.
+* A new `docs/engineering/testing/manual-qa-checklist.md`, converting
+  handbook part 14's Manual Testing/Release Checklist prose into an
+  actual reusable checklist.
 * Quality gates: backend `ruff` clean, `mypy` zero new errors,
   `pytest` all green; frontend `npm test`, `tsc -b`, both builds,
-  oxlint (pre-existing warning only).
-* Live check: CDP-driven pass over the real Dashboard page (real
-  metrics rendering) plus direct-component verification of the real
-  GPU-gated scheduling, idle-unload, and cache-hit paths (this dev
-  machine has a real CUDA GPU, so the real `TorchGpuResourceManager`
-  path can run for real, not just the permissive fallback).
+  oxlint (pre-existing warning only) — verified locally AND via the
+  new CI workflow actually running green on `main`.
 
 ---
 
 # Work Packages
 
-Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
+Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3. Full
+task-level detail (exact code, exact steps) lives in the implementation
+plan: `docs/superpowers/plans/2026-07-13-phase21-testing-qa.md`.
 
-## WP-1: Real resource monitoring, provider idle-unload, system metrics (backend) -- DONE (`e37a7b5`)
+## WP-1: CI + per-layer coverage enforcement (backend + frontend) -- DONE (`5b436db`)
 
-* [x] `TorchGpuResourceManager` (real `torch.cuda.mem_get_info()`
-  headroom check against a configured minimum-free-VRAM threshold;
-  permissive fallback when `torch`/CUDA is unavailable, logged once
-  like `StdlibResourceManager`'s own unavailable-metric warnings)
-  replacing `AlwaysAvailableGpuResourceManager`; wired into
-  `scheduler.py` to gate the AI slot (new) and the render slot
-  (extending the existing `ResourceManager.check_render_capacity()`
-  call site, implementer reports exact composition choice)
-* [x] Idle-timeout provider unloader: tracks last-activity time per
-  provider category, calls the category's provider `shutdown()` after
-  a configurable idle window with no stage activity (implementer
-  reports where this lives — e.g. a scheduler-tick hook or a small
-  dedicated component — and the default window)
-* [x] `GET /system/metrics`: CPU/RAM/disk (reuse
-  `StdlibResourceManager`'s existing checks/values), GPU/VRAM (reuse
-  the new `TorchGpuResourceManager`), queue throughput (reuse the
-  existing queue-status query), provider latency (implementer reports
-  source — e.g. tracked per-call timing, or derived from existing
-  progress/checkpoint timestamps)
-* [x] Tests: GPU-gated AI/render slot behavior (headroom present vs.
-  absent, permissive fallback when torch/CUDA unavailable), idle-
-  unload firing after the configured window and NOT firing before it,
-  metrics endpoint shape and each figure's source
+* [x] Backend coverage config: `pytest-cov` JSON reporting wired via
+  `[tool.coverage.run]`/`[tool.coverage.report]` in `pyproject.toml`
+* [x] `scripts/check_coverage.py`: reads `coverage.json`, sums into
+  domain/application/infrastructure buckets, enforces thresholds,
+  exit code 1 on any miss — 5 tests in
+  `backend/tests/unit/test_check_coverage_script.py`
+* [x] Frontend coverage: `@vitest/coverage-v8` installed, `src/**`
+  scoped 70% thresholds in `vitest.config.ts`, new `test:coverage`
+  script — measured coverage already clears all four metrics (90.3%
+  stmts / 82.4% branches / 90.2% funcs / 90.3% lines)
+* [x] `.github/workflows/ci.yml`: backend job (ruff, mypy, pytest+cov,
+  threshold check) + frontend job (tsc, oxlint, test+cov, both builds)
+* [x] Lead fix during review: `frontend/package-lock.json` was
+  gitignored and never committed, but the new `npm ci` CI step
+  requires a real lockfile on a fresh checkout — removed from
+  `.gitignore` and committed (also standard practice for an
+  application's reproducible installs regardless of CI)
+* [x] Quality gate (lead-independently-rerun in the worktree before
+  merge): `ruff check .` clean, `mypy` (bare) clean, `pytest -q` 586
+  passed (581 + 5 new), `npm test` 977/977, `tsc -b` clean, both
+  builds clean, oxlint pre-existing warning only
 
-## WP-2: Phrase cache (backend) -- DONE (`1211521`)
+## WP-2: Targeted scenario tests (backend) -- PENDING
+
+* [ ] `test_process_restart_recovery.py`: drives the real
+  `run_startup_recovery()` (already wired into `app.main`'s lifespan,
+  had zero test coverage before this phase) — resume-at-correct-stage,
+  all-checkpointed-but-still-running resolves to completed,
+  stale-stage-column correction, validating-with-no-checkpoints,
+  waiting/completed jobs untouched
+* [ ] `test_low_disk_space.py`: drives the real
+  `StdlibResourceManager.check_render_capacity()` render-slot gate
+  (ADR-0020) end to end through a real `Scheduler` — job stays waiting
+  under an impossible threshold, starts under a normal one
+* [ ] `test_provider_outage_recovery.py`: a `_FlakyWorker` test double
+  failing N times then recovering (or never recovering), driving the
+  real `RetryPolicy` end to end through the scheduler's requeue path —
+  completes within retry budget, fails permanently when exhausted
+
+## WP-3: Coverage remediation, manual QA doc -- PENDING
+
+* [ ] Coverage remediation pass against the full suite (existing tests
+  + WP-2's additions); any genuinely expensive gap recorded as Low
+  Priority rather than blocking closure
+* [ ] `docs/engineering/testing/manual-qa-checklist.md`: UI
+  responsiveness, accessibility, keyboard shortcuts, timeline/
+  translation review, settings, export wizard, smoke test, release
+  checklist
+
+(Phase closure — ROADMAP.md milestone flip, this file's next-sprint
+rewrite — is lead-only per standing governance, not a sub-agent task.)
+
+## WP-2 (historical, Phase 20): Phrase cache (backend) -- DONE (`1211521`)
 
 * [x] Alembic migration: nullable `cache_entries.payload` column
   (additive only, no backfill)
@@ -132,7 +155,7 @@ Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
   pattern), cache miss stores correctly, expiry is honored, a
   changed source text is a cache miss (checksum changes)
 
-## WP-3: Dashboard page + IPC (frontend/electron) -- DONE (`2237422`)
+## WP-3 (historical, Phase 20): Dashboard page + IPC (frontend/electron) -- DONE (`2237422`)
 
 * [x] IPC: a `backend:get-system-metrics`-style data proxy (or
   reuses `backend:get-x` naming convention, implementer reports exact
@@ -148,6 +171,19 @@ Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3.
 
 # Low Priority
 
+* [ ] (Phase 21, ADR-0021) Frontend E2E via Playwright against the real
+  Electron app — deliberately deferred, not built: the existing
+  backend full-pipeline integration test plus the established
+  per-phase-closure CDP live-check technique cover this at reasonable
+  cost today. Revisit only if a UI regression actually slips through
+  that only real E2E automation would have caught.
+* [ ] (Phase 21, ADR-0021) Curated benchmark media dataset + human-
+  graded AI output quality validation (translation quality, speaker
+  separation, voice/timing) per handbook part 14 — deliberately
+  deferred: open-ended ongoing practice requiring real curated media
+  this project doesn't have, not a one-phase checklist item. Revisit
+  as its own initiative, or fold into Phase 25 (Release Candidate)'s
+  manual QA pass.
 * [x] Fix the pre-existing mypy --strict errors (18 in 6 files, unchanged
   since Phase 14 — Phase 15 introduced zero new ones — up from 16 at
   Phase 10 WP-1, up from 10 at Phase 7 WP-1) in
