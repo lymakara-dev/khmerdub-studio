@@ -196,11 +196,21 @@ def test_job_completes_after_provider_outage_resolves_within_retry_budget(
         async def body() -> None:
             await scheduler.wake()
 
+            # NOT DB-status polling: `Scheduler._mark_failed` writes
+            # `status='failed'` to the DB *before* `_finish_failed` decides
+            # whether to auto-requeue it (a separate, later `_requeue`
+            # call) — a retryable attempt's failure is therefore
+            # transiently visible as `status='failed'` in the DB before it
+            # flips back to `waiting` moments later. Polling
+            # `_get_job(job_id).status` can observe that transient window
+            # and wrongly conclude the job has settled (caught via a
+            # reproduced flake: `final.status` came back `'waiting'`
+            # instead of `'completed'`/`'failed'` on an intermittent
+            # rerun). `job.completed` is published exactly once, only from
+            # the true terminal success path (`_finish_completed`), so
+            # settling on that event is race-free.
             async def _settled() -> bool:
-                return _get_job(job_id).status in (
-                    JobStatus.COMPLETED.value,
-                    JobStatus.FAILED.value,
-                )
+                return any(event.name == "job.completed" for event in events)
 
             # Retries requeue to `waiting`, which does not by itself wake
             # the scheduler again from a test's perspective (the scheduler
@@ -241,14 +251,26 @@ def test_job_fails_permanently_when_provider_outage_exceeds_retry_budget(
         Stage.TRANSLATION, fail_count=100, error_code="PROVIDER_UNAVAILABLE"
     )
     registry = _registry_with(worker)
-    scheduler, events = _make_scheduler(registry, max_retries=2)
+    max_retries = 2
+    scheduler, events = _make_scheduler(registry, max_retries=max_retries)
 
     async def scenario() -> None:
         async def body() -> None:
             await scheduler.wake()
 
+            # NOT DB-status polling — see the sibling test's `_settled`
+            # comment: `status == 'failed'` is ambiguous between a
+            # retryable attempt's transient pre-requeue window and the
+            # true final exhausted-retries failure, and both look
+            # identical to a single DB read at `retry_count == max_
+            # retries`. The exhausted-retries `job.failed` event is
+            # unambiguous: it is the (max_retries + 1)-th such event, and
+            # by construction no `_requeue` call ever follows it (`Retry
+            # Policy.decide` reports `should_retry=False`), so nothing
+            # further will change the job's row afterward.
             async def _settled() -> bool:
-                return _get_job(job_id).status == JobStatus.FAILED.value
+                failed_count = sum(1 for event in events if event.name == "job.failed")
+                return failed_count >= max_retries + 1
 
             async def _poll_and_nudge() -> None:
                 while not await _settled():
