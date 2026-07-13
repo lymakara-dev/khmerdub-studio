@@ -17,7 +17,6 @@ venv/
 node_modules/
 npm-debug.log*
 pnpm-lock.yaml
-package-lock.json
 
 # Electron
 dist/
@@ -43,6 +42,9 @@ Thumbs.db
 *.sqlite
 *.sqlite3
 .coverage
+coverage.json
+htmlcov/
+frontend/coverage/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
