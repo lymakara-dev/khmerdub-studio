@@ -133,6 +133,26 @@ plan: `docs/superpowers/plans/2026-07-13-phase21-testing-qa.md`.
 * [x] Quality gate (lead-independently-rerun in the worktree before
   merge): `ruff check .` clean, `mypy` (bare) clean, `pytest -q` 595
   passed (586 + 9 new)
+* [x] **Lead fix post-merge (`5064e9e`)**: `test_provider_outage_
+  recovery.py`'s two tests polled `Job.status` to detect settlement, but
+  `Scheduler._mark_failed()` writes `status='failed'` to the DB *before*
+  `_finish_failed()` decides whether to auto-requeue it — a retryable
+  attempt's failure is transiently visible as `'failed'` before flipping
+  back to `'waiting'`. Polling could observe that window and conclude
+  the job had settled prematurely (reproduced directly: ~1 in 5 runs of
+  the "completes" test failed with `final.status == 'waiting'`). Fixed
+  by settling on the event stream instead: the "completes" test waits
+  for the unambiguous `job.completed` event; the "fails permanently"
+  test waits for the `(max_retries + 1)`-th `job.failed` event (by
+  construction, no `_requeue` ever follows it). Verified with 20
+  consecutive clean runs post-fix plus a full 595/595 suite pass. A
+  WP-3 dispatch caught this by stalling on it before the lead could
+  independently reproduce and fix it — **discovered by the flake
+  surfacing during WP-3's own full-suite run, not by WP-2's own review
+  cycle**, worth remembering: async/event-driven scheduler tests that
+  poll DB status for "settlement" need to check for an unambiguous
+  terminal *event*, not an intermediate status value that a later
+  step may still overwrite.
 
 ## WP-3: Coverage remediation, manual QA doc -- PENDING
 
