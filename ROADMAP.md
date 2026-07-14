@@ -45,7 +45,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 18    | Export                         | ✅ Complete    |
 | 19    | Settings & Provider Management | ✅ Complete    |
 | 20    | Performance Optimization       | ✅ Complete    |
-| 21    | Testing & Quality Assurance    | ⬜ Not Started |
+| 21    | Testing & Quality Assurance    | ✅ Complete    |
 | 22    | Plugin System                  | ⬜ Not Started |
 | 23    | Packaging & Auto Update        | ⬜ Not Started |
 | 24    | Documentation Finalization     | ⬜ Not Started |
@@ -57,13 +57,15 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 21 — Testing & Quality Assurance**
+**Phase 22 — Plugin System**
 
 Status
 
 ⬜ Not Started
 
-The active implementation tasks for this phase are tracked in `TASKS.md`.
+Phase 21 (Testing & Quality Assurance) is complete. Phase 22 is not yet
+planned. The active implementation tasks for the current phase are
+tracked in `TASKS.md`.
 
 (Phase 18 — Export was inserted on 2026-07-10 by user decision, resolving
 the gap ADR-0016 surfaced: the original v2.0 table had no Export phase.
@@ -427,6 +429,22 @@ Deliverables
 * Quality gates: backend `ruff` clean, canonical `mypy` (`backend.app`-scoped) zero new errors, `pytest` 581 passed (up from 554); frontend `npm test` 977/977 passed (up from 955), `tsc -b` clean, Vite + Electron builds, oxlint clean (pre-existing warning only), zero jest-dom matchers.
 * Live check: CDP-driven pass through the real running app (fresh `build:electron`, `KHMERDUB_PORT=8016`) — a real sidebar click navigated to the Dashboard page, which rendered genuine data across all three panels: recent projects from the real database, real queue-status counts matching the Queue page, and real system health (CPU load 19% via `os.getloadavg()`, RAM/disk free via the stdlib checks, and genuine GPU/VRAM figures — 7.5 GB free of 7.6 GB — from this machine's real RTX 4070 via `torch.cuda.mem_get_info()`), plus real provider-latency rows derived from this database's own prior live-check history. A direct-component script separately confirmed `ProviderIdleUnloader` against a REAL (not fake-double) `FasterWhisperProvider` instance correctly withholds `shutdown()` within the idle window and calls it cleanly once the window elapses, and re-confirmed `TorchGpuResourceManager`'s real hardware query and threshold gating outside the HTTP/UI layer.
 
+## Phase 21 — Testing & Quality Assurance
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* **GitHub Actions CI (ADR-0021 WP-1).** `.github/workflows/ci.yml`, triggered on push to `main` and on `pull_request`, mirrors the existing local backend/frontend quality gates exactly — this project had no CI at all before this phase, despite a real `git remote` existing. Backend job: `ruff`, canonical bare `mypy`, `pytest` with coverage, then a new `scripts/check_coverage.py` gate. Frontend job: `tsc -b`, `oxlint`, `vitest` with coverage, both builds.
+* **Per-layer coverage enforcement, measured AND enforced as a CI-failing gate, not just reported.** Backend buckets (domain ≥90%/application ≥85%/infrastructure ≥75%, the latter folding `providers`/`workers`/`api`/`config` together) computed from `coverage.py`'s JSON report by `scripts/check_coverage.py`; frontend `src/**` ≥70% on all four Vitest-v8 metrics via `vitest.config.ts`'s built-in thresholds. Real measured coverage cleared every threshold with margin on the first check: backend domain 100%, application 95.0%, infrastructure 95.3%; frontend 90.3% lines/82.4% branches/90.2% functions/90.3% statements.
+* **Three targeted scenario test suites (ADR-0021 WP-2) for handbook part 14 gaps not already covered**, all driving already-real production code rather than adding new production logic: `test_process_restart_recovery.py` covers `run_startup_recovery()` (wired into `app.main`'s lifespan since an earlier phase, but had zero test coverage anywhere before this phase); `test_low_disk_space.py` drives `StdlibResourceManager`'s real render-slot disk-space gate (ADR-0020) end to end through a real `Scheduler`; `test_provider_outage_recovery.py` drives `RetryPolicy`'s real classification/requeue path end to end through the scheduler with a local `_FlakyWorker` test double. No production bugs found in any of the three targets.
+* **A real, reproducible test flake found and fixed post-merge**: the two provider-outage tests polled `Job.status` to detect "settlement," but `Scheduler._mark_failed()` writes `status='failed'` to the DB *before* `_finish_failed()` decides whether to auto-requeue a retryable attempt — a transient window a poll could observe and mistake for terminal. Reproduced directly (~1 in 5 runs failed), fixed by settling on the event stream instead (the unambiguous `job.completed` event, or the `(max_retries + 1)`-th `job.failed` event), verified with 20 consecutive clean runs plus full-suite reruns.
+* **A manual QA checklist** (`docs/engineering/testing/manual-qa-checklist.md`, 21 items), converting handbook part 14's Manual Testing/Release Checklist prose into an actual reusable checklist for future phase closures and the eventual Phase 25 release gate.
+* Deliberately deferred, not built (confirmed with the user during brainstorming, recorded in ADR-0021 and TASKS.md Low Priority): frontend E2E automation via Playwright against the real Electron app, and a curated benchmark media dataset with human-graded AI output quality validation — both open-ended, ongoing investments better suited to their own initiative than a single phase's checklist.
+* Quality gates: backend `ruff` clean, canonical `mypy` (`backend.app`-scoped) zero new errors, `pytest` 595 passed (up from 581); frontend `npm test` 977/977 passed, `tsc -b` clean, Vite + Electron builds, oxlint clean (pre-existing warning only) — verified locally AND via the new CI workflow itself.
+
 ---
 
 # Phase Completion Rules
@@ -457,7 +475,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 21 — Testing & Quality Assurance**
+**Phase 22 — Plugin System**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 

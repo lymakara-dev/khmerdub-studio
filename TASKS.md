@@ -24,7 +24,7 @@ AI coding agents should update this document as work progresses.
 
 Status
 
-🟡 In Progress
+✅ Complete
 
 ---
 
@@ -154,15 +154,22 @@ plan: `docs/superpowers/plans/2026-07-13-phase21-testing-qa.md`.
   terminal *event*, not an intermediate status value that a later
   step may still overwrite.
 
-## WP-3: Coverage remediation, manual QA doc -- PENDING
+## WP-3: Coverage remediation, manual QA doc -- DONE (`178be2d`)
 
-* [ ] Coverage remediation pass against the full suite (existing tests
-  + WP-2's additions); any genuinely expensive gap recorded as Low
-  Priority rather than blocking closure
-* [ ] `docs/engineering/testing/manual-qa-checklist.md`: UI
+* [x] Coverage remediation pass: no remediation needed, every layer
+  cleared its threshold with real margin on the first measurement —
+  backend domain 100% (90% threshold), application 95.0% (85%),
+  infrastructure 95.3% (75%); frontend `src/**` 90.3% lines / 82.4%
+  branches / 90.2% functions / 90.3% statements (70% threshold, all
+  four metrics). No Low Priority coverage follow-up to record.
+* [x] `docs/engineering/testing/manual-qa-checklist.md`: UI
   responsiveness, accessibility, keyboard shortcuts, timeline/
   translation review, settings, export wizard, smoke test, release
-  checklist
+  checklist (21 checklist items)
+* [x] Quality gate (lead-independently-rerun in the worktree before
+  merge, twice for the full suite given WP-2's earlier flake history):
+  `ruff check .` clean, `mypy` (bare) clean, `pytest -q` 595/595 both
+  runs, frontend `npx vitest run --coverage` 977/977
 
 (Phase closure — ROADMAP.md milestone flip, this file's next-sprint
 rewrite — is lead-only per standing governance, not a sub-agent task.)
@@ -468,6 +475,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 18 — Export (WP-1 → WP-3: ExportWorker completing all nine pipeline stages + render.completed, user export API with per-artifact partial success, ExportPage + ninth bridge event; ADR-0018; 517 backend + 825 frontend tests; direct check produced six real-Khmer subtitle files and all seven validated export artifacts in a real folder; CDP live check verified the export IPC surface and page end to end)
 * [x] Phase 19 — Settings & Provider Management (WP-1 → WP-3: whitelisted typed settings registry + startup overrides, provider management API structurally proven not to load models, six-tab Settings page with live theme apply; ADR-0019; 554 backend + 955 frontend tests; CDP live check changed a real setting and verified the DB row + restart note, tested a real provider's health check, and flipped the `dark` class live via the theme picker)
 * [x] Phase 20 — Performance Optimization (WP-1 → WP-3: real GPU/VRAM-aware scheduling + provider idle-unload + `GET /system/metrics`, phrase cache for the translation stage, real Dashboard page with a poll-based system health panel; ADR-0020; 581 backend + 977 frontend tests; CDP live check navigated to the real Dashboard via a sidebar click and rendered genuine CPU/RAM/disk/GPU-VRAM/queue/provider-latency data from this machine's real RTX 4070; direct-component check confirmed idle-unload against a real, non-fake provider instance)
+* [x] Phase 21 — Testing & Quality Assurance (WP-1 → WP-3: GitHub Actions CI mirroring the local quality gates + per-layer coverage enforcement via `scripts/check_coverage.py`/Vitest thresholds, three targeted scenario test suites for previously-uncovered production code (`run_startup_recovery()`, the render-slot disk-space gate, `RetryPolicy`'s requeue path), coverage remediation (none needed, every bucket cleared its threshold) + a 21-item manual QA checklist; ADR-0021; 595 backend + 977 frontend tests; a real, reproducible test flake found post-merge in the provider-outage tests — DB-status polling observed a transient pre-requeue state — reproduced directly and fixed by settling on the event stream instead, verified with 20 clean reruns; frontend E2E and a curated benchmark dataset deliberately deferred, recorded in Low Priority)
 
 ---
 
@@ -2956,6 +2964,92 @@ Phase 20 notes:
   panel (WP-3). 581 backend / 977 frontend tests. ROADMAP.md and this
   file's Progress/Current-Phase sections updated; Phase 21 (Testing &
   Quality Assurance) is next, not yet planned.
+* **Phase 21 planning.** Brainstormed (not assumed) five scope calls
+  before writing ADR-0021, each confirmed with the user individually:
+  CI in scope now that a `git remote` exists (contradicting stale
+  earlier project notes that said there was none); frontend E2E
+  (Playwright/real Electron) deferred; coverage measured AND enforced
+  as CI-failing gates, not just reported; a curated benchmark media
+  dataset with human-graded AI validation deferred; targeted scenario
+  tests for named handbook gaps only, not generic volume stress. A
+  reality check performed before scoping found this project had NO CI
+  at all (`.github/workflows/` empty), `pytest-cov` installed but
+  unwired, no frontend E2E tooling, and an empty `docs/benchmarks/` —
+  but real, meaningful recovery/security ground already covered by
+  existing tests. Repo hygiene fixed first, unrelated to the phase
+  itself: an earlier "init" commit had accidentally tracked `.obsidian/`
+  vault config and ~25 real generated pipeline media files under
+  `backend/data/media/` (this repo doubles as an Obsidian vault) —
+  untracked (kept on disk) and two empty stray stub docs deleted.
+* **WP-1 (CI + coverage enforcement) reviewed and merged (`5b436db`).**
+  `.github/workflows/ci.yml` mirrors the local quality gates exactly;
+  `scripts/check_coverage.py` sums `coverage.py`'s JSON report into the
+  three backend layer buckets; `@vitest/coverage-v8` adds frontend
+  `src/**` thresholds. Lead fix during review:
+  `frontend/package-lock.json` was gitignored and never committed, but
+  the new `npm ci` CI step requires a real lockfile on a fresh
+  checkout — committed it (also standard practice for an application's
+  reproducible installs regardless of CI). 586 backend / 977 frontend
+  tests.
+* **WP-2 (targeted scenario tests) reviewed and merged (`d332eb8`),
+  fixed post-merge (`5064e9e`).** Three new integration test suites
+  drove already-real production code with zero or thin prior coverage:
+  `run_startup_recovery()` (wired into `app.main`'s lifespan, had zero
+  test coverage anywhere before this phase — confirmed by repo-wide
+  grep, not assumed), `StdlibResourceManager`'s real render-slot
+  disk-space gate (ADR-0020), and `RetryPolicy`'s real requeue path via
+  a local `_FlakyWorker` double. No production bugs found in any of the
+  three targets; one test assertion in the implementation plan's own
+  draft was wrong and caught before it was ever run (`checkpoint_
+  corrections` reports the checkpoint-resolved *resume* stage, not the
+  last-completed stage name — verified directly against `recovery.py`'s
+  `_resolve_resume_index`).
+  **A genuinely reproducible race condition surfaced afterward**: a
+  second sub-agent dispatch (WP-3) stalled after hitting an intermittent
+  failure in the just-merged provider-outage tests. Rather than accept
+  the stall's own confused self-report, the lead reproduced it directly
+  in a fresh worktree — ~1 in 5 runs of one test failed with
+  `final.status == 'waiting'` instead of `'completed'`. Root cause:
+  `Scheduler._mark_failed()` writes `status='failed'` to the DB
+  *before* `_finish_failed()` decides whether to auto-requeue a
+  retryable attempt, so a test polling `Job.status` for "settlement"
+  can observe that transient pre-requeue window and read a stale value
+  moments later. Fixed by settling on the event stream instead (the
+  unambiguous `job.completed` event, or the `(max_retries + 1)`-th
+  `job.failed` event — by construction, nothing ever writes to the job
+  again after that specific event). Verified with 20 consecutive clean
+  runs plus full-suite reruns before committing directly to `main`
+  (this bug was in already-merged code, not new work, so a further
+  sub-agent dispatch round-trip wasn't warranted — same precedent as
+  Phase 20 WP-1's lead-added integration tests). **Lesson for future
+  async/event-driven scheduler tests: settle on an unambiguous terminal
+  *event*, never an intermediate DB status value a later step may still
+  overwrite** — this is the kind of race a single passing test run
+  cannot rule out; it needs either event-based settling or many repeat
+  runs to have any chance of surfacing.
+* **WP-3 (coverage remediation, manual QA doc) reviewed and merged
+  (`178be2d`).** No coverage remediation needed — every layer cleared
+  its threshold with real margin on the first measurement: backend
+  domain 100%, application 95.0%, infrastructure 95.3%; frontend
+  `src/**` 90.3% lines / 82.4% branches / 90.2% functions / 90.3%
+  statements. `docs/engineering/testing/manual-qa-checklist.md` (21
+  items) converts handbook part 14's Manual Testing/Release Checklist
+  prose into an actual reusable checklist. 595 backend / 977 frontend
+  tests, both full-suite reruns clean (run twice given WP-2's flake
+  history).
+* **Phase 21 closed.** All three work packages shipped and reviewed;
+  one real post-merge bug (a test race condition, not a production
+  bug) found, reproduced, fixed, and verified. No CDP live check this
+  phase — nothing user-facing changed (this was CI/tooling/test work,
+  not a UI or pipeline-stage feature); the new CI workflow going green
+  on `main` plus the full local quality gate (595 backend / 977
+  frontend tests) is this phase's own verification. Frontend E2E
+  automation and a curated benchmark media dataset remain deliberately
+  deferred (ADR-0021, TASKS.md Low Priority) — the MMS-TTS
+  CC-BY-NC-4.0 non-commercial license constraint still MUST resurface
+  before any commercial-release decision (recorded since Phase 13).
+  ROADMAP.md and this file's Progress/Current-Phase sections updated;
+  Phase 22 (Plugin System) is next, not yet planned.
 
 Do not store permanent documentation here.
 
@@ -2963,10 +3057,10 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 21 — Testing & Quality Assurance** (per `ROADMAP.md`,
-post-insertion numbering)
+**Phase 22 — Plugin System** (per `ROADMAP.md`, post-insertion
+numbering)
 
-Phase 20 is complete. Phase 21 is not yet planned.
+Phase 21 is complete. Phase 22 is not yet planned.
 
 ---
 
