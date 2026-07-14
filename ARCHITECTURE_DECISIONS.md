@@ -3539,9 +3539,16 @@ user via `AskUserQuestion`, one at a time, before this ADR was written.
    discovered, validated plugin does not automatically replace a
    built-in provider — only plugins named in the new whitelisted
    `enabled_plugins` setting (`requires_restart=True`) actually get
-   registered. Zero plugins present or enabled leaves today's
-   behavior byte-for-byte unchanged. Two enabled plugins targeting the
-   same category is a hard startup configuration error, not a silent
+   registered. The field is `str = ""` (comma-separated plugin names),
+   not `tuple[str, ...]`: `settings_registry.py`'s
+   `validate_value`/`serialize_value`/`registered_type_name` (Phase
+   19) only support `bool | int | str` fields, and widening that
+   whitelist mechanism to a fourth type is out of this phase's scope —
+   caught during plan-writing, not assumed. A `parse_enabled_plugins()`
+   helper splits/strips/dedupes-empty at every consumption site. Zero
+   plugins present or enabled leaves today's behavior byte-for-byte
+   unchanged. Two enabled plugins targeting the same category is a
+   hard startup configuration error, not a silent
    pick.
 6. **Manifest format: TOML, `"module:ClassName"` entry_point.**
    Matches this repo's existing Python-ecosystem convention
@@ -3600,7 +3607,7 @@ existing `run_startup_recovery()` call.
 
 ## Migration
 
-None. No schema changes. `Settings.enabled_plugins` defaults to `()`,
+None. No schema changes. `Settings.enabled_plugins` defaults to `""`,
 so existing deployments/tests see no behavior change until a plugin is
 both dropped in and explicitly enabled.
 

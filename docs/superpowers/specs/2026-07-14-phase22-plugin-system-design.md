@@ -103,14 +103,22 @@ backend-only precedent) — visibility is a single new read endpoint.
   `default_provider_registry()` gains a resolution step: build
   `enabled_by_category: dict[ProviderCategory, DiscoveredPlugin]` from
   `default_discover_plugins()` filtered to `status="loaded"` and
-  `manifest.name in settings.enabled_plugins`; raise
+  `manifest.name in parse_enabled_plugins(settings.enabled_plugins)`;
+  raise
   `PluginConfigurationError` (new, same file) if any category maps to
   more than one enabled plugin; otherwise substitute the plugin's
   instantiated `provider_class` for that category's hardcoded
   registration.
 
 - **`backend/app/config/settings.py`** (modified) — new
-  `enabled_plugins: tuple[str, ...] = ()` field.
+  `enabled_plugins: str = ""` field — a comma-separated list of plugin
+  names, not a `tuple[str, ...]`: `settings_registry.py`'s
+  `validate_value`/`serialize_value`/`registered_type_name` (Phase 19)
+  only support `bool | int | str` fields, and widening that whitelist
+  mechanism to a fourth type is out of this phase's scope. Parsed via
+  a small `parse_enabled_plugins(raw: str) -> tuple[str, ...]` helper
+  (splits on `,`, strips whitespace, drops empties) called at every
+  consumption site.
 
 - **`backend/app/config/settings_registry.py`** (modified) — new
   `RegisteredSetting(key="enabled_plugins", requires_restart=True)`
@@ -135,7 +143,7 @@ backend-only precedent) — visibility is a single new read endpoint.
 **Boot:** lifespan → `default_discover_plugins()` scans `plugins/`,
 producing the full discovered list (loaded + failed, cached for the
 process lifetime) → ambiguous-category check against
-`settings.enabled_plugins`; a real conflict raises
+`parse_enabled_plugins(settings.enabled_plugins)`; a real conflict raises
 `PluginConfigurationError` and the app refuses to start — this is the
 one case that is *not* skip-and-continue, because it's a user-fixable
 configuration contradiction, not a flaky third-party plugin. Per-plugin
