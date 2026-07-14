@@ -25,6 +25,19 @@ rendering a dubbed export, as a batch-first, resumable pipeline.
 
 See `ROADMAP.md` for the full phase-by-phase history.
 
+## Screenshots
+
+Captured from a real end-to-end run of the app: a short phone clip
+imported, transcribed, diarized, translated to Khmer, dubbed, aligned,
+rendered, and exported — all through the actual queue and UI, no mocked
+data.
+
+| | |
+|---|---|
+| ![Dashboard](docs/screenshots/01-dashboard.png) Dashboard — recent projects, queue activity, system health | ![Video import](docs/screenshots/03-videos-imported.png) Import a video and queue it for processing |
+| ![Queue processing](docs/screenshots/04-queue-running.png) Queue — live per-stage progress for a running job | ![Translation review](docs/screenshots/05-timeline-translation-review.png) Timeline — review/correct the Khmer translation against the waveform |
+| ![Export](docs/screenshots/06-export.png) Export — pick deliverables (video/audio/subtitle formats) and a destination | ![Provider health](docs/screenshots/08-settings-providers.png) Settings — registered provider status (Whisper, Pyannote, Ollama, MMS-TTS) |
+
 ## Install
 
 ### Packaged (Linux AppImage)
