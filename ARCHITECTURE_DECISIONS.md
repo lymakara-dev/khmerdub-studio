@@ -3865,11 +3865,138 @@ brainstorming spec this ADR formalizes)
 
 ---
 
+# ADR-0024
+
+Title
+
+Project License: PolyForm Noncommercial 1.0.0
+
+Date
+
+2026-07-14
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+`README.md` was empty and no `LICENSE` file existed anywhere in the
+repository going into Phase 24 (Documentation Finalization) — the
+project had no stated license at all. Meanwhile the bundled default
+Khmer TTS provider, MMS-TTS (`facebook/mms-tts-khm`), is separately
+licensed CC-BY-NC-4.0 (noncommercial only) — a known constraint
+recorded since Phase 13 (ADR-0015) that "MUST resurface before any
+commercial-release decision." A permissive license (MIT/Apache-2.0) on
+the project's own code would be misleading while that dependency makes
+commercial use unrealistic today without a provider swap. Creative
+Commons licenses, including CC-BY-NC-4.0 itself, are explicitly not
+recommended by Creative Commons for software — they lack
+patent/source-code-specific terms that a license actually applied to
+code needs.
+
+A brainstorming pass (`docs/superpowers/specs/2026-07-14-
+phase24-documentation-finalization-design.md`) resolved this via two
+`AskUserQuestion` scope calls: the noncommercial-vs-permissive-vs-defer
+choice, then the specific license text.
+
+---
+
+## Decision
+
+**Project license: PolyForm Noncommercial License 1.0.0**, applied to
+KhmerDub Studio's own source code (`LICENSE`, repo root). Chosen over:
+
+1. **CC-BY-NC-4.0** (matching MMS-TTS's own license exactly) — rejected
+   despite the simpler "same license end to end" mental model, because
+   Creative Commons licenses are not designed for software.
+2. **A permissive license (MIT/Apache-2.0)** — rejected as misleading:
+   the application cannot realistically be used commercially today
+   because its default TTS provider is noncommercial-only, and a
+   permissive license on the wrapping code would obscure that.
+3. **No LICENSE file, defer the decision** — rejected: the project
+   already has a real, current constraint (MMS-TTS); documenting it
+   honestly now, with a real license artifact, is more accurate than
+   leaving the repository unlicensed.
+
+PolyForm Noncommercial 1.0.0 is purpose-built for source code with a
+noncommercial restriction (used by real projects, e.g. Sentry, for
+comparable situations), giving KhmerDub Studio's own license terms that
+actually address code distribution, patent grants, and modification
+rights — none of which CC-BY-NC-4.0 addresses.
+
+This decision governs the project's own code only. It does not change
+MMS-TTS's own license, and does not resolve the underlying
+commercial-release question — that determination (whether to keep
+MMS-TTS, replace it with a commercially-licensed TTS provider, or
+otherwise) remains deferred, as recorded since ADR-0015, and must still
+be revisited explicitly before any commercial release. `README.md`'s
+License section makes this constraint visible to anyone landing on the
+repository, rather than leaving it buried in ADR history alone.
+
+---
+
+## Alternatives Considered
+
+* **CC-BY-NC-4.0** — rejected; not designed for software (Creative
+  Commons' own guidance), despite matching the MMS-TTS dependency's
+  license.
+* **MIT / Apache-2.0** — rejected; would misrepresent the project's
+  actual current usability given the MMS-TTS constraint.
+* **Deferring licensing entirely (no LICENSE file)** — rejected; an
+  unlicensed public repository defaults to "all rights reserved" under
+  most jurisdictions' copyright law, which is a worse default than an
+  explicit noncommercial grant for a project whose stated goal (per
+  `docs/engineering/01-project-vision.md`) includes serving YouTube
+  creators, educators, and NGOs who need to know their usage rights
+  before adopting the tool.
+
+---
+
+## Migration
+
+None. No code changes, no schema changes. Adds `LICENSE` at the repo
+root and a License section to `README.md`; does not alter any existing
+file's license status retroactively (this ADR documents the project's
+first stated license, not a change from a prior one).
+
+---
+
+## Risks
+
+* PolyForm Noncommercial 1.0.0 is a less widely recognized license than
+  MIT/Apache-2.0/GPL — some contributors or downstream users may need
+  to read the actual terms rather than recognize the name instantly.
+  Accepted: `README.md` links directly to the license text and states
+  the constraint in plain language alongside the license name.
+* This ADR does not resolve the MMS-TTS commercial-license question —
+  it only gives the project's own code a license consistent with
+  today's reality. The actual "can this ship commercially" decision
+  remains open and must be revisited explicitly (tracked since
+  ADR-0015, reaffirmed here) before any commercial release.
+
+---
+
+## Related Documents
+
+ADR-0015 (the MMS-TTS CC-BY-NC-4.0 constraint this decision responds
+to)
+
+`docs/superpowers/specs/2026-07-14-phase24-documentation-finalization-design.md`
+(the brainstorming spec this ADR formalizes)
+
+`README.md` (surfaces this license and the MMS-TTS constraint to any
+reader of the repository)
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0024
+ADR-0025
 
 ...
 
