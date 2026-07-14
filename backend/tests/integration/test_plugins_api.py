@@ -94,3 +94,90 @@ async def test_startup_raises_on_conflicting_enabled_plugins(tmp_path: Path) -> 
     with pytest.raises(PluginConfigurationError):
         async with _client(settings):
             pass
+
+
+@pytest.mark.anyio
+async def test_list_plugins_reports_a_loaded_and_enabled_plugin(tmp_path: Path) -> None:
+    plugins_dir = tmp_path / "plugins"
+    _write_translation_plugin(
+        plugins_dir, "fixture-translator", "FixtureTranslationProvider"
+    )
+    settings = Settings(
+        environment="test",
+        log_directory=tmp_path / "logs",
+        data_directory=tmp_path,
+        enabled_plugins="fixture-translator",
+    )
+
+    async with _client(settings) as client:
+        response = await client.get("/api/v1/plugins")
+
+    assert response.status_code == 200
+    body = response.json()["data"]
+    assert len(body) == 1
+    assert body[0]["name"] == "fixture-translator"
+    assert body[0]["provider_type"] == "translation"
+    assert body[0]["status"] == "loaded"
+    assert body[0]["enabled"] is True
+    assert body[0]["error"] is None
+
+
+@pytest.mark.anyio
+async def test_list_plugins_reports_a_loaded_but_disabled_plugin(
+    tmp_path: Path,
+) -> None:
+    plugins_dir = tmp_path / "plugins"
+    _write_translation_plugin(
+        plugins_dir, "fixture-translator", "FixtureTranslationProvider"
+    )
+    settings = Settings(
+        environment="test",
+        log_directory=tmp_path / "logs",
+        data_directory=tmp_path,
+        enabled_plugins="",
+    )
+
+    async with _client(settings) as client:
+        response = await client.get("/api/v1/plugins")
+
+    body = response.json()["data"]
+    assert body[0]["status"] == "disabled"
+    assert body[0]["enabled"] is False
+
+
+@pytest.mark.anyio
+async def test_list_plugins_reports_a_failed_plugin_with_its_reason(
+    tmp_path: Path,
+) -> None:
+    plugins_dir = tmp_path / "plugins"
+    plugin_dir = plugins_dir / "bad-manifest"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "manifest.toml").write_text("not [ valid toml", encoding="utf-8")
+    settings = Settings(
+        environment="test",
+        log_directory=tmp_path / "logs",
+        data_directory=tmp_path,
+    )
+
+    async with _client(settings) as client:
+        response = await client.get("/api/v1/plugins")
+
+    body = response.json()["data"]
+    assert body[0]["name"] == "bad-manifest"
+    assert body[0]["status"] == "failed"
+    assert body[0]["provider_type"] is None
+    assert body[0]["error"] is not None
+
+
+@pytest.mark.anyio
+async def test_list_plugins_returns_empty_list_when_no_plugins_directory(
+    tmp_path: Path,
+) -> None:
+    settings = Settings(
+        environment="test", log_directory=tmp_path / "logs", data_directory=tmp_path
+    )
+
+    async with _client(settings) as client:
+        response = await client.get("/api/v1/plugins")
+
+    assert response.json()["data"] == []
