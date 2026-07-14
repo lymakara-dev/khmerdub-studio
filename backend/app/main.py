@@ -22,6 +22,7 @@ from backend.app.infrastructure.database.session import (
     initialize_database,
 )
 from backend.app.infrastructure.logging import configure_logging
+from backend.app.providers.plugin_loader import validate_plugin_configuration
 
 LOGGER = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # settings and builds the provider registry — so every
             # construction-time consumer sees the effective values.
             apply_settings_overrides(app_settings)
+            validate_plugin_configuration(app_settings)
             initialize_queue_engine(app_settings)
             recovery_report = run_startup_recovery()
             LOGGER.info("Queue recovery report: %s", recovery_report)
