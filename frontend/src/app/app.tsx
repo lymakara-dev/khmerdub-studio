@@ -3,6 +3,7 @@ import { RouterProvider } from "react-router-dom";
 
 import { queryClient } from "@/app/query-client";
 import { router } from "@/app/router";
+import { useBackendConnectionEvents } from "@/hooks/use-backend-health";
 import { useThemeEffect } from "@/hooks/use-theme";
 
 /** Application root. Mounts global providers and the router. */
@@ -10,6 +11,7 @@ export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeEffect />
+      <BackendConnectionEffect />
       <RouterProvider router={router} />
     </QueryClientProvider>
   );
@@ -25,5 +27,17 @@ export function App() {
  */
 function ThemeEffect() {
   useThemeEffect();
+  return null;
+}
+
+/**
+ * Invalidates the whole query cache on `backend.connected` for the app's
+ * entire lifetime, not only while one particular page happens to be
+ * mounted (Phase 25 QA fix — see `useBackendConnectionEvents`'s own
+ * docstring). Same "needs `QueryClientProvider` context, mounted
+ * globally, renders nothing" shape as `ThemeEffect` above.
+ */
+function BackendConnectionEffect() {
+  useBackendConnectionEvents();
   return null;
 }
