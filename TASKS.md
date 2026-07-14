@@ -20,7 +20,7 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 22 — Plugin System**
+**Phase 23 — Packaging & Auto Update**
 
 Status
 
@@ -30,66 +30,145 @@ Status
 
 # Sprint Goal
 
-Deliver "Plugin SDK Roadmap Version 1" per **ADR-0022**: let
-third-party code provide Speech/Translation/TTS providers that
-register through the existing `ProviderRegistry`
-(`backend/app/providers/registry.py`) via a filesystem-discovered
-plugin manifest, without touching core pipeline code.
-`registry.py`'s own module docstring had cited "ADR-0011: no
-manifests, no plugin discovery, no hot-swap — Phases 18/21" since
-Phase 8; neither of those phases delivered it, so it landed here.
-Six scope calls (confirmed with the user one at a time during
-brainstorming, see `docs/superpowers/specs/
-2026-07-14-phase22-plugin-system-design.md`): discovery is a
-filesystem `plugins/` directory (not pip-installed `entry_points`,
-not bare config-declared module paths); security is manifest
-validation + an SDK-version compatibility gate only, no sandboxing
-(explicitly deferred, matching the handbook's own "future versions
-may support plugin signing"); provider scope is Speech/Translation/
-TTS only, matching the handbook's documented v1 list (Diarization
-excluded); no frontend/Settings-tab UI this phase, a read-only
-`GET /api/v1/plugins` endpoint instead; activation is explicit
-opt-in via a new `Settings.enabled_plugins` setting, not
-auto-replace-on-discovery; a plugin that fails to load is
-skip-and-continue (logged + reported via the read endpoint), except
-two enabled plugins targeting the same category, which is a hard
-startup configuration error.
+Deliver a real, working Linux AppImage per **ADR-0023**: package the
+app so it runs the FastAPI backend from a bundled, CUDA-enabled Python
+runtime — no `uv`/Python/source-checkout required on the target
+machine. This phase delivers packaging only; auto-update is entirely
+deferred (the milestone keeps its existing name per the
+never-rename-a-phase rule, precedent Phase 14). Seven scope calls
+(confirmed with the user one at a time during brainstorming, see
+`docs/superpowers/specs/2026-07-14-phase23-packaging-design.md`):
+bundle a portable Python + venv as an Electron `extraResource` (not
+PyInstaller/Nuitka freezing, not requiring a system Python); Linux
+only, AppImage only this phase; auto-update deferred entirely; DB
+migration safety turned out to be **already fully implemented**
+(`create_pre_migration_backup()`, caught during plan-writing before
+any code was dispatched — see below); a new CI packaging job,
+artifact only, no release publish; CUDA-enabled bundled torch,
+matching this dev machine's real GPU.
 
 Definition of Done
 
-* `backend/app/providers/plugin_manifest.py` + `plugin_loader.py`:
-  TOML manifest parsing (`name`/`version`/`provider_type`/
-  `entry_point`/`minimum_sdk_version`), SDK-version compatibility
-  check, `importlib`-based dynamic loading of the entry-point class
-  (no `sys.path` mutation, no pip install), ABC-compliance
-  verification — never raising for a single bad plugin.
-* `Settings.enabled_plugins` (comma-separated `str`, not
-  `tuple[str, ...]` — the settings-registry whitelist only supports
-  `bool | int | str`): a discovered plugin only replaces its
-  category's built-in provider once named here.
-* `default_provider_registry()` substitutes an enabled, successfully
-  loaded plugin's provider for its category; two enabled plugins
-  naming the same category raises `PluginConfigurationError`, checked
-  once at app startup (`main.py`'s lifespan) so it fails at boot.
-* `GET /api/v1/plugins`: read-only list of every discovered plugin's
-  identity and load status (`loaded`/`disabled`/`failed`, with a
-  human-readable `error` for failures).
-* Quality gates: backend `ruff` clean, canonical `mypy`
-  (`backend.app`-only scope) zero new errors, `pytest -q` all green
-  (run twice for stability); zero frontend changes this phase
-  (backend-only, matching Phase 15's precedent).
+* `scripts/build_python_runtime.sh`: copies `uv`'s managed standalone
+  CPython 3.13 build wholesale (not a venv symlinked into it — real
+  portability risk, verified and avoided) and installs this project's
+  core (non-dev) dependencies, CUDA torch included, directly into its
+  own site-packages. Verified genuinely relocatable (copied to `/tmp`
+  and re-run from there).
+* `frontend/electron/config.ts` (`createShellConfig`): packaged-mode
+  branch spawns the bundled interpreter instead of `uv run`, with
+  `KHMERDUB_DATA_DIRECTORY`/`KHMERDUB_LOG_DIRECTORY` env vars sourced
+  from `app.getPath("userData")` (an AppImage mount is read-only).
+* `electron-builder` packages a Linux AppImage bundling the Python
+  runtime AND the backend's own application source
+  (`backend/app/`, `alembic.ini`, `migrations/`) as `extraResources`,
+  plus `electron/package.json` (the CommonJS-vs-ESM module-type
+  marker) in `files` — both real bugs the initial config missed,
+  caught only by actually launching the packaged artifact (below).
+* New CI job (`.github/workflows/ci.yml`) builds and uploads the
+  AppImage as a build artifact on every push — build-succeeds
+  verification only, no release publish.
+* Real, standalone launch verification (not `dev:electron`): the
+  actual `.AppImage` opens, its backend reaches healthy from the
+  bundled interpreter (confirmed via process inspection, not `uv`),
+  `GET /api/v1/projects` returns real data, and a clean shutdown
+  terminates the backend too.
+* No backend Python code changes this phase — DB migration safety
+  (`create_pre_migration_backup()`) already existed and needed
+  nothing new.
+* Quality gates: frontend `tsc -b` clean, `oxlint` clean (pre-existing
+  warning only), `vitest` 984/984 passed (up from 983) — zero backend
+  Python changes this phase, so the backend suite is unaffected.
 
 ---
 
 # Work Packages
 
-Single WP, one dispatch (per ADR-0022: the plugin loader, registry
-substitution, settings field, and read endpoint form one cohesive,
-backend-only unit). Full task-level detail (exact code, exact TDD
-steps — 7 tasks) lives in the implementation plan: `docs/superpowers/
-plans/2026-07-14-phase22-plugin-system.md`.
+Two WPs, dispatched sequentially (WP-2's real package build needed
+WP-1's packaged-mode code merged first to be a meaningful smoke test).
+Full task-level detail (exact code, exact TDD steps — 6 tasks) lives
+in the implementation plan: `docs/superpowers/
+plans/2026-07-14-phase23-packaging.md`.
 
-## WP-1: Plugin System (backend only) -- DONE (`07205a9`)
+## WP-1: Backend spawn config, packaged-mode branch -- DONE (`03aa859`)
+
+* [x] `BackendSpawnConfig` gains an optional `env` field;
+  `backend-manager.ts`'s `spawn()` call merges it over `process.env`
+  (previously passed none at all) — 2 tests, first coverage for this
+  file
+* [x] `createShellConfig(isPackaged, userDataDir?, resourcesPath?)`:
+  packaged-mode branch spawns the bundled interpreter instead of
+  `uv run`, with `userDataDir`/`resourcesPath` threaded in as explicit
+  parameters (not read from Electron's ambient globals) specifically
+  so the function stays callable under plain Node/Vitest — 4 tests,
+  first coverage for this file
+* [x] Recovery note: this worktree was provisioned from a stale base
+  (`1c21e8e`, 30 commits behind `main`, missing Phases 21-23
+  entirely) — the sub-agent's own "files are byte-identical" staleness
+  check was insufficient (a fast-forward merge was impossible); lead
+  cherry-picked the two real commits onto current `main` directly
+  instead, verified quality gates independently afterward
+* [x] Quality gate (lead-independently-rerun after cherry-pick):
+  `tsc -b` clean, `oxlint` clean (pre-existing warning only), `vitest`
+  983/983 passed
+
+## WP-2: Runtime build, electron-builder config, CI job -- DONE (`42afa9f`)
+
+* [x] `scripts/build_python_runtime.sh`: copies `uv`'s managed
+  standalone CPython 3.13 build wholesale (a plain `uv venv` would
+  symlink into `uv`'s shared python cache — not portable) and installs
+  core (non-dev) dependencies, CUDA torch included, via
+  `uv pip install --break-system-packages` (the copied tree inherits
+  PEP 668's `EXTERNALLY-MANAGED` marker from its source — a private
+  disposable copy, so overriding it is correct here); verified
+  genuinely relocatable (copied to `/tmp`, re-imported from there,
+  `torch.cuda.is_available()` still `True`)
+* [x] `electron-builder` Linux AppImage config in `frontend/
+  package.json`, bundling `dist/python-runtime` as an `extraResource`
+* [x] New CI job (`.github/workflows/ci.yml`): builds the runtime +
+  AppImage on a Linux runner, uploads as a build artifact — no release
+  publish. YAML validated well-formed.
+* [x] Two real blockers hit and fixed during the build (not silently
+  worked around): PEP 668 externally-managed marker (see above); a
+  corrupted `electron-v43.0.0-linux-x64.zip` in the local download
+  cache (566MB vs the correct ~126MB, confirmed via `unzip -t`),
+  replaced with a verified-good cached copy
+* [x] Disk monitored throughout per explicit instruction (41GB free
+  before, 30GB after) — never approached the 5GB stop threshold
+* [x] Recovery note: this worktree also needed the same staleness fix
+  as WP-1 — this time the dispatch correctly self-diagnosed and ran
+  `git merge <main-tip> --no-edit` (fast-forward, zero conflicts)
+  before doing any task work, applying the lesson from WP-1's incident
+* [x] **Lead performed the real end-to-end smoke check personally**
+  (Task 6, matching this project's established pattern of the lead
+  running live/GUI verification directly rather than delegating it) —
+  found and fixed FOUR further real bugs the dispatch's own build
+  couldn't have caught without actually launching the packaged app:
+  (1) `electron-builder`'s `files` glob never included
+  `electron/package.json` (the `"type": "commonjs"` override making
+  the CommonJS-compiled `main.js` loadable) — packaged app crashed
+  before the window opened with "exports is not defined in ES module
+  scope"; (2) the backend's own application source
+  (`backend/app/`, `alembic.ini`, `migrations/`) was never bundled at
+  all — only the interpreter + dependencies were — so
+  `backend.app.main:app` failed with `ModuleNotFoundError`; added a
+  second `extraResources` entry; (3) `KHMERDUB_DATA_DIR` was the wrong
+  env var name throughout brainstorming/planning/implementation —
+  pydantic-settings maps `env_prefix` + the exact field name
+  uppercased (no abbreviation), so it needed to be
+  `KHMERDUB_DATA_DIRECTORY` — verified directly with `uv run python -c
+  "..."` before fixing; (4) `Settings.log_directory` has the identical
+  relative-path/read-only-mount problem as `data_directory`, entirely
+  missed during design — added `KHMERDUB_LOG_DIRECTORY` alongside it.
+  All four verified via a real standalone AppImage launch: window
+  opens, backend reaches healthy from the bundled interpreter
+  (confirmed via process inspection — not `uv`), `GET /api/v1/projects`
+  returns real data, clean `SIGTERM` shutdown terminates the backend
+  too. Fixes committed directly (`bef95c4`) with one new
+  `config.test.ts` case for `KHMERDUB_LOG_DIRECTORY`; final full
+  frontend gate re-verified clean afterward (984/984).
+
+## WP-1 (historical, Phase 22): Plugin System (backend only) -- DONE (`07205a9`)
 
 * [x] `plugin_manifest.py`: TOML manifest parsing, `PLUGIN_SDK_VERSION`
   (`1.0.0`), semver-tuple compatibility check — 10 tests
@@ -253,6 +332,31 @@ rewrite — is lead-only per standing governance, not a sub-agent task.)
 
 # Low Priority
 
+* [ ] (Phase 23, ADR-0023) Windows and macOS packaging — deliberately
+  deferred this phase: neither has a real test machine to both build
+  AND verify a packaged artifact on, an unacceptable risk for a
+  bundled-Python app where native dependency issues only surface by
+  actually running it. Revisit once Linux packaging has real mileage.
+* [ ] (Phase 23, ADR-0023) deb/rpm Linux formats — deferred: real
+  packaging-metadata work (maintainer scripts, dependency
+  declarations) for marginal benefit before there is even a first
+  real release.
+* [ ] (Phase 23, ADR-0023) Auto-update (electron-updater, update feed,
+  signed metadata, rollback, delta updates, user consent/disable
+  toggle) — entirely deferred, matching the phase's own scope call;
+  needs a real distribution decision and, for trustworthiness, code
+  signing, neither of which exists yet. The ROADMAP milestone name
+  ("Packaging & Auto Update") was kept despite this narrower delivered
+  scope per the never-rename-a-phase rule (precedent Phase 14).
+* [ ] (Phase 23, ADR-0023) A backup-retention/cleanup policy for
+  `create_pre_migration_backup()` — pre-existing (not introduced by
+  this phase), but newly relevant: it backs up on *every* app launch
+  that finds an existing, schema-having SQLite file, not gated on
+  whether a migration is actually pending, with no automatic cleanup.
+  A developer's occasional dev-server restarts never made this
+  consequential; a packaged app a real user launches daily will
+  accumulate backup files indefinitely. Small disk cost per file, not
+  urgent, but worth a retention policy eventually.
 * [ ] (Phase 22, ADR-0022) Diarization plugin support — the handbook's
   documented v1 Plugin SDK list only names Speech/Translation/TTS;
   Diarization was deliberately excluded from this phase's scope, not
@@ -541,6 +645,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 20 — Performance Optimization (WP-1 → WP-3: real GPU/VRAM-aware scheduling + provider idle-unload + `GET /system/metrics`, phrase cache for the translation stage, real Dashboard page with a poll-based system health panel; ADR-0020; 581 backend + 977 frontend tests; CDP live check navigated to the real Dashboard via a sidebar click and rendered genuine CPU/RAM/disk/GPU-VRAM/queue/provider-latency data from this machine's real RTX 4070; direct-component check confirmed idle-unload against a real, non-fake provider instance)
 * [x] Phase 21 — Testing & Quality Assurance (WP-1 → WP-3: GitHub Actions CI mirroring the local quality gates + per-layer coverage enforcement via `scripts/check_coverage.py`/Vitest thresholds, three targeted scenario test suites for previously-uncovered production code (`run_startup_recovery()`, the render-slot disk-space gate, `RetryPolicy`'s requeue path), coverage remediation (none needed, every bucket cleared its threshold) + a 21-item manual QA checklist; ADR-0021; 595 backend + 977 frontend tests; a real, reproducible test flake found post-merge in the provider-outage tests — DB-status polling observed a transient pre-requeue state — reproduced directly and fixed by settling on the event stream instead, verified with 20 clean reruns; frontend E2E and a curated benchmark dataset deliberately deferred, recorded in Low Priority)
 * [x] Phase 22 — Plugin System (single WP, 7 TDD tasks: filesystem-discovered TOML plugin manifests + `importlib`-based dynamic loading, `Settings.enabled_plugins` explicit opt-in activation, `default_provider_registry()` substitution, boot-time conflict validation, `GET /api/v1/plugins` read endpoint; ADR-0022; 634 backend tests, zero frontend changes (backend-only, matching Phase 15's precedent); lead fixed a circular import and normalized the dispatch's async test style to this suite's established convention during review; no CDP live check — no user-facing UI this phase)
+* [x] Phase 23 — Packaging (WP-1 → WP-2: packaged-mode backend spawn config with a bundled CUDA Python runtime, electron-builder Linux AppImage + CI packaging job; ADR-0023; 984 frontend tests, zero backend Python changes; two worktree-staleness recoveries (one cherry-pick, one self-corrected merge); lead personally launched the real standalone AppImage and found/fixed four genuine boot-time bugs no unit test could have caught — a missing `electron/package.json` module-type marker, the backend's own application source never being bundled, a wrong `KHMERDUB_DATA_DIR` env var name (verified correct as `KHMERDUB_DATA_DIRECTORY` directly against pydantic-settings), and the identical read-only-mount gap for `log_directory` that was never considered for `data_directory` alone — all four verified fixed via a real launch: window opens, backend healthy from the bundled interpreter, real data loads, clean shutdown; auto-update, Windows/macOS, and deb/rpm deliberately deferred, recorded in Low Priority)
 
 ---
 
@@ -3175,6 +3280,112 @@ Phase 20 notes:
   Phase 13). ROADMAP.md and this file's Progress/Current-Phase
   sections updated; Phase 23 (Packaging & Auto Update) is next, not
   yet planned.
+* **Phase 23 planning.** Brainstormed seven scope calls with the user
+  one at a time via `AskUserQuestion` before writing ADR-0023 (see
+  `docs/superpowers/specs/2026-07-14-phase23-packaging-design.md`):
+  bundle a portable Python + venv as an Electron `extraResource`
+  (not PyInstaller/Nuitka freezing, not requiring a system Python);
+  Linux/AppImage only this phase; auto-update deferred entirely;
+  CUDA-enabled bundled torch matching this dev machine's real GPU. A
+  real gap caught during plan-writing, before any code was dispatched:
+  the design's fifth scope call ("DB migration safety") proposed new
+  backup code, but `create_pre_migration_backup()`
+  (`backend/app/infrastructure/database/backup.py`) already existed
+  and already ran unconditionally before every Alembic migration —
+  caught by grepping for existing backup infrastructure, corrected in
+  a follow-up commit before the plan was written. Two further
+  implementation-level bugs caught during plan-writing itself
+  (writing exact code, not prose, keeps surfacing these): a bare
+  `path.join(process.resourcesPath, ...)` inside `createShellConfig`
+  would throw under Vitest (`process.resourcesPath` is `undefined`
+  outside real Electron) — fixed by threading `resourcesPath` in as
+  an explicit parameter, mirroring `isPackaged`/`userDataDir`; and
+  `BackendSpawnConfig` had no `env` field at all, needed a small
+  explicit addition to thread `KHMERDUB_DATA_DIR` through at all.
+* **WP-1 (backend spawn config) dispatched, hit a stale-worktree
+  problem, recovered via cherry-pick.** The worktree had branched off
+  `1c21e8e` ("init"), 30 commits behind `main`, entirely missing
+  Phases 21-23 — the dispatch's own "the three files I'm touching are
+  byte-identical" staleness check was insufficient (a fast-forward
+  merge was later found to be impossible; it would have silently
+  reverted every Phase 21/22/23 commit). Lead identified the real
+  commit range with `git log --oneline <old-base>..<worktree-HEAD>`,
+  cherry-picked exactly those two commits (`ea0a354`, `171e5c6`) onto
+  current `main` directly (`7185fbf`, `03aa859`), verified `tsc -b` /
+  `oxlint` / `vitest` independently afterward (983/983), then cleaned
+  up the stale worktree. **Lesson recorded for future dispatches: an
+  `Agent isolation:"worktree"` call can silently provision a worktree
+  from a stale base — always independently check
+  `git rev-list --count <worktree-HEAD>..<main-tip>` yourself before
+  trusting any merge, never rely on a sub-agent's own "it's safe, I
+  checked" staleness call.**
+* **WP-2 (runtime build + electron-builder + CI) dispatched with the
+  staleness lesson embedded in its own dispatch prompt — it correctly
+  self-diagnosed and fixed the same problem** (`git merge <main-tip>
+  --no-edit`, clean fast-forward, zero conflicts) before doing any
+  task work, reported clearly in its summary. Built the actual
+  relocatable Python runtime (5.5GB, CUDA torch confirmed working,
+  genuinely portable — verified by copying to `/tmp` and re-importing
+  from there) and a real 3.0GB AppImage, hit and fixed two real
+  blockers directly (PEP 668's `EXTERNALLY-MANAGED` marker on the
+  copied runtime; a corrupted Electron zip in the local download
+  cache), monitored disk throughout (41GB → 30GB free, never close to
+  the 5GB stop threshold the user asked for). Merged (`42afa9f`).
+* **Lead performed the real end-to-end smoke check personally** (Task
+  6 of the plan — matching this project's established pattern of the
+  lead running live/GUI verification directly, not delegating it) —
+  rebuilt the runtime and AppImage in the main checkout, launched the
+  actual `.AppImage` standalone (not `dev:electron`), and found FOUR
+  further real bugs the build alone couldn't have caught:
+  (1) `electron-builder`'s `files` glob (`"electron/dist/**/*"`) never
+  included `electron/package.json` (the `"type": "commonjs"` override
+  that makes the CommonJS-compiled `main.js` loadable, since the root
+  `package.json` is `"type": "module"`) — the packaged app crashed
+  before the window even opened with "exports is not defined in ES
+  module scope"; (2) the bundled runtime only ever contained the
+  interpreter + dependencies — the backend's own application source
+  (`backend/app/`, `alembic.ini`, `migrations/`, `__init__.py`) was
+  never bundled at all, so `backend.app.main:app` failed with
+  `ModuleNotFoundError: No module named 'backend'` once the crash from
+  (1) was fixed; (3) `KHMERDUB_DATA_DIR` — used throughout
+  brainstorming, planning, AND implementation — was simply the wrong
+  env var name: pydantic-settings maps `env_prefix` + the *exact*
+  field name uppercased, no abbreviation, so `data_directory` needs
+  `KHMERDUB_DATA_DIRECTORY`; verified directly with
+  `uv run python -c "from backend.app.config import Settings; ..."`
+  against both names before fixing, rather than trusting the earlier
+  (wrong) assumption a third time; (4) `Settings.log_directory` has
+  the exact same relative-path/read-only-AppImage-mount problem as
+  `data_directory`, but was never considered anywhere in the design —
+  only `data_directory` was ever in scope. Fixed all four directly,
+  added `KHMERDUB_LOG_DIRECTORY` alongside the corrected
+  `KHMERDUB_DATA_DIRECTORY`, added one new `config.test.ts` case,
+  reran the full frontend gate (984/984 clean), rebuilt and relaunched
+  the AppImage twice more to confirm each fix, then verified the full
+  checklist against a clean build: window opens with no error dialog,
+  backend transitions to healthy, the running process is confirmed to
+  be the bundled interpreter (not `uv`, checked via `ps aux`),
+  `GET /api/v1/projects` returns real data, and a clean `SIGTERM`
+  shutdown terminates the backend process too. Committed directly
+  (`bef95c4`). Cleaned up the multi-gigabyte build artifacts
+  afterward (gitignored, not meant to persist) once verification was
+  complete.
+* **Phase 23 closed.** Both work packages shipped and reviewed; five
+  real bugs found in total (one design-time gap caught during
+  plan-writing before code existed, four runtime bugs caught only by
+  actually launching the packaged artifact) — a strong argument for
+  this phase's own "real end-to-end smoke check" testing philosophy
+  over relying on unit tests or code review alone for packaging work.
+  984 frontend tests (up from 983), zero backend Python changes. This
+  phase delivered packaging only, matching its own seventh scope
+  call — auto-update, Windows/macOS, and deb/rpm remain deliberately
+  deferred (ADR-0023, TASKS.md Low Priority); the ROADMAP milestone
+  keeps its existing name ("Packaging & Auto Update") per the
+  never-rename-a-phase rule (precedent Phase 14). The MMS-TTS
+  CC-BY-NC-4.0 non-commercial license constraint still MUST resurface
+  before any commercial-release decision (recorded since Phase 13).
+  ROADMAP.md and this file's Progress/Current-Phase sections updated;
+  Phase 24 (Documentation Finalization) is next, not yet planned.
 
 Do not store permanent documentation here.
 
@@ -3182,10 +3393,10 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 23 — Packaging & Auto Update** (per `ROADMAP.md`,
+**Phase 24 — Documentation Finalization** (per `ROADMAP.md`,
 post-insertion numbering)
 
-Phase 22 is complete. Phase 23 is not yet planned.
+Phase 23 is complete. Phase 24 is not yet planned.
 
 ---
 

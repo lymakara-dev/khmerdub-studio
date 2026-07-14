@@ -47,7 +47,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 20    | Performance Optimization       | ✅ Complete    |
 | 21    | Testing & Quality Assurance    | ✅ Complete    |
 | 22    | Plugin System                  | ✅ Complete    |
-| 23    | Packaging & Auto Update        | ⬜ Not Started |
+| 23    | Packaging & Auto Update        | ✅ Complete    |
 | 24    | Documentation Finalization     | ⬜ Not Started |
 | 25    | Release Candidate              | ⬜ Not Started |
 
@@ -57,15 +57,15 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 23 — Packaging & Auto Update**
+**Phase 24 — Documentation Finalization**
 
 Status
 
 ⬜ Not Started
 
-Phase 22 (Plugin System) is complete. Phase 23 is not yet planned. The
-active implementation tasks for the current phase are tracked in
-`TASKS.md`.
+Phase 23 (Packaging & Auto Update) is complete. Phase 24 is not yet
+planned. The active implementation tasks for the current phase are
+tracked in `TASKS.md`.
 
 (Phase 18 — Export was inserted on 2026-07-10 by user decision, resolving
 the gap ADR-0016 surfaced: the original v2.0 table had no Export phase.
@@ -460,6 +460,23 @@ Deliverables
 * **Deliberately out of scope this phase** (confirmed with the user across six scope calls during brainstorming, recorded in ADR-0022 and TASKS.md Low Priority): Diarization plugin support (the handbook's v1 list only names Speech/Translation/TTS); any runtime sandboxing/permission enforcement beyond manifest validation and the version gate (plugin signing remains a stated "future version" per the handbook); a frontend/Settings-tab UI (backend + the one read endpoint only); passing plugin-specific configuration through the manifest (a plugin needing its own config reads `get_settings()` directly).
 * Quality gates: backend `ruff` clean, canonical `mypy` (`backend.app`-scoped) zero new errors, `pytest` 634 passed (up from 595, run twice for stability); zero frontend files touched — a backend-only phase, matching Phase 15's precedent, so no CDP live check was performed (nothing user-facing changed).
 
+## Phase 23 — Packaging & Auto Update
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* **A real, working Linux AppImage (ADR-0023), delivering packaging only — auto-update entirely deferred.** The milestone keeps its existing name per this project's standing rule against renaming a phase even when delivered scope is narrower (precedent: Phase 14 "Timeline Editor"). Before this phase, the backend was spawned via `uv run --extra dev python -m uvicorn ...` — a pure development mechanism requiring `uv`, Python 3.13, and this repository's full source checkout on the machine, with no path to running it any other way.
+* **A relocatable, CUDA-enabled bundled Python runtime.** `scripts/build_python_runtime.sh` copies `uv`'s managed standalone CPython 3.13 build wholesale — not a `uv venv`, which would symlink into `uv`'s shared python cache and break once relocated — and installs this project's core (non-dev) dependencies, CUDA torch included, directly into its own site-packages. Verified genuinely portable by copying the built runtime to an unrelated path and re-importing `torch` from there.
+* **Packaged-mode spawn config.** `createShellConfig(isPackaged, userDataDir?, resourcesPath?)` branches: dev keeps the existing `uv run` spawn unchanged; packaged mode spawns the bundled interpreter directly, with `KHMERDUB_DATA_DIRECTORY`/`KHMERDUB_LOG_DIRECTORY` env vars sourced from `app.getPath("userData")` (an AppImage mount is read-only, so the dev-tree-relative defaults can't be used). `BackendSpawnConfig` gained a small `env` field to thread these through at all.
+* **`electron-builder` packaging + CI.** Bundles the Python runtime AND the backend's own application source (`backend/app/`, `alembic.ini`, `migrations/`) as `extraResources`, plus `electron/package.json` (the `"type": "commonjs"` marker the compiled main process needs, since the root package is ESM) in `files`. A new CI job builds and uploads the AppImage as a build artifact on every push — build-succeeds verification only, no release publish yet.
+* **Migration safety needed no new code.** `create_pre_migration_backup()` (`backend/app/infrastructure/database/backup.py`) already ran unconditionally before every Alembic migration and was already tested — caught during plan-writing, before any code was dispatched, correcting an early ADR draft that had incorrectly proposed reimplementing it.
+* **A real standalone launch caught five genuine bugs no unit test or code review surfaced** — one design-time gap (above) and four runtime bugs found only by actually building and launching the packaged artifact (performed personally by the lead, matching this project's established live-check tradition): a missing `electron/package.json` in the packaging `files` glob (crashed before the window opened); the backend's own source never being bundled at all (`ModuleNotFoundError: No module named 'backend'`); `KHMERDUB_DATA_DIR` being the wrong env var name throughout brainstorming, planning, and implementation (pydantic-settings needs the *exact* field name uppercased — `KHMERDUB_DATA_DIRECTORY` — verified directly, not assumed, before fixing); and `Settings.log_directory` sharing the identical read-only-mount problem as `data_directory` but never being considered in the design at all. All four fixed and re-verified against a freshly rebuilt AppImage: window opens, backend reaches healthy from the confirmed bundled interpreter (not `uv`), real data loads, clean shutdown terminates the backend too.
+* **Deliberately out of scope this phase** (confirmed with the user across seven scope calls during brainstorming, recorded in ADR-0023 and TASKS.md Low Priority): Windows and macOS packaging (no real machine to verify either on); deb/rpm Linux formats; auto-update in full (electron-updater, signed metadata, rollback, delta updates); code signing.
+* Quality gates: frontend `tsc -b` clean, `oxlint` clean (pre-existing warning only), `vitest` 984 passed (up from 983); zero backend Python code changes this phase.
+
 ---
 
 # Phase Completion Rules
@@ -490,7 +507,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 23 — Packaging & Auto Update**
+**Phase 24 — Documentation Finalization**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 
