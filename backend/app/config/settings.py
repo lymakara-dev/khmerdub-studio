@@ -29,9 +29,19 @@ class Settings(BaseSettings):
     database_url: str | None = None
 
     # Queue engine (part 10, Scheduler / Retry Policy / Resource Manager).
+    # AI/render concurrency upper bounds are sanity ceilings, not precise
+    # hardware-derived limits (Phase 25 QA fix): ADR-0020's real GPU/VRAM
+    # gating already prevents the scheduler from ever admitting more AI
+    # slots than actual VRAM allows regardless of this setting, but the
+    # setting itself had no upper bound at all -- a value like 9999 was
+    # silently accepted and persisted with zero validation error, found
+    # live via the Settings page. 8/32 are generous headroom above the
+    # 1-2 an 8 GB-class single GPU would realistically ever support,
+    # while still rejecting obviously-nonsensical input at the API
+    # boundary the settings registry (ADR-0019) already funnels through.
     queue_max_retries: int = Field(default=3, ge=0)
-    queue_ai_concurrency: int = Field(default=1, ge=1)
-    queue_render_concurrency: int = Field(default=1, ge=1)
+    queue_ai_concurrency: int = Field(default=1, ge=1, le=8)
+    queue_render_concurrency: int = Field(default=1, ge=1, le=32)
     queue_min_free_disk_bytes: int = Field(default=2 * 1024**3, ge=0)
     queue_max_cpu_load_ratio: float = Field(default=0.9, gt=0.0)
     queue_min_free_ram_bytes: int = Field(default=1024**3, ge=0)

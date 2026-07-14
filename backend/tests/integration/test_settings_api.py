@@ -284,6 +284,8 @@ def test_patch_type_invalid_values_return_422_per_type(
     invalid_payloads: list[dict[str, Any]] = [
         {"queue_max_retries": -1},  # int range: ge=0
         {"queue_ai_concurrency": 0},  # int range: ge=1
+        {"queue_ai_concurrency": 9999},  # int range: le=8 (Phase 25 QA fix)
+        {"queue_render_concurrency": 9999},  # int range: le=32 (Phase 25 QA fix)
         {"preserve_intermediate_media": "maybe"},  # bool
         {"whisper_model": 5},  # str given an int
         {"ui_theme": "sepia"},  # literal choices
