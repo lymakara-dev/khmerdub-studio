@@ -49,7 +49,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 22    | Plugin System                  | ✅ Complete    |
 | 23    | Packaging & Auto Update        | ✅ Complete    |
 | 24    | Documentation Finalization     | ✅ Complete    |
-| 25    | Release Candidate              | ⬜ Not Started |
+| 25    | Release Candidate              | ✅ Complete    |
 
 ---
 
@@ -57,15 +57,17 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 25 — Release Candidate**
+**None — the roadmap is complete.**
 
 Status
 
-⬜ Not Started
+✅ All 26 phases (0–25) complete
 
-Phase 24 (Documentation Finalization) is complete. Phase 25 is not yet
-planned. The active implementation tasks for the current phase are
-tracked in `TASKS.md`.
+Phase 25 (Release Candidate) is complete and was the roadmap's final
+phase. This is a final QA + polish milestone, not a public release —
+no git tag or public artifact publish has happened. See the Final
+Release Goal section below and `TASKS.md`'s Phase 25 sprint notes for
+what was verified.
 
 (Phase 18 — Export was inserted on 2026-07-10 by user decision, resolving
 the gap ADR-0016 surfaced: the original v2.0 table had no Export phase.
@@ -497,6 +499,23 @@ Deliverables
 
 ---
 
+## Phase 25 — Release Candidate
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* **A final QA + polish pass — not a public release.** No git tag, no public artifact publish, no CHANGELOG this phase (per the approved design spec, `docs/superpowers/specs/2026-07-14-phase25-release-candidate-design.md`). This is the roadmap's final phase; the actual public/commercial release decision remains a separate, not-yet-taken action.
+* **Four real bugs found and fixed**, all reproduced live before being fixed, all with new regression tests (see `TASKS.md`'s Phase 25 sprint notes for full detail): (1) `pyannote.audio`/`torchaudio` import crash, fixed by upgrading to `pyannote.audio` 4.0.7; (2) **the phase's single most consequential fix** — `faster-whisper`'s CTranslate2 backend crashed on every real GPU transcription attempt (`libcublas.so.12` not found, since this project's CUDA 13 torch has no matching CTranslate2 build), fixed by bundling `nvidia-cublas-cu12`/`nvidia-cudnn-cu12` explicitly; (3) the Dashboard's Recent-Projects/Queue-Activity panels never recovered from a cold-start backend race, fixed via a previously-half-built `useBackendConnectionEvents` hook; (4) `queue_ai_concurrency`/`queue_render_concurrency` had no upper bound (`9999` was silently accepted), fixed with `le=8`/`le=32` sanity ceilings. A fifth fix (Ollama reasoning-model response parsing, two variants: inline `<think>` tags and the separate `thinking` API field) was needed to get the translation stage itself working reliably.
+* **Manual QA checklist run** (21 items) against real running apps — packaged AppImage for the first three fixes, dev mode for the remainder once repeated AppImage rebuilds began failing under genuine disk/memory exhaustion late in the session (not a packaging regression — Phase 23's config is unchanged; a resource-exhaustion artifact of this session's own repeated rebuild cycles, recovered by verifying in dev mode instead, which exercises identical backend code). UI Responsiveness, Accessibility, and Settings-persistence items all pass. Keyboard Shortcuts: zero shortcuts are implemented anywhere in the frontend despite the handbook documenting several — a pre-existing documentation-only gap, not built this phase per scope discipline. Timeline/Translation-Review and Export-Wizard items were not verified this phase (the benchmark job never reached a completed state).
+* **Real-content performance benchmark recorded** (`docs/benchmarks/2026-07-14-phase25-pipeline-benchmark.md`): a real 92-second video processed through 5 of 9 real pipeline stages with real timings and VRAM measurements. Also surfaced a genuine, previously-unmeasured VRAM contention observation between Ollama's keep-alive behavior and MMS-TTS's own model load (recorded as an observation, not a bug).
+* **Deliberately out of scope**: the MMS-TTS commercial-license reckoning stays deferred; the full Low Priority backlog (Windows/macOS packaging, deb/rpm, auto-update, backup-retention policy, Diarization plugin category, plugin config passing, Settings "Plugins" tab, Frontend E2E) stays deferred — none of it blocks a QA/bug-fix pass.
+* Quality gates: 638 backend tests (up from 634, across the pyannote/CUDA/settings/Ollama-parsing fixes), 987 frontend tests (up from 984, the Dashboard cold-start fix), zero new ruff/mypy findings.
+
+---
+
 # Phase Completion Rules
 
 A phase is considered complete only when:
@@ -525,15 +544,12 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 25 — Release Candidate**
-
-Primary deliverables are defined in `TASKS.md` when the phase is planned.
-
-Implementation details are defined in:
-
-* `IMPLEMENTATION_SPEC.md`
-* `TASKS.md`
-* `docs/specifications/`
+None. Phase 25 was the roadmap's final phase. Remaining work is the
+standing Low Priority backlog tracked in `TASKS.md` (Windows/macOS
+packaging, deb/rpm, full auto-update, code signing, a backup-retention
+policy, Diarization plugin category, plugin config passing, a Settings
+"Plugins" tab, Frontend E2E) and any future initiative started
+separately.
 
 ---
 
@@ -554,3 +570,15 @@ Features
 * Plugin-ready architecture
 
 Release only after every roadmap milestone is complete.
+
+**Status: every roadmap milestone (Phases 0–25) is now complete.**
+This does not by itself constitute a public release — no git tag or
+public artifact publish has happened. Two items remain genuinely open
+before treating this as a real public/commercial release, tracked
+since earlier phases and reaffirmed at Phase 25's own closure rather
+than silently dropped: (1) the MMS-TTS CC-BY-NC-4.0 non-commercial
+license constraint (ADR-0015, ADR-0024) must be explicitly revisited
+at that point, not assumed resolved; (2) "cross-platform packaging"
+above remains Linux-only in practice (Phase 23) — Windows/macOS
+packaging is deferred Low Priority work, not yet delivered despite
+being listed as a v1.0 feature aspiration.

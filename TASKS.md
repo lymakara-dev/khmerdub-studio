@@ -3420,6 +3420,144 @@ Phase 20 notes:
   revisit against, per ADR-0024. ROADMAP.md and this file's Progress/
   Current-Phase sections updated; Phase 25 (Release Candidate) is
   next, not yet planned.
+* **Phase 25 (Release Candidate) brainstormed, planned, and closed** —
+  a final QA + polish pass, not a public release (design spec:
+  `docs/superpowers/specs/2026-07-14-phase25-release-candidate-design.md`).
+  Scoped via five `AskUserQuestion` calls during brainstorming: final
+  QA pass (not a full public release); attempt to actually fix the
+  known pyannote/torchaudio diarization import crash rather than
+  re-document it; benchmarks = objective performance metrics on real
+  content, not human-graded quality; the MMS-TTS commercial-license
+  reckoning stays deferred; the full Low Priority backlog stays
+  deferred. Executed directly by the lead (no sub-agent dispatch) —
+  the manual QA checklist needs a live GUI check and the diarization
+  fix needed real, iterative dependency-resolution feedback against
+  this machine's specific GPU/CUDA environment.
+* **Four real bugs found and fixed, all reproduced live before being
+  fixed, all with new regression tests**:
+  1. **(RESOLVED) `pyannote.audio`/`torchaudio` import crash** —
+     upgraded `pyannote.audio` 3.3.2 → 4.0.7 (moves off the broken
+     `torchaudio` I/O path onto `torchcodec`) + two small API-surface
+     fixes (`use_auth_token` → `token` kwarg rename; return type is
+     now `Pipeline | None`, caught by mypy since 4.0.7 ships real type
+     stubs unlike 3.3.2). `import pyannote.audio` now succeeds; real
+     inference itself remains blocked only on the pre-existing "no HF
+     token configured" precondition, unchanged from before this phase.
+  2. **(RESOLVED, the phase's single most consequential fix)
+     `faster-whisper`'s CTranslate2 backend crashed on every real GPU
+     transcription attempt** (`Library libcublas.so.12 is not found or
+     cannot be loaded`) — this project's CUDA 13 torch has no matching
+     CTranslate2 build (CTranslate2 has no CUDA 13 release at all);
+     added `nvidia-cublas-cu12`/`nvidia-cudnn-cu12` as explicit
+     dependencies to bundle the missing CUDA 12 libraries CTranslate2
+     needs regardless of torch's own CUDA version. Verified: real GPU
+     transcription of a real video now succeeds where it previously
+     failed 100% of the time — this had been silently broken before
+     this phase for every real (non-mocked) speech-recognition attempt
+     in this environment.
+  3. **(RESOLVED) Dashboard's Recent-Projects/Queue-Activity panels
+     never recovered from a cold-start backend race** — reproduced
+     live against the real packaged AppImage: both panels' queries
+     fire before the backend becomes healthy, fail once
+     (`retry: 1`, `refetchOnWindowFocus: false`, no polling per
+     `query-client.ts`), and stay permanently stuck in an error state
+     even seconds after the backend is actually healthy, needing a
+     manual Retry click. The fix (`useBackendConnectionEvents`,
+     `use-backend-health.ts`) already existed half-built:
+     `main.ts` forwards the backend's `running` transition as a
+     `backend.connected` IPC event, fully wired through preload
+     (`onBackendConnected`) — just never subscribed to anywhere in the
+     renderer until now. Mounted at the app root next to `ThemeEffect`.
+  4. **(RESOLVED) `queue_ai_concurrency`/`queue_render_concurrency`
+     had no upper bound** — reproduced live via the real Settings
+     page: saving `9999` succeeded with no error and persisted to the
+     database. `ge=1` was the only constraint; added `le=8`/`le=32`
+     sanity ceilings (ADR-0020's GPU-aware scheduling already prevents
+     this from starving the machine at runtime, but the settings API
+     itself should reject nonsensical input, matching the manual QA
+     checklist's own "rejected with a clear error, not a silent
+     failure" expectation).
+  5. **(RESOLVED) Ollama translation/refinement responses from
+     reasoning-capable models couldn't be parsed** — reproduced live
+     against a real local Ollama instance (this environment also has
+     `deepseek-r1` installed, not a one-off model quirk): two distinct
+     failure modes found and fixed. (a) A model can prefix its
+     `format:"json"` response with an inline `<think>...</think>`
+     block before the actual JSON — stripped before `json.loads`. (b)
+     A model can instead route its *entire* answer through Ollama's
+     separate `thinking` API field, leaving `response` empty — the
+     request now explicitly sends `think: false` (root fix; older
+     Ollama versions that don't recognize the field just ignore it),
+     with a `thinking`-field fallback kept as defense in depth.
+     Verified against the real local Ollama instance: both
+     `translate()` and `translate_batch()` now succeed where they
+     previously failed on every attempt regardless of which locally
+     available model was configured.
+* **Manual QA checklist run** (`docs/engineering/testing/manual-qa-checklist.md`,
+  21 items) against real running apps (packaged AppImage for the first
+  three fixes above; dev mode for the remainder, once repeated AppImage
+  rebuilds started failing under genuine disk/memory exhaustion late in
+  this session — see the Risks note below). Results: UI Responsiveness
+  (skeleton loaders present, no visible layout shift observed),
+  Accessibility (tab order sensible: nav top-to-bottom then content
+  left-to-right; every checked form field has a visible label; status
+  is always shown as text, never color-only) all pass. Keyboard
+  Shortcuts: **zero shortcuts are implemented anywhere in the
+  frontend**, despite `docs/engineering/13-ui-ux-guidelines.md`
+  documenting several (Ctrl+O/S/I, Space, Delete, Ctrl+Z/Shift+Z) — a
+  pre-existing documentation-only gap (the handbook's aspirational
+  scope, never built in any phase), not a regression; not built this
+  phase either, per the design spec's explicit "don't build new scope
+  to match a documentation claim" scope-discipline rule. Settings
+  persistence-after-restart: verified directly (a changed setting
+  survived two real app restarts). Timeline/Translation-Review and
+  Export-Wizard checklist items were **not verified this phase** — the
+  benchmark job never reached a completed state for a real project to
+  exercise them against (see `docs/benchmarks/2026-07-14-phase25-pipeline-benchmark.md`).
+  Smoke Test: import + partial pipeline run + genuine non-zero
+  dashboard activity all confirmed for real. Release Checklist: all
+  638 backend / 987 frontend automated tests pass; no known *critical*
+  defects remain open (the diarization real-inference and
+  translation-model-substitution items are documented environment
+  preconditions, not defects); this file and ROADMAP.md reflect actual
+  shipped state; the packaged-build requirement was satisfied for the
+  first three fixes (a real AppImage was built and launched
+  successfully) but not for the translation fixes, which were verified
+  in dev mode only — recorded honestly rather than claimed unverified.
+* **Real-content performance benchmark recorded**
+  (`docs/benchmarks/2026-07-14-phase25-pipeline-benchmark.md`): a real
+  92-second personal video processed through 5 of 9 real pipeline
+  stages with real timings and VRAM measurements (`validate` through
+  `translation` all completed; `tts` completed 3/4 segments before
+  hitting a likely substitute-translation-model content edge case,
+  since this installation doesn't have the app's actual configured
+  default Ollama model pulled — a documented environment limitation of
+  this specific benchmark run, not a KhmerDub Studio defect). Also
+  surfaced a genuine, previously-unmeasured VRAM contention
+  observation: Ollama's own keep-alive behavior kept its model
+  resident in VRAM into the following `tts` stage, briefly competing
+  with MMS-TTS for the same 8 GB budget — didn't cause a failure this
+  run, recorded as an observation, not filed as a bug (cross-process
+  coordination with an independent third-party service is out of
+  scope).
+* **AppImage packaging genuinely failed twice under real disk/memory
+  exhaustion during this session** (`electron-builder`'s AppImage
+  compression step was killed mid-write both times, leaving a
+  corrupt/truncated, non-executable artifact each time — caught by
+  checking the file's size and permission bits, not trusted from the
+  build tool's own exit code, which reported success once despite the
+  underlying compression having been killed). Recovered by verifying
+  the final translation fixes in dev mode instead, which exercises the
+  identical backend code without the expensive packaging step. Not a
+  packaging regression — Phase 23's packaging config itself is
+  unchanged this phase; this was purely a resource-exhaustion artifact
+  of this session's own repeated rebuild-and-verify cycles. Disk/memory
+  were actively monitored throughout (per the standing `df -h`/`free -h`
+  monitoring practice from Phase 23), and cleanup (stray orphaned
+  backend processes, stale build staging directories, unloading
+  Ollama's resident model) recovered headroom each time it got tight.
+* ROADMAP.md and this file's Progress/Current-Phase sections updated.
+  **Phase 25 is the roadmap's final phase** — there is no Phase 26.
 
 Do not store permanent documentation here.
 
@@ -3427,10 +3565,14 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 25 — Release Candidate** (per `ROADMAP.md`,
-post-insertion numbering)
-
-Phase 24 is complete. Phase 25 is not yet planned.
+There is no next roadmap phase. All 26 phases (0–25) are complete —
+see `ROADMAP.md`'s Final Release Goal section. Remaining work is the
+standing Low Priority backlog (Windows/macOS packaging, deb/rpm, full
+auto-update, code signing, a backup-retention policy, Diarization
+plugin category, plugin config passing, a Settings "Plugins" tab,
+Frontend E2E) and any future initiative the user starts separately —
+including, whenever an actual commercial release is on the table, the
+MMS-TTS CC-BY-NC-4.0 reckoning tracked since Phase 13/ADR-0015.
 
 ---
 
