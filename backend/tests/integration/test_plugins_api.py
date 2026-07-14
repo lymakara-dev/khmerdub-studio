@@ -1,8 +1,10 @@
 """Plugin system API and startup-validation tests (ADR-0022)."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -79,8 +81,7 @@ async def _client(settings: Settings) -> AsyncIterator[AsyncClient]:
         yield client
 
 
-@pytest.mark.anyio
-async def test_startup_raises_on_conflicting_enabled_plugins(tmp_path: Path) -> None:
+def test_startup_raises_on_conflicting_enabled_plugins(tmp_path: Path) -> None:
     plugins_dir = tmp_path / "plugins"
     _write_translation_plugin(plugins_dir, "translator-one", "TranslatorOne")
     _write_translation_plugin(plugins_dir, "translator-two", "TranslatorTwo")
@@ -91,13 +92,15 @@ async def test_startup_raises_on_conflicting_enabled_plugins(tmp_path: Path) -> 
         enabled_plugins="translator-one,translator-two",
     )
 
-    with pytest.raises(PluginConfigurationError):
+    async def scenario() -> None:
         async with _client(settings):
             pass
 
+    with pytest.raises(PluginConfigurationError):
+        asyncio.run(scenario())
 
-@pytest.mark.anyio
-async def test_list_plugins_reports_a_loaded_and_enabled_plugin(tmp_path: Path) -> None:
+
+def test_list_plugins_reports_a_loaded_and_enabled_plugin(tmp_path: Path) -> None:
     plugins_dir = tmp_path / "plugins"
     _write_translation_plugin(
         plugins_dir, "fixture-translator", "FixtureTranslationProvider"
@@ -109,11 +112,15 @@ async def test_list_plugins_reports_a_loaded_and_enabled_plugin(tmp_path: Path) 
         enabled_plugins="fixture-translator",
     )
 
-    async with _client(settings) as client:
-        response = await client.get("/api/v1/plugins")
+    async def scenario() -> tuple[int, dict[str, Any]]:
+        async with _client(settings) as client:
+            response = await client.get("/api/v1/plugins")
+        return response.status_code, response.json()
 
-    assert response.status_code == 200
-    body = response.json()["data"]
+    status_code, payload = asyncio.run(scenario())
+
+    assert status_code == 200
+    body = payload["data"]
     assert len(body) == 1
     assert body[0]["name"] == "fixture-translator"
     assert body[0]["provider_type"] == "translation"
@@ -122,10 +129,7 @@ async def test_list_plugins_reports_a_loaded_and_enabled_plugin(tmp_path: Path) 
     assert body[0]["error"] is None
 
 
-@pytest.mark.anyio
-async def test_list_plugins_reports_a_loaded_but_disabled_plugin(
-    tmp_path: Path,
-) -> None:
+def test_list_plugins_reports_a_loaded_but_disabled_plugin(tmp_path: Path) -> None:
     plugins_dir = tmp_path / "plugins"
     _write_translation_plugin(
         plugins_dir, "fixture-translator", "FixtureTranslationProvider"
@@ -137,18 +141,19 @@ async def test_list_plugins_reports_a_loaded_but_disabled_plugin(
         enabled_plugins="",
     )
 
-    async with _client(settings) as client:
-        response = await client.get("/api/v1/plugins")
+    async def scenario() -> dict[str, Any]:
+        async with _client(settings) as client:
+            response = await client.get("/api/v1/plugins")
+        return response.json()
 
-    body = response.json()["data"]
+    payload = asyncio.run(scenario())
+
+    body = payload["data"]
     assert body[0]["status"] == "disabled"
     assert body[0]["enabled"] is False
 
 
-@pytest.mark.anyio
-async def test_list_plugins_reports_a_failed_plugin_with_its_reason(
-    tmp_path: Path,
-) -> None:
+def test_list_plugins_reports_a_failed_plugin_with_its_reason(tmp_path: Path) -> None:
     plugins_dir = tmp_path / "plugins"
     plugin_dir = plugins_dir / "bad-manifest"
     plugin_dir.mkdir(parents=True)
@@ -159,25 +164,32 @@ async def test_list_plugins_reports_a_failed_plugin_with_its_reason(
         data_directory=tmp_path,
     )
 
-    async with _client(settings) as client:
-        response = await client.get("/api/v1/plugins")
+    async def scenario() -> dict[str, Any]:
+        async with _client(settings) as client:
+            response = await client.get("/api/v1/plugins")
+        return response.json()
 
-    body = response.json()["data"]
+    payload = asyncio.run(scenario())
+
+    body = payload["data"]
     assert body[0]["name"] == "bad-manifest"
     assert body[0]["status"] == "failed"
     assert body[0]["provider_type"] is None
     assert body[0]["error"] is not None
 
 
-@pytest.mark.anyio
-async def test_list_plugins_returns_empty_list_when_no_plugins_directory(
+def test_list_plugins_returns_empty_list_when_no_plugins_directory(
     tmp_path: Path,
 ) -> None:
     settings = Settings(
         environment="test", log_directory=tmp_path / "logs", data_directory=tmp_path
     )
 
-    async with _client(settings) as client:
-        response = await client.get("/api/v1/plugins")
+    async def scenario() -> dict[str, Any]:
+        async with _client(settings) as client:
+            response = await client.get("/api/v1/plugins")
+        return response.json()
 
-    assert response.json()["data"] == []
+    payload = asyncio.run(scenario())
+
+    assert payload["data"] == []

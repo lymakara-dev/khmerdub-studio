@@ -1,5 +1,6 @@
 """Provider registry tests (part 08; ADR-0011, ADR-0012, ADR-0013)."""
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -178,8 +179,7 @@ def test_default_registry_substitutes_an_enabled_plugin(
     assert isinstance(registry.get_speech(), FasterWhisperProvider)
 
 
-@pytest.mark.anyio
-async def test_the_substituted_plugin_provider_actually_translates(
+def test_the_substituted_plugin_provider_actually_translates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from backend.app.config import Settings
@@ -196,7 +196,11 @@ async def test_the_substituted_plugin_provider_actually_translates(
     )
 
     registry = default_provider_registry()
-    result = await registry.get_translation().translate("hello")
+
+    async def scenario() -> str:
+        return await registry.get_translation().translate("hello")
+
+    result = asyncio.run(scenario())
 
     assert result == "[km] hello"
 
