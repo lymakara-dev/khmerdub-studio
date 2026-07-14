@@ -255,6 +255,48 @@ def test_translate_batch_strips_a_leading_thinking_block() -> None:
     assert result == ("សួស្តី", "លាហើយ")
 
 
+def test_translate_single_text_falls_back_to_thinking_when_response_is_empty() -> None:
+    """Reproduced live against a real Ollama model (qwen3.5-ubuntu): under
+    `format: "json"`, the model left `response` as an empty string and put
+    its entire JSON answer in Ollama's separate `thinking` field instead --
+    a distinct API-envelope-shape issue from the inline <think> tag case
+    above, not text markup embedded inside `response`."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "response": "",
+                "thinking": json.dumps({"translation": "សួស្តី"}),
+            },
+        )
+
+    provider = _provider(handler)
+
+    result = asyncio.run(provider.translate("hello"))
+
+    assert result == "សួស្តី"
+
+
+def test_translate_single_text_prefers_response_over_thinking() -> None:
+    """A non-empty `response` is always used, even if `thinking` is also set."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "response": json.dumps({"translation": "សួស្តី"}),
+                "thinking": json.dumps({"translation": "wrong"}),
+            },
+        )
+
+    provider = _provider(handler)
+
+    result = asyncio.run(provider.translate("hello"))
+
+    assert result == "សួស្តី"
+
+
 # --- refine_batch: success and fallback (ADR-0014) ----------------------------
 
 

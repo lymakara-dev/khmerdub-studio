@@ -425,6 +425,14 @@ class OllamaTranslationProvider(TranslationProvider):
                     "prompt": prompt,
                     "format": "json",
                     "stream": False,
+                    # Reproduced live: a reasoning-capable model can still
+                    # route its entire structured-JSON answer through
+                    # Ollama's separate `thinking` field (leaving `response`
+                    # empty) even under format:"json" -- this call needs a
+                    # deterministic, parseable answer, not a reasoning
+                    # trace. Older Ollama versions that don't recognize
+                    # `think` simply ignore the unknown field.
+                    "think": False,
                 },
             )
         except httpx.HTTPError as error:
@@ -453,4 +461,16 @@ class OllamaTranslationProvider(TranslationProvider):
             raise TranslationUnavailableError(
                 "Ollama response envelope is missing a 'response' field"
             )
+        if raw_response == "":
+            # Reproduced live against a real model (qwen3.5-ubuntu): under
+            # format:"json", some reasoning-capable model templates leave
+            # `response` empty and put the entire JSON answer in Ollama's
+            # separate `thinking` field instead -- a distinct envelope-shape
+            # issue from an inline <think> tag embedded within `response`
+            # (see _strip_leading_thinking_block), which this doesn't
+            # overlap with since it only applies when `response` itself has
+            # nothing to strip from.
+            thinking = envelope.get("thinking") if isinstance(envelope, dict) else None
+            if isinstance(thinking, str) and thinking != "":
+                return thinking
         return raw_response
