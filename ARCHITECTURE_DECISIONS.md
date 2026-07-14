@@ -3457,11 +3457,195 @@ brainstorming spec this ADR formalizes)
 
 ---
 
+# ADR-0022
+
+Title
+
+Plugin System: Filesystem-Discovered Speech/Translation/TTS Provider
+Plugins with Explicit Opt-In
+
+Date
+
+2026-07-14
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+`backend/app/providers/registry.py`'s module docstring has cited "ADR-
+0011: no manifests, no plugin discovery, no hot-swap — Phases 18/21"
+since Phase 8; neither of those phases delivered it, and ROADMAP.md's
+Phase 22 milestone ("Plugin System") is the next unplanned phase, so it
+lands here. The engineering handbook already sketches a target shape
+that this ADR formalizes rather than invents: a plugin manifest with
+five fields (`name`/`version`/`provider_type`/`entry_point`/
+`minimum_sdk_version`, `docs/engineering/08-provider-system.md:264-
+272`), a "Plugin SDK Roadmap" scoping Version 1 to Speech/Translation/
+TTS providers only (`docs/engineering/16-deployment-roadmap.md:208-
+227`), and a "Plugin Security" section requiring plugins to "declare
+permissions, use approved interfaces, run within defined boundaries,
+be version compatible" while deferring signing to "future versions"
+(`docs/engineering/15-security-performance.md:98-107`).
+
+Verified directly before scoping, not assumed: zero plugin/manifest/
+entry_point/dynamic-import code exists anywhere in `backend/` (grep
+confirmed); the only matches are the docstring negations above.
+`ProviderRegistry` (`registry.py`) is a plain `dict[ProviderCategory,
+BaseProvider]` — exactly one provider per category, `register()`
+already documented as "register (or replace)". `default_provider_
+registry()` hardcodes four provider instances read from `Settings`.
+Phase 19's whitelisted-settings pattern (`settings_registry.py`,
+`RegisteredSetting(key=..., requires_restart=True)`) already exists
+and is the natural home for a plugin-enablement setting.
+
+A full brainstorming pass (`docs/superpowers/specs/2026-07-14-
+phase22-plugin-system-design.md`) resolved six scope calls with the
+user via `AskUserQuestion`, one at a time, before this ADR was written.
+
+---
+
+## Decision
+
+**Six scope calls**, each confirmed individually before design:
+
+1. **Discovery: filesystem plugin directory.** A designated
+   `<data_directory>/plugins/` folder, each subdirectory one plugin
+   (`manifest.toml` + a local Python module) — not pip-installed
+   `entry_points` packages (heavier friction for a packaged Electron
+   desktop app whose runtime-installability story isn't settled until
+   Phase 23) and not bare config-declared module paths (no structured
+   per-plugin manifest).
+2. **Security: declare + validate manifest only.** Manifest shape
+   validation and a `minimum_sdk_version` compatibility gate; no
+   runtime permission enforcement or sandboxing. A loaded plugin is
+   trusted, in-process Python at the same trust level as any other
+   dependency already in the venv — appropriate for a local desktop
+   app where the user chose to drop the plugin in themselves. Signing
+   remains explicitly deferred per the handbook's own "future
+   versions" language.
+3. **Provider scope: Speech/Translation/TTS only.** Matches the
+   handbook's documented Version 1 list exactly; Diarization (added
+   Phase 10, not named in that list) is not made plugin-loadable this
+   phase.
+4. **UI: backend-only.** No new Settings tab. A single read-only
+   `GET /api/v1/plugins` endpoint gives visibility; enabling a plugin
+   is a `Settings` value change via the existing Phase 19 settings
+   API, not a new mutation endpoint or UI control.
+5. **Activation: explicit opt-in via `Settings.enabled_plugins`.** A
+   discovered, validated plugin does not automatically replace a
+   built-in provider — only plugins named in the new whitelisted
+   `enabled_plugins` setting (`requires_restart=True`) actually get
+   registered. Zero plugins present or enabled leaves today's
+   behavior byte-for-byte unchanged. Two enabled plugins targeting the
+   same category is a hard startup configuration error, not a silent
+   pick.
+6. **Manifest format: TOML, `"module:ClassName"` entry_point.**
+   Matches this repo's existing Python-ecosystem convention
+   (`pyproject.toml`) and is more forgiving to hand-author than JSON.
+   `entry_point` resolves via `importlib.util.spec_from_file_location`
+   relative to the plugin's own folder — no `sys.path` mutation, no
+   pip install.
+
+**Failure handling: skip-and-continue**, the seventh call, confirmed
+alongside the others: a plugin that fails manifest validation, version
+compatibility, import, or ABC compliance is recorded as
+`status="failed"` with a human-readable reason and excluded from
+consideration — the app boots normally on built-in providers only.
+The sole exception is the ambiguous-category conflict above, which
+fails startup outright because it is a user-fixable configuration
+contradiction, not a flaky third-party plugin.
+
+**Components** (single WP — see implementation plan for task
+breakdown): `plugin_manifest.py` (manifest parsing, `PLUGIN_SDK_
+VERSION`, compatibility check) and `plugin_loader.py`
+(`discover_plugins()`, `@lru_cache`-wrapped `default_discover_
+plugins()`) both new under `backend/app/providers/`; `registry.py`
+gains the enabled-plugin resolution step and `PluginConfigurationError`;
+`settings.py`/`settings_registry.py` gain `enabled_plugins`; a new
+`backend/app/api/v1/plugins.py` router exposes `GET /api/v1/plugins`;
+`main.py`'s lifespan gains a boot-time conflict check alongside the
+existing `run_startup_recovery()` call.
+
+---
+
+## Alternatives Considered
+
+* **Auto-activate on discovery** (any valid plugin found immediately
+  replaces its category's built-in provider) — rejected: means
+  dropping a folder into `plugins/` silently changes which engine
+  transcribes/translates/synthesizes on next launch, too large a trust
+  jump for unsandboxed in-process code; explicit opt-in costs one
+  extra setting and removes the surprise.
+* **Python package `entry_points`** (pip-installed plugin packages,
+  discovered via `importlib.metadata.entry_points()`) — deferred, not
+  rejected outright: the standard extensible-Python-app pattern, but
+  requires installing into the app's bundled runtime, whose packaging
+  story (Phase 23) doesn't exist yet. Revisit once packaging is real.
+* **Hard failure on any invalid plugin** — rejected: a stray or
+  half-installed plugin folder would brick the whole app on next
+  launch; too large a blast radius for something optional.
+* **JSON manifest** — rejected: no existing precedent for hand-
+  authored JSON config in this repo (existing JSON is all API
+  payloads/generated data); TOML matches `pyproject.toml` and supports
+  comments.
+* **Including Diarization in v1 scope** — rejected: the handbook's own
+  Version 1 list doesn't name it; adding it unilaterally would expand
+  scope beyond what's already documented and decided.
+
+---
+
+## Migration
+
+None. No schema changes. `Settings.enabled_plugins` defaults to `()`,
+so existing deployments/tests see no behavior change until a plugin is
+both dropped in and explicitly enabled.
+
+---
+
+## Risks
+
+* A loaded plugin is unsandboxed in-process Python — equivalent to
+  installing an arbitrary dependency, not a real security boundary.
+  Accepted per scope call 2; revisit if this project's trust model
+  changes (e.g. a future marketplace/remote-plugin version, already
+  named as out of scope here).
+* `entry_point` resolution imports every *discovered* plugin's module
+  (not just enabled ones) in order to ABC-check it, so a plugin with
+  expensive or side-effecting top-level module code pays that cost at
+  every process start regardless of whether it's enabled. Accepted as
+  the simplest design; revisit only if a real plugin's import cost
+  becomes a measured problem.
+* `PLUGIN_SDK_VERSION` starts at a value this phase invents (`1.0.0`)
+  with no prior plugins to validate compatibility semantics against —
+  the tuple-comparison check is intentionally simple and will need
+  real-world plugin authoring experience to prove out.
+
+---
+
+## Related Documents
+
+08 Provider System / 15 Security & Performance / 16 Deployment
+Roadmap / 02 System Architecture (Plugin Architecture section)
+
+ADR-0011 (the original "no manifests, no plugin discovery" deferral
+this ADR resolves)
+
+ADR-0019 (the whitelisted settings registry `enabled_plugins` extends)
+
+`docs/superpowers/specs/2026-07-14-phase22-plugin-system-design.md`
+(the brainstorming spec this ADR formalizes)
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0022
+ADR-0023
 
 ...
 
