@@ -58,7 +58,7 @@ describe("BackendManager spawn env", () => {
 
   it("merges config.spawn.env over process.env when spawning", async () => {
     const config = makeConfig({
-      env: { KHMERDUB_DATA_DIR: "/home/user/.config/KhmerDub Studio" },
+      env: { KHMERDUB_DATA_DIRECTORY: "/home/user/.config/KhmerDub Studio" },
     });
     const manager = new BackendManager(config);
 
@@ -67,7 +67,7 @@ describe("BackendManager spawn env", () => {
 
     expect(spawn).toHaveBeenCalledTimes(1);
     const options = vi.mocked(spawn).mock.calls[0]?.[2] as { env?: Record<string, string> };
-    expect(options.env?.["KHMERDUB_DATA_DIR"]).toBe("/home/user/.config/KhmerDub Studio");
+    expect(options.env?.["KHMERDUB_DATA_DIRECTORY"]).toBe("/home/user/.config/KhmerDub Studio");
     expect(options.env?.["PATH"]).toBe(process.env["PATH"]);
   });
 

@@ -140,7 +140,20 @@ export function createShellConfig(
           String(port),
         ],
         cwd: resourcesPath ?? repoRoot,
-        env: userDataDir === undefined ? undefined : { KHMERDUB_DATA_DIR: userDataDir },
+        env:
+          userDataDir === undefined
+            ? undefined
+            : {
+                // pydantic-settings maps env_prefix "KHMERDUB_" + the
+                // exact field name, uppercased, with no abbreviation --
+                // verified directly (KHMERDUB_DATA_DIR does NOT work).
+                KHMERDUB_DATA_DIRECTORY: userDataDir,
+                // The backend's log_directory default ("logs/application")
+                // is relative like data_directory, and hits the same
+                // read-only AppImage mount problem (Settings.data_directory
+                // above) if left unset in packaged mode.
+                KHMERDUB_LOG_DIRECTORY: path.join(userDataDir, "logs", "application"),
+              },
       }
     : {
         command: "uv",

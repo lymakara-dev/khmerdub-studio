@@ -28,21 +28,33 @@ describe("createShellConfig packaged mode", () => {
     );
   });
 
-  it("sets KHMERDUB_DATA_DIR from the provided userData path in packaged mode", () => {
+  it("sets KHMERDUB_DATA_DIRECTORY from the provided userData path in packaged mode", () => {
     const config = createShellConfig(
       true,
       "/home/user/.config/KhmerDub Studio",
       "/opt/KhmerDub Studio/resources",
     );
 
-    expect(config.backend.spawn.env?.["KHMERDUB_DATA_DIR"]).toBe(
+    expect(config.backend.spawn.env?.["KHMERDUB_DATA_DIRECTORY"]).toBe(
       "/home/user/.config/KhmerDub Studio",
     );
   });
 
-  it("does not set KHMERDUB_DATA_DIR in dev mode", () => {
+  it("does not set KHMERDUB_DATA_DIRECTORY in dev mode", () => {
     const config = createShellConfig(false);
 
     expect(config.backend.spawn.env).toBeUndefined();
+  });
+
+  it("sets KHMERDUB_LOG_DIRECTORY under the userData path in packaged mode", () => {
+    const config = createShellConfig(
+      true,
+      "/home/user/.config/KhmerDub Studio",
+      "/opt/KhmerDub Studio/resources",
+    );
+
+    expect(config.backend.spawn.env?.["KHMERDUB_LOG_DIRECTORY"]).toBe(
+      "/home/user/.config/KhmerDub Studio/logs/application",
+    );
   });
 });

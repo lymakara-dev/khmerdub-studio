@@ -57,6 +57,7 @@
       "output": "release"
     },
     "files": [
+      "electron/package.json",
       "electron/dist/**/*",
       "dist/**/*"
     ],
@@ -64,6 +65,19 @@
       {
         "from": "../dist/python-runtime",
         "to": "python-runtime"
+      },
+      {
+        "from": "../backend",
+        "to": "backend",
+        "filter": [
+          "**/*",
+          "!tests/**",
+          "!data/**",
+          "!logs/**",
+          "!__pycache__/**",
+          "!**/__pycache__/**",
+          "!requirements*.txt"
+        ]
       }
     ],
     "linux": {
