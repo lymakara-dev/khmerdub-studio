@@ -3648,11 +3648,214 @@ ADR-0019 (the whitelisted settings registry `enabled_plugins` extends)
 
 ---
 
+# ADR-0023
+
+Title
+
+Packaging: Linux AppImage with a Bundled CUDA Python Runtime,
+Auto-Update Deferred
+
+Date
+
+2026-07-14
+
+Status
+
+Accepted
+
+---
+
+## Context
+
+The backend is spawned via `uv run --extra dev python -m uvicorn
+backend.app.main:app ...` (`frontend/electron/config.ts`,
+`createShellConfig`) — a pure development mechanism requiring `uv`,
+Python 3.13, and this repository's full source checkout (`cwd:
+repoRoot`) on the machine. No mechanism exists for running the backend
+without them, and the AI dependency stack is heavy (torch+CUDA,
+faster-whisper, pyannote's dependency tree, transformers/MMS-TTS) — a
+packaging risk flagged as early as the Phase 10 sprint notes. The
+engineering handbook's Deployment & Roadmap part
+(`docs/engineering/16-deployment-roadmap.md`) describes a far larger
+aspirational scope for this milestone: multi-platform installers
+(AppImage/deb/rpm/Windows installer+zip, macOS DMG), code signing, a
+full auto-update system (signed metadata, rollback, delta updates,
+user consent), and project-file schema migration — matching this
+project's established pattern, the phase scopes down from that text
+via explicit choices with the user, not silently.
+
+Verified directly before scoping, not assumed: no `electron-builder`
+or `electron-updater` dependency exists anywhere (`frontend/
+package.json` grep); no packaging config of any kind exists; `npm run
+build`/`build:electron` only compile TypeScript/bundle the renderer —
+neither produces a distributable package. ADR-0007 already made this
+app database-authoritative with no on-disk project file, so the
+handbook's "Project File Compatibility"/"Backup Strategy" sections
+(format/schema/app version, migration) do not apply as literally
+written. `main.ts` already resolves `app.getPath("userData")` for
+logs — an existing, reusable precedent for where packaged-mode
+per-user data belongs.
+
+A full brainstorming pass (`docs/superpowers/specs/2026-07-14-
+phase23-packaging-design.md`) resolved seven scope calls with the
+user via `AskUserQuestion`, one at a time, before this ADR was
+written.
+
+---
+
+## Decision
+
+**Seven scope calls**, each confirmed individually before design:
+
+1. **Python bundling: a portable Python + venv as an Electron
+   `extraResource`.** Not PyInstaller/Nuitka freezing (real,
+   undocumented friction with PyTorch/CUDA's dynamic loading — would
+   need its own spike to de-risk) and not "require a system Python"
+   (doesn't fulfill the handbook's actual self-containment goal).
+   Stays close to how the app already runs in dev — same `uvicorn`
+   entry point, same code — only the interpreter/package source
+   changes.
+2. **Platform: Linux only this phase.** The only platform with a real
+   machine to both build AND verify on, including the GPU-dependent
+   bundled CUDA/torch stack. Windows/macOS deferred rather than
+   cross-compiled blind.
+3. **Format: AppImage only.** electron-builder's simplest Linux
+   target; deb/rpm's maintainer-script/dependency-metadata work
+   deferred.
+4. **Auto-update: deferred entirely.** No update-feed hosting or
+   code-signing infrastructure exists yet, and deciding them under
+   this phase would be premature — revisit once there's an actual
+   release to auto-update *to*. The ROADMAP milestone keeps its
+   existing name ("Packaging & Auto Update") per this project's
+   standing rule against renaming a phase's milestone even when
+   delivered scope is narrower (precedent: Phase 14 "Timeline
+   Editor").
+5. **DB migration safety: automatic backup before Alembic migrations
+   run at packaged-app startup.** ADR-0007's no-project-file design
+   means the handbook's file-compatibility sections don't apply
+   literally, but a real user's real SQLite database, upgraded across
+   packaged-app versions, is a genuinely new risk packaging
+   introduces. A cheap single-file copy before migrations run
+   (skipped when none are pending) addresses the actual risk without
+   a full migration/rollback framework.
+6. **CI: a new packaging job, artifact only, no release publish.**
+   Extends the Phase 21 CI workflow to build the AppImage and upload
+   it as a build artifact on a Linux runner — proves reproducibility
+   outside the one dev machine without yet deciding distribution.
+7. **Bundled torch: CUDA-enabled, matching dev.** The packaged
+   AppImage behaves identically to dev on this machine — real
+   GPU-accelerated inference, consistent with Phase 20's GPU-aware
+   scheduling work. Installer size will be several GB, an accepted
+   tradeoff. CPU-only was rejected as a real, severe performance
+   regression versus that work. A CUDA-enabled wheel does not require
+   a GPU to be present to import/run — `torch.cuda.is_available()`
+   returns `False` and providers already fall back to CPU, unrelated
+   to packaging.
+
+**Architecture.** A build-time step (`scripts/build_python_runtime.sh`)
+uses `uv` to produce a relocatable, production-only Python 3.13 +
+dependency set (`--extra dev` excluded, CUDA torch included) into
+`dist/python-runtime/`; `electron-builder` bundles it as an
+`extraResource`, producing a Linux AppImage. `createShellConfig
+(isPackaged)` — already threading `isPackaged` through, unused for
+this purpose today — branches: dev keeps the existing `uv run` spawn;
+packaged mode spawns the bundled interpreter
+(`<resourcesPath>/python-runtime/bin/python -m uvicorn ...`) with a
+new `KHMERDUB_DATA_DIR` env var (sourced from `app.getPath
+("userData")`, mirroring the existing logs precedent) replacing the
+relative dev-tree `data_directory` default, since an AppImage mount is
+read-only.
+
+---
+
+## Alternatives Considered
+
+* **PyInstaller/Nuitka freezing into a standalone executable** —
+  deferred, not rejected outright: smaller attack surface and
+  arguably cleaner, but freezing tools have real, documented friction
+  with PyTorch/CUDA's dynamic loading and native extensions. Revisit
+  as its own spike if the bundled-venv approach proves genuinely
+  inadequate (e.g. size becomes a hard blocker).
+* **Require a system Python** — rejected: ships the Electron shell
+  only, still expects `uv`/Python present separately, which doesn't
+  fulfill "reliable desktop releases" for a non-technical end user.
+* **Windows/macOS this phase** — deferred: neither has a real test
+  machine, so packages for them would never have actually been
+  launched before shipping — an unacceptable risk for a
+  bundled-Python app where native dependency issues are exactly the
+  kind of thing that only surfaces by running it.
+* **deb/rpm this phase** — deferred: real packaging-metadata work
+  (maintainer scripts, dependency declarations) for marginal benefit
+  before there is even a first real release.
+* **Wire electron-updater against GitHub Releases, unsigned** —
+  rejected: gets update plumbing in place early at the cost of
+  shipping an update path that isn't yet trustworthy enough for a
+  real public release, and Windows/macOS (where unsigned updates are
+  actively refused/scare-warned) are moot since both are deferred
+  anyway.
+* **CPU-only bundled torch** — rejected: real, severe performance
+  regression versus multiple phases' GPU optimization work; would also
+  need its own settings/detection story for GPU-equipped users.
+* **A full project-file/schema-migration framework** — superseded by
+  ADR-0007's no-project-file, database-authoritative design; the
+  DB-backup step is this phase's right-sized answer to the real risk
+  that decision leaves.
+
+---
+
+## Migration
+
+None. No schema changes. Packaged-mode behavior is entirely new code
+paths (`isPackaged` branches); dev-mode behavior is unchanged.
+
+---
+
+## Risks
+
+* Installer size will be multi-gigabyte (CUDA torch + the full AI
+  dependency stack) — accepted per scope call 7 as the cost of a
+  genuinely GPU-capable local-AI desktop app; revisit only if this
+  becomes a measured, real adoption blocker.
+* This phase's packaging has been built and verified on exactly one
+  machine (this dev machine's specific Linux distribution, kernel, and
+  GPU/driver combination) — real portability across other Linux
+  distributions/driver versions is unproven. Accepted as the necessary
+  first step; the CI packaging job (scope call 6) at least proves the
+  build itself is reproducible outside this one machine, though it
+  does not prove runtime portability across distributions.
+* No code signing: an unsigned AppImage may trigger OS-level warnings
+  on some distributions/security postures. Accepted as low-stakes for
+  a pre-1.0, non-public-release-yet project; revisit alongside
+  auto-update and any public distribution decision.
+* The DB-backup-before-migration step adds disk usage (one extra
+  SQLite-file-sized copy per version upgrade that has pending
+  migrations) with no automatic cleanup of old backups this phase —
+  accepted as a Low Priority follow-up, not a blocker, since SQLite
+  files in this project are small and migrations are infrequent.
+
+---
+
+## Related Documents
+
+16 Deployment & Roadmap / 02 System Architecture / 12 Electron IPC
+(backend process lifecycle)
+
+ADR-0007 (the no-project-file, database-authoritative design this
+ADR's migration-safety scope call is sized against)
+
+ADR-0020 (the GPU-aware scheduling work scope call 7's CUDA-torch
+decision stays consistent with)
+
+`docs/superpowers/specs/2026-07-14-phase23-packaging-design.md` (the
+brainstorming spec this ADR formalizes)
+
+---
+
 # Future ADR Numbers
 
 Reserve numbers sequentially.
 
-ADR-0023
+ADR-0024
 
 ...
 
