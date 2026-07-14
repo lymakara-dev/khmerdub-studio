@@ -46,7 +46,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 19    | Settings & Provider Management | ✅ Complete    |
 | 20    | Performance Optimization       | ✅ Complete    |
 | 21    | Testing & Quality Assurance    | ✅ Complete    |
-| 22    | Plugin System                  | ⬜ Not Started |
+| 22    | Plugin System                  | ✅ Complete    |
 | 23    | Packaging & Auto Update        | ⬜ Not Started |
 | 24    | Documentation Finalization     | ⬜ Not Started |
 | 25    | Release Candidate              | ⬜ Not Started |
@@ -57,15 +57,15 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 22 — Plugin System**
+**Phase 23 — Packaging & Auto Update**
 
 Status
 
 ⬜ Not Started
 
-Phase 21 (Testing & Quality Assurance) is complete. Phase 22 is not yet
-planned. The active implementation tasks for the current phase are
-tracked in `TASKS.md`.
+Phase 22 (Plugin System) is complete. Phase 23 is not yet planned. The
+active implementation tasks for the current phase are tracked in
+`TASKS.md`.
 
 (Phase 18 — Export was inserted on 2026-07-10 by user decision, resolving
 the gap ADR-0016 surfaced: the original v2.0 table had no Export phase.
@@ -445,6 +445,21 @@ Deliverables
 * Deliberately deferred, not built (confirmed with the user during brainstorming, recorded in ADR-0021 and TASKS.md Low Priority): frontend E2E automation via Playwright against the real Electron app, and a curated benchmark media dataset with human-graded AI output quality validation — both open-ended, ongoing investments better suited to their own initiative than a single phase's checklist.
 * Quality gates: backend `ruff` clean, canonical `mypy` (`backend.app`-scoped) zero new errors, `pytest` 595 passed (up from 581); frontend `npm test` 977/977 passed, `tsc -b` clean, Vite + Electron builds, oxlint clean (pre-existing warning only) — verified locally AND via the new CI workflow itself.
 
+## Phase 22 — Plugin System
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* **Plugin SDK Roadmap Version 1 (ADR-0022), delivered as a single work package.** `registry.py`'s own module docstring had cited "ADR-0011: no manifests, no plugin discovery, no hot-swap — Phases 18/21" since Phase 8; neither of those phases delivered it, so it landed here. Third-party code can now provide Speech/Translation/TTS providers that register through the existing `ProviderRegistry` via a manifest, without touching core pipeline code, exactly as the engineering handbook's Plugin SDK Roadmap (part 16) described.
+* **Filesystem plugin discovery.** `backend/app/providers/plugin_manifest.py` + `plugin_loader.py`: each subdirectory of `<data_directory>/plugins/` is one plugin — a `manifest.toml` (`name`/`version`/`provider_type`/`entry_point`/`minimum_sdk_version`) plus a local Python module. `PLUGIN_SDK_VERSION` (`1.0.0`) gates compatibility via ordinary semver-tuple comparison. `entry_point` (`"module:ClassName"`) is dynamically imported via `importlib.util.spec_from_file_location` — no `sys.path` mutation, no pip install required. Discovery is read-only (never creates the directory) and cached per-path (not a bare no-arg cache, to stay test-isolation-safe).
+* **Explicit opt-in activation, not auto-replace-on-discovery.** A new whitelisted `Settings.enabled_plugins` (comma-separated `str` — Phase 19's settings-registry whitelist only supports `bool | int | str`, a real gap caught and corrected during plan-writing before any code existed) is the only thing that makes a discovered, validated plugin actually replace its category's built-in provider in `default_provider_registry()`. Zero plugins present or enabled leaves pre-Phase-22 behavior byte-for-byte unchanged. Two enabled plugins naming the same category is a hard `PluginConfigurationError`, checked once at app startup so a real conflict fails at boot, not on the first pipeline run.
+* **Skip-and-continue failure handling.** A plugin that fails manifest validation, the SDK-version gate, import, or ABC compliance is recorded with a human-readable reason and simply excluded — the app boots normally on built-in providers only. `GET /api/v1/plugins` (read-only, no mutation endpoint — enabling remains a `Settings` change via the existing Phase 19 settings API) surfaces every discovered plugin's identity and status (`loaded`/`disabled`/`failed`) for diagnosis.
+* **Deliberately out of scope this phase** (confirmed with the user across six scope calls during brainstorming, recorded in ADR-0022 and TASKS.md Low Priority): Diarization plugin support (the handbook's v1 list only names Speech/Translation/TTS); any runtime sandboxing/permission enforcement beyond manifest validation and the version gate (plugin signing remains a stated "future version" per the handbook); a frontend/Settings-tab UI (backend + the one read endpoint only); passing plugin-specific configuration through the manifest (a plugin needing its own config reads `get_settings()` directly).
+* Quality gates: backend `ruff` clean, canonical `mypy` (`backend.app`-scoped) zero new errors, `pytest` 634 passed (up from 595, run twice for stability); zero frontend files touched — a backend-only phase, matching Phase 15's precedent, so no CDP live check was performed (nothing user-facing changed).
+
 ---
 
 # Phase Completion Rules
@@ -475,7 +490,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 22 — Plugin System**
+**Phase 23 — Packaging & Auto Update**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 

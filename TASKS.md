@@ -20,7 +20,7 @@ AI coding agents should update this document as work progresses.
 
 # Current Phase
 
-**Phase 21 — Testing & Quality Assurance**
+**Phase 22 — Plugin System**
 
 Status
 
@@ -30,60 +30,105 @@ Status
 
 # Sprint Goal
 
-Close a testing/tooling gap per **ADR-0021**, not add a new pipeline
-stage — the 9-stage pipeline has been fully real since Phase 18, and
-Phase 20 closed out performance work. This project has no CI (`.github/
-workflows/` was empty despite a real `git remote` now existing), no
-coverage measurement/enforcement, no frontend E2E tooling, and an
-empty `docs/benchmarks/`. Five scope calls (confirmed with the user
-one at a time during brainstorming, see `docs/superpowers/specs/
-2026-07-13-phase21-testing-qa-design.md`): CI is in scope now that a
-remote exists; frontend E2E (Playwright/real Electron) is deferred —
-the existing full-pipeline backend integration test plus the CDP
-live-check technique already cover this; coverage is measured AND
-enforced at the handbook's four layer thresholds, not just reported;
-a curated benchmark dataset with human-graded AI validation is
-deferred — open-ended ongoing practice, not a one-phase deliverable;
-stress/recovery/security gets targeted scenario tests for named gaps
-only (process-restart recovery, low-disk-space, provider outages),
-not generic volume stress.
+Deliver "Plugin SDK Roadmap Version 1" per **ADR-0022**: let
+third-party code provide Speech/Translation/TTS providers that
+register through the existing `ProviderRegistry`
+(`backend/app/providers/registry.py`) via a filesystem-discovered
+plugin manifest, without touching core pipeline code.
+`registry.py`'s own module docstring had cited "ADR-0011: no
+manifests, no plugin discovery, no hot-swap — Phases 18/21" since
+Phase 8; neither of those phases delivered it, so it landed here.
+Six scope calls (confirmed with the user one at a time during
+brainstorming, see `docs/superpowers/specs/
+2026-07-14-phase22-plugin-system-design.md`): discovery is a
+filesystem `plugins/` directory (not pip-installed `entry_points`,
+not bare config-declared module paths); security is manifest
+validation + an SDK-version compatibility gate only, no sandboxing
+(explicitly deferred, matching the handbook's own "future versions
+may support plugin signing"); provider scope is Speech/Translation/
+TTS only, matching the handbook's documented v1 list (Diarization
+excluded); no frontend/Settings-tab UI this phase, a read-only
+`GET /api/v1/plugins` endpoint instead; activation is explicit
+opt-in via a new `Settings.enabled_plugins` setting, not
+auto-replace-on-discovery; a plugin that fails to load is
+skip-and-continue (logged + reported via the read endpoint), except
+two enabled plugins targeting the same category, which is a hard
+startup configuration error.
 
 Definition of Done
 
-* `.github/workflows/ci.yml`: GitHub Actions CI on push to `main` and
-  on `pull_request`, mirroring the existing local backend/frontend
-  quality gates exactly.
-* Per-layer coverage enforced as a CI-failing gate: backend via a new
-  `scripts/check_coverage.py` (domain ≥90%, application ≥85%,
-  infrastructure+providers+workers+api+config ≥75%), frontend via
-  `@vitest/coverage-v8` thresholds on `src/**` (≥70%).
-* Three new backend integration test suites for handbook gaps not
-  already covered: process-restart recovery (drives the real,
-  previously zero-coverage `run_startup_recovery()`), low-disk-space
-  scheduling (drives the real Phase 20 `StdlibResourceManager` render-
-  slot gate), provider-outage retry recovery (drives the real
-  `RetryPolicy` end to end through the scheduler).
-* Any coverage bucket that misses its threshold after the above lands
-  gets targeted backfill, capped: a genuinely expensive-to-close gap
-  becomes a recorded Low Priority follow-up rather than blocking
-  closure.
-* A new `docs/engineering/testing/manual-qa-checklist.md`, converting
-  handbook part 14's Manual Testing/Release Checklist prose into an
-  actual reusable checklist.
-* Quality gates: backend `ruff` clean, `mypy` zero new errors,
-  `pytest` all green; frontend `npm test`, `tsc -b`, both builds,
-  oxlint (pre-existing warning only) — verified locally AND via the
-  new CI workflow actually running green on `main`.
+* `backend/app/providers/plugin_manifest.py` + `plugin_loader.py`:
+  TOML manifest parsing (`name`/`version`/`provider_type`/
+  `entry_point`/`minimum_sdk_version`), SDK-version compatibility
+  check, `importlib`-based dynamic loading of the entry-point class
+  (no `sys.path` mutation, no pip install), ABC-compliance
+  verification — never raising for a single bad plugin.
+* `Settings.enabled_plugins` (comma-separated `str`, not
+  `tuple[str, ...]` — the settings-registry whitelist only supports
+  `bool | int | str`): a discovered plugin only replaces its
+  category's built-in provider once named here.
+* `default_provider_registry()` substitutes an enabled, successfully
+  loaded plugin's provider for its category; two enabled plugins
+  naming the same category raises `PluginConfigurationError`, checked
+  once at app startup (`main.py`'s lifespan) so it fails at boot.
+* `GET /api/v1/plugins`: read-only list of every discovered plugin's
+  identity and load status (`loaded`/`disabled`/`failed`, with a
+  human-readable `error` for failures).
+* Quality gates: backend `ruff` clean, canonical `mypy`
+  (`backend.app`-only scope) zero new errors, `pytest -q` all green
+  (run twice for stability); zero frontend changes this phase
+  (backend-only, matching Phase 15's precedent).
 
 ---
 
 # Work Packages
 
-Per-WP sub-agent cycle, dependency order WP-1 -> WP-2 -> WP-3. Full
-task-level detail (exact code, exact steps) lives in the implementation
-plan: `docs/superpowers/plans/2026-07-13-phase21-testing-qa.md`.
+Single WP, one dispatch (per ADR-0022: the plugin loader, registry
+substitution, settings field, and read endpoint form one cohesive,
+backend-only unit). Full task-level detail (exact code, exact TDD
+steps — 7 tasks) lives in the implementation plan: `docs/superpowers/
+plans/2026-07-14-phase22-plugin-system.md`.
 
-## WP-1: CI + per-layer coverage enforcement (backend + frontend) -- DONE (`5b436db`)
+## WP-1: Plugin System (backend only) -- DONE (`07205a9`)
+
+* [x] `plugin_manifest.py`: TOML manifest parsing, `PLUGIN_SDK_VERSION`
+  (`1.0.0`), semver-tuple compatibility check — 10 tests
+* [x] `plugin_loader.py`: `discover_plugins`/`default_discover_plugins`
+  (cached by `plugins_dir`, not a bare no-arg cache — required for
+  test isolation), dynamic `importlib`-based entry-point loading,
+  ABC-compliance check, skip-and-continue per-plugin failure handling
+  — 12 tests
+* [x] `Settings.enabled_plugins` (comma-separated `str`) +
+  `parse_enabled_plugins`/`resolve_enabled_plugins`/
+  `PluginConfigurationError` — a name in `enabled_plugins` with no
+  matching loaded plugin is ignored (logged); two enabled plugins for
+  one category raises — 7 tests
+* [x] `default_provider_registry()` substitutes an enabled plugin's
+  provider for its category, built-in providers otherwise unchanged —
+  4 tests including a real fixture plugin's `.translate()` call
+  round-tripping through the whole discovery → registry chain
+* [x] `main.py` lifespan calls `validate_plugin_configuration(app_settings)`
+  before `initialize_queue_engine` — a real category conflict fails
+  app startup — 1 test
+* [x] `GET /api/v1/plugins`: read-only list of every discovered
+  plugin's identity/status/error/enabled flag — 4 tests
+* [x] `providers/__init__.py`/`base.py` docstrings updated (the
+  ADR-0011 "no manifests, no plugin discovery" deferral this phase
+  resolves) + new public exports
+* [x] Lead fixes during review: a circular import (`registry.py` ->
+  `plugin_loader.py` -> `plugin_manifest.py` -> `registry.py` for
+  `ProviderCategory`) resolved with a function-local import inside
+  `default_provider_registry()`; the plan's own async test code used
+  bare `async def test_...()` with `pytest.mark.anyio`, which works
+  but is a new convention for this suite — rewritten to the
+  established sync-`def`-wrapping-`asyncio.run(scenario())` pattern
+  every other async test here already uses, for consistency
+* [x] Quality gate (lead-independently-rerun in the worktree before
+  merge, twice for the full suite): `ruff check .` clean, `mypy`
+  (bare) clean, `pytest -q` 634/634 both runs. Zero frontend files
+  touched (backend-only phase, confirmed via `git diff --stat`).
+
+## WP-1 (historical, Phase 21): CI + per-layer coverage enforcement (backend + frontend) -- DONE (`5b436db`)
 
 * [x] Backend coverage config: `pytest-cov` JSON reporting wired via
   `[tool.coverage.run]`/`[tool.coverage.report]` in `pyproject.toml`
@@ -107,7 +152,7 @@ plan: `docs/superpowers/plans/2026-07-13-phase21-testing-qa.md`.
   passed (581 + 5 new), `npm test` 977/977, `tsc -b` clean, both
   builds clean, oxlint pre-existing warning only
 
-## WP-2: Targeted scenario tests (backend) -- DONE (`d332eb8`)
+## WP-2 (historical, Phase 21): Targeted scenario tests (backend) -- DONE (`d332eb8`)
 
 * [x] `test_process_restart_recovery.py`: drives the real
   `run_startup_recovery()` (already wired into `app.main`'s lifespan,
@@ -154,7 +199,7 @@ plan: `docs/superpowers/plans/2026-07-13-phase21-testing-qa.md`.
   terminal *event*, not an intermediate status value that a later
   step may still overwrite.
 
-## WP-3: Coverage remediation, manual QA doc -- DONE (`178be2d`)
+## WP-3 (historical, Phase 21): Coverage remediation, manual QA doc -- DONE (`178be2d`)
 
 * [x] Coverage remediation pass: no remediation needed, every layer
   cleared its threshold with real margin on the first measurement —
@@ -208,6 +253,25 @@ rewrite — is lead-only per standing governance, not a sub-agent task.)
 
 # Low Priority
 
+* [ ] (Phase 22, ADR-0022) Diarization plugin support — the handbook's
+  documented v1 Plugin SDK list only names Speech/Translation/TTS;
+  Diarization was deliberately excluded from this phase's scope, not
+  forgotten. The mechanism (manifest + `ProviderRegistry.register`) is
+  identical regardless of category, so this is a small follow-up
+  whenever it's actually needed.
+* [ ] (Phase 22, ADR-0022) Passing plugin-specific configuration
+  through the manifest — not previously called out in the ADR, caught
+  while writing the implementation plan. A plugin provider class must
+  currently be constructable with zero arguments; a plugin needing its
+  own config (API keys, model paths) reads it directly via
+  `backend.app.config.get_settings()` itself. Revisit if a real plugin
+  author's need surfaces this as a real gap rather than a theoretical
+  one.
+* [ ] (Phase 22, ADR-0022) A Settings "Plugins" tab (read-only list of
+  discovered plugins/status, mirroring `GET /api/v1/plugins`) —
+  deliberately deferred, backend-only this phase (confirmed with the
+  user during brainstorming). Revisit once the plugin-loading mechanism
+  has been used for real, or bundle into a future Settings-page pass.
 * [ ] (Phase 21, ADR-0021) Frontend E2E via Playwright against the real
   Electron app — deliberately deferred, not built: the existing
   backend full-pipeline integration test plus the established
@@ -476,6 +540,7 @@ No architecture changes are allowed without updating the Architecture Decision R
 * [x] Phase 19 — Settings & Provider Management (WP-1 → WP-3: whitelisted typed settings registry + startup overrides, provider management API structurally proven not to load models, six-tab Settings page with live theme apply; ADR-0019; 554 backend + 955 frontend tests; CDP live check changed a real setting and verified the DB row + restart note, tested a real provider's health check, and flipped the `dark` class live via the theme picker)
 * [x] Phase 20 — Performance Optimization (WP-1 → WP-3: real GPU/VRAM-aware scheduling + provider idle-unload + `GET /system/metrics`, phrase cache for the translation stage, real Dashboard page with a poll-based system health panel; ADR-0020; 581 backend + 977 frontend tests; CDP live check navigated to the real Dashboard via a sidebar click and rendered genuine CPU/RAM/disk/GPU-VRAM/queue/provider-latency data from this machine's real RTX 4070; direct-component check confirmed idle-unload against a real, non-fake provider instance)
 * [x] Phase 21 — Testing & Quality Assurance (WP-1 → WP-3: GitHub Actions CI mirroring the local quality gates + per-layer coverage enforcement via `scripts/check_coverage.py`/Vitest thresholds, three targeted scenario test suites for previously-uncovered production code (`run_startup_recovery()`, the render-slot disk-space gate, `RetryPolicy`'s requeue path), coverage remediation (none needed, every bucket cleared its threshold) + a 21-item manual QA checklist; ADR-0021; 595 backend + 977 frontend tests; a real, reproducible test flake found post-merge in the provider-outage tests — DB-status polling observed a transient pre-requeue state — reproduced directly and fixed by settling on the event stream instead, verified with 20 clean reruns; frontend E2E and a curated benchmark dataset deliberately deferred, recorded in Low Priority)
+* [x] Phase 22 — Plugin System (single WP, 7 TDD tasks: filesystem-discovered TOML plugin manifests + `importlib`-based dynamic loading, `Settings.enabled_plugins` explicit opt-in activation, `default_provider_registry()` substitution, boot-time conflict validation, `GET /api/v1/plugins` read endpoint; ADR-0022; 634 backend tests, zero frontend changes (backend-only, matching Phase 15's precedent); lead fixed a circular import and normalized the dispatch's async test style to this suite's established convention during review; no CDP live check — no user-facing UI this phase)
 
 ---
 
@@ -3050,6 +3115,66 @@ Phase 20 notes:
   before any commercial-release decision (recorded since Phase 13).
   ROADMAP.md and this file's Progress/Current-Phase sections updated;
   Phase 22 (Plugin System) is next, not yet planned.
+* **Phase 22 planning.** Brainstormed six scope calls with the user
+  one at a time via `AskUserQuestion` before writing ADR-0022 (see
+  `docs/superpowers/specs/2026-07-14-phase22-plugin-system-design.md`):
+  filesystem plugin directory (not pip `entry_points`, not bare
+  config paths); manifest validation + SDK-version gate only, no
+  sandboxing; Speech/Translation/TTS scope only (Diarization
+  excluded); backend-only, no Settings tab; explicit opt-in via a new
+  `enabled_plugins` setting (not auto-replace-on-discovery);
+  skip-and-continue for a bad plugin, except a same-category conflict
+  between two *enabled* plugins, which is a hard startup error.
+  `registry.py`'s own module docstring had deferred this to "Phases
+  18/21" since Phase 8 — neither delivered it, so it landed here.
+* **Two real gaps caught during plan-writing, before any code
+  existed**, both corrected in the spec/ADR and reflected in the
+  implementation plan: (1) the design's `enabled_plugins:
+  tuple[str, ...]` field wasn't actually representable through Phase
+  19's settings-registry whitelist (`validate_value`/`serialize_value`/
+  `registered_type_name` only support `bool | int | str`) — switched
+  to a comma-separated `str` with a `parse_enabled_plugins()` helper.
+  (2) a bare no-arg `@lru_cache(maxsize=1)` on plugin discovery would
+  have leaked the *first* test's result to every other test's own
+  isolated `tmp_path` data directory — the exact class of bug
+  `backend/tests/conftest.py`'s `_isolated_process_settings` fixture
+  exists to prevent for direct `get_settings()` callers. Fixed by
+  keying the cache by `plugins_dir` itself instead. Also dropped the
+  original "create the directory if missing" behavior — a read-only
+  discovery scan has no reason to write to disk.
+* **WP-1 (single-WP phase) dispatched as one `Agent` call
+  (`isolation:"worktree"`)** executing the full 7-task TDD
+  implementation plan (`docs/superpowers/plans/
+  2026-07-14-phase22-plugin-system.md`) end to end: manifest parsing
+  → discovery/dynamic loading → `enabled_plugins` setting + resolution
+  → registry substitution → boot-time validation → read endpoint →
+  package exports/docstrings. Reviewed and merged (`07205a9`).
+  **Lead fixes during review** (mechanical, no design changes): a
+  circular import (`registry.py` → `plugin_loader.py` →
+  `plugin_manifest.py` → `registry.py`, for `ProviderCategory`) that
+  only manifested once `registry.py` gained the reverse edge in Task
+  4 — fixed with a function-local import inside
+  `default_provider_registry()`; and the dispatch's async test code
+  used bare `async def test_...()` + `pytest.mark.anyio` (a genuinely
+  working, but new-to-this-suite convention introduced by the plan's
+  own test code, not the dispatch) — normalized to the established
+  sync-`def`-wrapping-`asyncio.run(scenario())` pattern every other
+  async test in this 630+-test suite already uses, for consistency.
+* **Phase 22 closed.** Single work package shipped and reviewed; no
+  production bugs found; two design gaps (settings field type, cache
+  keying) caught and fixed during plan-writing before any code
+  existed, not discovered mid-implementation. 634 backend tests (up
+  from 595), zero frontend changes — this was a backend provider-SDK
+  extension with no new user-facing surface, matching Phase 15's
+  precedent for a backend-only phase. No CDP live check this phase for
+  the same reason. Diarization plugin support, plugin-specific
+  configuration passing, and a Settings "Plugins" UI tab remain
+  deliberately deferred (ADR-0022, TASKS.md Low Priority). The
+  MMS-TTS CC-BY-NC-4.0 non-commercial license constraint still MUST
+  resurface before any commercial-release decision (recorded since
+  Phase 13). ROADMAP.md and this file's Progress/Current-Phase
+  sections updated; Phase 23 (Packaging & Auto Update) is next, not
+  yet planned.
 
 Do not store permanent documentation here.
 
@@ -3057,10 +3182,10 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 22 — Plugin System** (per `ROADMAP.md`, post-insertion
-numbering)
+**Phase 23 — Packaging & Auto Update** (per `ROADMAP.md`,
+post-insertion numbering)
 
-Phase 21 is complete. Phase 22 is not yet planned.
+Phase 22 is complete. Phase 23 is not yet planned.
 
 ---
 
