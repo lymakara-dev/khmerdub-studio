@@ -1,10 +1,10 @@
 """Common provider contract shared by every provider category (parts 08, 18).
 
-This is the minimal core of part 18's ``BaseProvider`` sketch (ADR-0011:
-no manifests, no discovery, no SDK versioning — Phases 18/21). Every
-provider is an async engine: the stage workers that consume providers run
+Every provider is an async engine: the stage workers that consume providers run
 inside the Phase 6 async scheduler, so blocking work belongs behind
 ``asyncio.to_thread`` inside the implementation, never on the caller.
+Manifests, discovery, and SDK versioning are Phase 22's plugin layer
+(ADR-0022), built on top of this contract without changing it.
 """
 
 from abc import ABC, abstractmethod
