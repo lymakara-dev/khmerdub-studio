@@ -128,9 +128,9 @@ def _default_pipeline_factory(token: str) -> PipelineLike:
     """
     from pyannote.audio import Pipeline
 
-    pipeline: PipelineLike = Pipeline.from_pretrained(
-        _PIPELINE_ID, use_auth_token=token
-    )
+    pipeline = Pipeline.from_pretrained(_PIPELINE_ID, token=token)
+    if pipeline is None:
+        raise RuntimeError(f"pyannote.audio returned no pipeline for {_PIPELINE_ID!r}")
     return pipeline
 
 

@@ -443,24 +443,35 @@ None
   tagged," not "fully processed" — stages after `speaker_detection` are
   still the Phase 6 `NoOpStageWorker` until Phases 11+ replace them one
   at a time.
-* **Real diarization is unverified in this environment, for two
-  independent reasons.** (1) No Hugging Face token is configured. (2)
-  Verified directly (WP-1 review): `pyannote.audio==3.3.2` currently
-  fails to `import` in this environment against every resolvable
-  `torchaudio` release — `torchaudio` has removed the `AudioMetaData`
-  API that version reads at import time; this is an upstream API
-  removal, not a `torch`/`torchaudio` version-pairing mismatch (a
-  matched `2.11.0`/`2.11.0` pin was tried and made no difference).
-  Confirmed this is safely absorbed by the graceful-fallback design —
-  the resulting `AttributeError` is caught and re-raised as
-  `DiarizationUnavailableError` exactly like a missing token would be —
-  so the pipeline still reaches `completed`, but real diarization
-  itself is blocked on *both* preconditions, not just the token. A
-  future fix (upgrading to a `pyannote.audio` release built against
-  current `torchaudio`, at the cost of an even heavier dependency tree
-  per ADR-0012's Alternatives) is deferred, not chased now — flag if
-  real diarization ever needs verifying, since fixing the import issue
-  alone still leaves the token requirement.
+* **(RESOLVED, Phase 25) The `pyannote.audio` import crash is fixed.**
+  Root cause, confirmed directly: `pyannote.audio==3.3.2` read
+  `torchaudio.AudioMetaData` at import time; PyPI's `torchaudio` tops
+  out at `2.11.0` and can never catch up to this environment's
+  `torch==2.12.1` (an ongoing upstream `torchaudio` API
+  removal/deprecation, not a version-pinning mistake — a matched
+  `2.11.0`/`2.11.0` pin was tried in an earlier phase and made no
+  difference). Fix: upgraded to `pyannote.audio==4.0.7` (drops the
+  broken `torchaudio` I/O path for a new `torchcodec` dependency;
+  requires only `torch>=2.8.0`/`torchaudio>=2.8.0`, both already
+  satisfied) + added `torchcodec` as a dependency. `import
+  pyannote.audio` now succeeds. The 4.x API changed in two small,
+  now-fixed ways: `Pipeline.from_pretrained`'s token kwarg renamed
+  `use_auth_token` → `token`, and its return type is now `Pipeline |
+  None` (mypy caught this — 4.0.7 ships real type stubs, unlike 3.3.2 —
+  handled by raising if `None`, which the existing
+  `DiarizationUnavailableError`-wrapping path already covers). All 29
+  existing diarization/provider tests pass unchanged; full 634-test
+  backend suite unaffected.
+* **Real diarization inference itself is still unverified in this
+  environment — one precondition remains.** No Hugging Face token is
+  configured (`Settings.huggingface_token` is `None`), so
+  `PyannoteDiarizationProvider.initialize()` still short-circuits with
+  `DiarizationUnavailableError` before ever calling the pipeline
+  factory — this is now the *only* blocker (the import crash above no
+  longer contributes), and it's a deliberate cheap-fail by design
+  (ADR-0012), not a bug. Flag if real diarization ever needs verifying
+  end-to-end — it needs a real HF token with the pretrained pipeline's
+  license accepted.
 * `pyannote.audio` is a heavy dependency (pytorch-lightning, speechbrain,
   scikit-learn, pandas, optuna, CUDA toolkit packages — a full training-
   framework stack, not a lean inference library) — a much larger
