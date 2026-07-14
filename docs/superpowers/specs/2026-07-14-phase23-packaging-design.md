@@ -161,10 +161,16 @@ existing `KHMERDUB_`-prefixed convention already used for host/port.
 Dev-vs-packaged is a single branch point: `app.isPackaged` flows into
 the already-existing `createShellConfig(isPackaged)` parameter — no
 new config-passing mechanism, just new branches inside a function that
-already takes this exact input. `backend-manager.ts` needs no changes
-at all — it already consumes `config.spawn.{command,args,cwd}`
-generically, agnostic to where those values came from; only
-`config.ts` itself needs new branches. Migration-time backup already
+already takes this exact input. `BackendSpawnConfig` currently has no
+`env` field, and `backend-manager.ts`'s `spawn()` call passes none
+(Node defaults to inheriting `process.env`, which has no
+`KHMERDUB_DATA_DIR` today) — checked directly, not assumed. Threading
+the new env var needs one small, explicit addition: `BackendSpawnConfig`
+gains an optional `env?: Readonly<Record<string, string>>`, and
+`backend-manager.ts`'s `spawn()` call merges it over `process.env`
+(`{ ...process.env, ...this.config.spawn.env }`) — a one-line change
+to an existing call, not new logic; `config.ts` remains the only file
+with new *branching* logic. Migration-time backup already
 runs unconditionally at every startup via the existing
 `create_pre_migration_backup()` call inside `run_database_migrations()`
 — no new code, no new call site. If the bundled runtime is missing or
@@ -174,11 +180,12 @@ new error-handling code needed there either.
 
 ## Testing
 
-`config.ts` currently has **zero** test coverage (confirmed — no
-`config.test.ts` exists). This phase adds the first tests for it,
-scoped to the new packaged/dev branching logic only — not a
-retroactive full-coverage pass. `backend-manager.ts` needs no new
-tests (no code changes). No new backend tests are needed for migration
+`config.ts` and `backend-manager.ts` both currently have **zero** test
+coverage (confirmed — neither `config.test.ts` nor
+`backend-manager.test.ts` exists). This phase adds the first tests for
+both, scoped to the new packaged/dev branching logic and the new env
+merge respectively — not a retroactive full-coverage pass of either
+file. No new backend tests are needed for migration
 safety — `test_backup.py` already covers `create_pre_migration_backup()`
 directly. The build-time bundling script itself is not meaningfully
 unit-testable; its real verification is the phase's own end-to-end
