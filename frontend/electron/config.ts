@@ -44,6 +44,8 @@ export interface BackendSpawnConfig {
   readonly command: string;
   readonly args: readonly string[];
   readonly cwd: string;
+  /** Extra environment variables merged over `process.env` when spawning. */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 export interface BackendConfig {

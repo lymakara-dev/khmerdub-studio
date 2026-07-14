@@ -67,6 +67,7 @@ export class BackendManager {
     try {
       this.child = spawn(this.config.spawn.command, this.config.spawn.args, {
         cwd: this.config.spawn.cwd,
+        env: { ...process.env, ...this.config.spawn.env },
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (spawnError) {
