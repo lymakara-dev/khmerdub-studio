@@ -48,7 +48,7 @@ Progress is updated only after a phase is fully completed and reviewed.
 | 21    | Testing & Quality Assurance    | ✅ Complete    |
 | 22    | Plugin System                  | ✅ Complete    |
 | 23    | Packaging & Auto Update        | ✅ Complete    |
-| 24    | Documentation Finalization     | ⬜ Not Started |
+| 24    | Documentation Finalization     | ✅ Complete    |
 | 25    | Release Candidate              | ⬜ Not Started |
 
 ---
@@ -57,13 +57,13 @@ Progress is updated only after a phase is fully completed and reviewed.
 
 Current Phase
 
-**Phase 24 — Documentation Finalization**
+**Phase 25 — Release Candidate**
 
 Status
 
 ⬜ Not Started
 
-Phase 23 (Packaging & Auto Update) is complete. Phase 24 is not yet
+Phase 24 (Documentation Finalization) is complete. Phase 25 is not yet
 planned. The active implementation tasks for the current phase are
 tracked in `TASKS.md`.
 
@@ -479,6 +479,24 @@ Deliverables
 
 ---
 
+## Phase 24 — Documentation Finalization
+
+Status
+
+✅ Complete
+
+Deliverables
+
+* **`README.md`**, empty until this phase, now covers project overview, shipped feature set (cross-checked against this table's completed-phase rows), install instructions for both the packaged Linux AppImage (`npm run package`) and from-source development (`uv sync --extra dev` + `npm ci` + `npm run dev:electron`, which auto-spawns the backend — no separate manual step), license, and a contributing pointer.
+* **`LICENSE`** — the project's first stated license, the official verbatim PolyForm Noncommercial License 1.0.0 text (diffed byte-for-byte against `https://polyformproject.org/licenses/noncommercial/1.0.0.txt`, only the `Required Notice:` example line customized).
+* **ADR-0024**: records the license decision and why — PolyForm Noncommercial 1.0.0 over CC-BY-NC-4.0 (not designed for software, per Creative Commons' own guidance, despite matching the MMS-TTS dependency's license) and over a permissive license (would misrepresent real-world usability given the MMS-TTS CC-BY-NC-4.0 constraint tracked since Phase 13/ADR-0015). Does not resolve the underlying commercial-release question — only gives it a concrete license artifact to revisit against.
+* **`CONTRIBUTING.md`** — mirrors `.github/workflows/ci.yml`'s quality-gate commands exactly (verified by running each one for real this phase, not copied from memory), plus pointers to `AGENTS.md` and the coding-standards handbook part.
+* **Every documented command actually run and confirmed working** this phase: `uv sync --extra dev`, `npm ci`, backend ruff/mypy, frontend `tsc -b`/`lint`, and the `package`/`dev:electron` script names confirmed present in `frontend/package.json` — not merely described.
+* **Deliberately out of scope** (per the approved design spec, `docs/superpowers/specs/2026-07-14-phase24-documentation-finalization-design.md`): no changes to the internal engineering handbook, ADRs 1–23, or `docs/specifications/`; no end-user manual/feature walkthrough beyond install/run instructions; the MMS-TTS commercial-license question itself remains open, as it has since Phase 13.
+* Docs-only phase: zero application code changed, quality gates unchanged from Phase 23's baseline (984 frontend / 634 backend tests untouched).
+
+---
+
 # Phase Completion Rules
 
 A phase is considered complete only when:
@@ -507,7 +525,7 @@ A phase is considered complete only when:
 
 # Next Milestone
 
-**Phase 24 — Documentation Finalization**
+**Phase 25 — Release Candidate**
 
 Primary deliverables are defined in `TASKS.md` when the phase is planned.
 

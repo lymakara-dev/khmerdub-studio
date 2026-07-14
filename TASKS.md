@@ -3386,6 +3386,29 @@ Phase 20 notes:
   before any commercial-release decision (recorded since Phase 13).
   ROADMAP.md and this file's Progress/Current-Phase sections updated;
   Phase 24 (Documentation Finalization) is next, not yet planned.
+* **Phase 24 (Documentation Finalization) brainstormed, planned, and
+  closed** — a docs-only phase, zero application code changed. Scoped
+  via three `AskUserQuestion` calls during brainstorming (design spec:
+  `docs/superpowers/specs/2026-07-14-phase24-documentation-finalization-design.md`):
+  user-facing docs only (internal handbook/ADRs 1–23 stay untouched);
+  README covers overview + install + license + contributing; project
+  license is PolyForm Noncommercial 1.0.0 (not CC-BY-NC-4.0 — Creative
+  Commons itself doesn't recommend CC licenses for software — and not
+  a permissive license, which would misrepresent real usability given
+  the MMS-TTS CC-BY-NC-4.0 dependency). Delivered: `README.md` (empty
+  until this phase), `LICENSE` (the project's first stated license,
+  verbatim official text diffed byte-for-byte against the source),
+  `CONTRIBUTING.md` (quality-gate commands mirror `.github/workflows/
+  ci.yml` exactly), and ADR-0024 recording the license decision and
+  rationale. Every documented command (`uv sync --extra dev`, `npm
+  ci`, backend ruff/mypy, frontend `tsc -b`/lint, and the `package`/
+  `dev:electron` script names) was actually run and confirmed working
+  this phase, not written from assumption. The MMS-TTS commercial-
+  license question itself remains open, as it has since Phase 13 —
+  this phase only gave it a concrete project-license artifact to
+  revisit against, per ADR-0024. ROADMAP.md and this file's Progress/
+  Current-Phase sections updated; Phase 25 (Release Candidate) is
+  next, not yet planned.
 
 Do not store permanent documentation here.
 
@@ -3393,10 +3416,10 @@ Do not store permanent documentation here.
 
 # Next Phase
 
-**Phase 24 — Documentation Finalization** (per `ROADMAP.md`,
+**Phase 25 — Release Candidate** (per `ROADMAP.md`,
 post-insertion numbering)
 
-Phase 23 is complete. Phase 24 is not yet planned.
+Phase 24 is complete. Phase 25 is not yet planned.
 
 ---
 
