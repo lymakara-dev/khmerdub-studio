@@ -105,8 +105,20 @@ function resolveBackendPort(rawValue: string | undefined): number {
  *
  * @param isPackaged Pass `app.isPackaged`; injected so this module stays
  * testable without Electron.
+ * @param userDataDir Pass `app.getPath("userData")` in packaged mode
+ * (an AppImage mount is read-only, so the backend's data directory
+ * cannot stay the dev-tree-relative default). Unused in dev mode.
+ * @param resourcesPath Pass `process.resourcesPath` in packaged mode
+ * (locates the bundled Python runtime). Unused in dev mode. Threaded
+ * in explicitly, like `isPackaged`/`userDataDir`, so this function
+ * stays callable under plain Node (Vitest) without any Electron
+ * globals present.
  */
-export function createShellConfig(isPackaged: boolean): ShellConfig {
+export function createShellConfig(
+  isPackaged: boolean,
+  userDataDir?: string,
+  resourcesPath?: string,
+): ShellConfig {
   // Compiled output lives in frontend/electron/dist/, so the repository
   // root is three levels up.
   const repoRoot = path.resolve(__dirname, "..", "..", "..");
@@ -115,20 +127,22 @@ export function createShellConfig(isPackaged: boolean): ShellConfig {
   const port = resolveBackendPort(process.env["KHMERDUB_PORT"]);
   const baseUrl = `http://${host}:${String(port)}`;
 
-  return {
-    appName: APP_DISPLAY_NAME,
-    isDev: !isPackaged,
-    repoRoot,
-    preloadPath: path.join(__dirname, "preload.js"),
-    devServerUrl: process.env["VITE_DEV_SERVER_URL"] ?? DEFAULT_DEV_SERVER_URL,
-    rendererIndexPath: path.resolve(__dirname, "..", "..", "dist", "index.html"),
-    backend: {
-      host,
-      port,
-      baseUrl,
-      healthUrl: `${baseUrl}/api/v1/health`,
-      eventsUrl: `${baseUrl}/api/v1/events`,
-      spawn: {
+  const spawn: BackendSpawnConfig = isPackaged
+    ? {
+        command: path.join(resourcesPath ?? "", "python-runtime", "bin", "python3.13"),
+        args: [
+          "-m",
+          "uvicorn",
+          "backend.app.main:app",
+          "--host",
+          host,
+          "--port",
+          String(port),
+        ],
+        cwd: resourcesPath ?? repoRoot,
+        env: userDataDir === undefined ? undefined : { KHMERDUB_DATA_DIR: userDataDir },
+      }
+    : {
         command: "uv",
         args: [
           "run",
@@ -144,7 +158,22 @@ export function createShellConfig(isPackaged: boolean): ShellConfig {
           String(port),
         ],
         cwd: repoRoot,
-      },
+      };
+
+  return {
+    appName: APP_DISPLAY_NAME,
+    isDev: !isPackaged,
+    repoRoot,
+    preloadPath: path.join(__dirname, "preload.js"),
+    devServerUrl: process.env["VITE_DEV_SERVER_URL"] ?? DEFAULT_DEV_SERVER_URL,
+    rendererIndexPath: path.resolve(__dirname, "..", "..", "dist", "index.html"),
+    backend: {
+      host,
+      port,
+      baseUrl,
+      healthUrl: `${baseUrl}/api/v1/health`,
+      eventsUrl: `${baseUrl}/api/v1/events`,
+      spawn,
       healthRequestTimeoutMs: HEALTH_REQUEST_TIMEOUT_MS,
       apiRequestTimeoutMs: API_REQUEST_TIMEOUT_MS,
       healthPollIntervalMs: HEALTH_POLL_INTERVAL_MS,

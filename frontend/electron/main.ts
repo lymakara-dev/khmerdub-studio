@@ -46,7 +46,11 @@ if (!app.requestSingleInstanceLock()) {
 async function runApplication(): Promise<void> {
   let config: ShellConfig;
   try {
-    config = createShellConfig(app.isPackaged);
+    config = createShellConfig(
+      app.isPackaged,
+      app.getPath("userData"),
+      process.resourcesPath,
+    );
   } catch (configError) {
     const message = configError instanceof Error ? configError.message : String(configError);
     logger.error(`Configuration error: ${message}`);
