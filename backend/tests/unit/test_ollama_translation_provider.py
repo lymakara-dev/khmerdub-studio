@@ -219,6 +219,42 @@ def test_translate_single_text_accepts_a_bare_json_string_response() -> None:
     assert result == "សួស្តី"
 
 
+def test_translate_single_text_strips_a_leading_thinking_block() -> None:
+    """A reasoning-capable model's <think> block prefix is stripped before
+    parsing (Phase 25 QA fix) -- reproduced live: qwen3.5's `format: "json"`
+    response still emitted <think>...</think> ahead of the JSON object,
+    breaking a strict `json.loads` even though the model followed the
+    documented object shape underneath it."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raw = '<think>weighing tone...</think>' + json.dumps(
+            {"translation": "សួស្តី"}
+        )
+        return _generate_envelope(raw)
+
+    provider = _provider(handler)
+
+    result = asyncio.run(provider.translate("hello"))
+
+    assert result == "សួស្តី"
+
+
+def test_translate_batch_strips_a_leading_thinking_block() -> None:
+    """The same <think> prefix is stripped on the batch path too."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raw = "<think>\nplanning the batch\n</think>\n" + json.dumps(
+            ["សួស្តី", "លាហើយ"]
+        )
+        return _generate_envelope(raw)
+
+    provider = _provider(handler)
+
+    result = asyncio.run(provider.translate_batch(["hello", "goodbye"]))
+
+    assert result == ("សួស្តី", "លាហើយ")
+
+
 # --- refine_batch: success and fallback (ADR-0014) ----------------------------
 
 

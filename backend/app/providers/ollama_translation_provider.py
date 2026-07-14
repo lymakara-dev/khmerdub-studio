@@ -48,6 +48,7 @@ for both and lets the caller decide.
 
 import json
 import logging
+import re
 from collections.abc import Callable, Sequence
 
 import httpx
@@ -150,6 +151,24 @@ def _refine_single_prompt(text: str) -> str:
     )
 
 
+_THINKING_BLOCK_RE = re.compile(r"\A\s*<think>.*?</think>\s*", re.DOTALL)
+
+
+def _strip_leading_thinking_block(raw_response: str) -> str:
+    """Strip a leading ``<think>...</think>`` block, if present.
+
+    Reproduced live (Phase 25 QA fix): a reasoning-capable model (e.g.
+    Qwen's "thinking" variants, DeepSeek-R1) can still prefix its
+    ``format: "json"`` response with a ``<think>`` block before the
+    actual JSON payload — Ollama's ``format: "json"`` constraint does
+    not guarantee the *entire* response is JSON for every model
+    template, only that valid JSON appears somewhere in it. A bare
+    ``json.loads`` on the raw response then fails even though the model
+    followed the documented shape underneath the reasoning block.
+    """
+    return _THINKING_BLOCK_RE.sub("", raw_response, count=1)
+
+
 def _parse_batch_response(
     raw_response: str, *, expected: int
 ) -> tuple[str, ...] | None:
@@ -161,7 +180,7 @@ def _parse_batch_response(
     (ADR-0013) rather than an immediate failure.
     """
     try:
-        parsed = json.loads(raw_response)
+        parsed = json.loads(_strip_leading_thinking_block(raw_response))
     except (TypeError, ValueError):
         return None
     if not isinstance(parsed, list) or len(parsed) != expected:
@@ -179,7 +198,7 @@ def _parse_single_response(raw_response: str) -> str | None:
     other under ``format: "json"``, so both are treated as valid.
     """
     try:
-        parsed = json.loads(raw_response)
+        parsed = json.loads(_strip_leading_thinking_block(raw_response))
     except (TypeError, ValueError):
         return None
     if isinstance(parsed, str):
