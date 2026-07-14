@@ -23,8 +23,9 @@ the handbook's own v2/v3 roadmap steps, not this phase.
 A plugin loader sits on top of the existing single-slot
 `ProviderRegistry` without changing its shape (`register()` remains
 "register or replace" per-category). At process startup the loader
-scans `<data_directory>/plugins/` (new subdirectory, created if
-missing, following the existing `Settings.data_directory` convention).
+scans `<data_directory>/plugins/` (a subdirectory of the existing
+`Settings.data_directory`; not created by the scan itself — a missing
+directory simply yields zero discovered plugins).
 Each subdirectory under it is one plugin: a `manifest.toml` with five
 fields (`name`, `version`, `provider_type`, `entry_point`,
 `minimum_sdk_version`) plus the plugin's own Python module(s).
@@ -94,10 +95,20 @@ backend-only precedent) — visibility is a single new read endpoint.
   import, interface-mismatch) into `status="failed"` + a
   human-readable `error` string — this function itself never raises
   for a single bad plugin, and logs a warning per failure.
-  `default_discover_plugins()` is the `@lru_cache(maxsize=1)`
-  process-wide wrapper reading `get_settings().data_directory /
-  "plugins"` (directory created via `mkdir(parents=True,
-  exist_ok=True)` if absent).
+  `default_discover_plugins(plugins_dir: Path) -> tuple[DiscoveredPlugin,
+  ...]` is `@lru_cache(maxsize=None)`, keyed by `plugins_dir` itself
+  (not no-arg) — a bare no-arg `@lru_cache(maxsize=1)` would cache the
+  *first* caller's result for the rest of the process, silently
+  serving stale data to every other test's own isolated `tmp_path`
+  data directory (`backend/tests/conftest.py`'s existing
+  `_isolated_process_settings` fixture exists to prevent exactly this
+  class of bug for direct `get_settings()` callers; keying by path
+  sidesteps needing to extend that fixture at all). Callers pass
+  `get_settings().data_directory / "plugins"`; the directory is
+  **not** created if absent — a missing directory simply yields zero
+  discovered plugins, since creating an empty directory as a side
+  effect of a read-only discovery scan has no benefit and only adds
+  filesystem-write risk to a path every test process resolves.
 
 - **`backend/app/providers/registry.py`** (modified) —
   `default_provider_registry()` gains a resolution step: build
