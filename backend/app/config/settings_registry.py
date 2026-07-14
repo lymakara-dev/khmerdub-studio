@@ -44,6 +44,7 @@ REGISTERED_SETTINGS: tuple[RegisteredSetting, ...] = (
     RegisteredSetting(key="mms_tts_model", requires_restart=True),
     RegisteredSetting(key="mms_tts_device", requires_restart=True),
     RegisteredSetting(key="preserve_intermediate_media", requires_restart=True),
+    RegisteredSetting(key="enabled_plugins", requires_restart=True),
     RegisteredSetting(key="ui_theme", requires_restart=False),
 )
 

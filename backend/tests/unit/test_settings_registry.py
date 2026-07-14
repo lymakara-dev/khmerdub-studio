@@ -27,6 +27,7 @@ WHITELISTED_KEYS = {
     "mms_tts_device",
     "preserve_intermediate_media",
     "ui_theme",
+    "enabled_plugins",
 }
 
 
@@ -72,6 +73,7 @@ def test_type_names_derive_from_the_pydantic_fields() -> None:
         "mms_tts_device": "str",
         "preserve_intermediate_media": "bool",
         "ui_theme": "str",
+        "enabled_plugins": "str",
     }
     assert {
         item.key: registered_type_name(item.key) for item in REGISTERED_SETTINGS
@@ -146,3 +148,10 @@ def test_default_value_matches_the_settings_defaults() -> None:
     assert default_value("whisper_model") == "large-v3"
     with pytest.raises(KeyError):
         default_value("huggingface_token")
+
+
+def test_enabled_plugins_is_registered_and_round_trips() -> None:
+    assert is_registered("enabled_plugins")
+    assert registered_type_name("enabled_plugins") == "str"
+    assert default_value("enabled_plugins") == ""
+    assert validate_value("enabled_plugins", "foo,bar") == "foo,bar"

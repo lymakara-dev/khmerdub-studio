@@ -37,6 +37,7 @@ WHITELISTED_KEYS = {
     "mms_tts_device",
     "preserve_intermediate_media",
     "ui_theme",
+    "enabled_plugins",
 }
 
 

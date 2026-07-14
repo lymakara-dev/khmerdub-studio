@@ -2,7 +2,15 @@
 
 from pathlib import Path
 
-from backend.app.providers.plugin_loader import default_discover_plugins
+import pytest
+
+from backend.app.providers.plugin_loader import (
+    PluginConfigurationError,
+    default_discover_plugins,
+    parse_enabled_plugins,
+    resolve_enabled_plugins,
+)
+from backend.app.providers.registry import ProviderCategory
 
 _VALID_MANIFEST = """
 name = "{name}"
@@ -227,3 +235,80 @@ def test_discover_plugins_cache_is_keyed_by_plugins_dir_not_shared(
 
     assert len(first_result) == 1
     assert len(second_result) == 0
+
+
+def test_parse_enabled_plugins_splits_and_strips() -> None:
+    assert parse_enabled_plugins(" a, b ,c") == ("a", "b", "c")
+
+
+def test_parse_enabled_plugins_empty_string_is_empty_tuple() -> None:
+    assert parse_enabled_plugins("") == ()
+
+
+def test_parse_enabled_plugins_drops_empty_segments() -> None:
+    assert parse_enabled_plugins("a,,b,") == ("a", "b")
+
+
+def test_resolve_enabled_plugins_returns_empty_dict_when_none_enabled(
+    tmp_path: Path,
+) -> None:
+    plugins_dir = tmp_path / "resolve-none"
+    _write_plugin(plugins_dir, "fixture-translator")
+    discovered = default_discover_plugins(plugins_dir)
+
+    resolved = resolve_enabled_plugins(discovered, enabled=())
+
+    assert resolved == {}
+
+
+def test_resolve_enabled_plugins_activates_a_named_plugin(tmp_path: Path) -> None:
+    plugins_dir = tmp_path / "resolve-one"
+    _write_plugin(plugins_dir, "fixture-translator")
+    discovered = default_discover_plugins(plugins_dir)
+
+    resolved = resolve_enabled_plugins(discovered, enabled=("fixture-translator",))
+
+    assert set(resolved) == {ProviderCategory.TRANSLATION}
+    assert resolved[ProviderCategory.TRANSLATION].manifest is not None
+    assert resolved[ProviderCategory.TRANSLATION].manifest.name == "fixture-translator"
+
+
+def test_resolve_enabled_plugins_ignores_a_name_with_no_loaded_plugin(
+    tmp_path: Path,
+) -> None:
+    plugins_dir = tmp_path / "resolve-missing-name"
+    resolved = resolve_enabled_plugins(
+        default_discover_plugins(plugins_dir), enabled=("not-discovered",)
+    )
+
+    assert resolved == {}
+
+
+def test_resolve_enabled_plugins_ignores_a_failed_plugin_even_if_named(
+    tmp_path: Path,
+) -> None:
+    plugins_dir = tmp_path / "resolve-failed"
+    _write_plugin(plugins_dir, "bad-manifest", manifest_text="not [ valid toml")
+    discovered = default_discover_plugins(plugins_dir)
+
+    resolved = resolve_enabled_plugins(discovered, enabled=("bad-manifest",))
+
+    assert resolved == {}
+
+
+def test_resolve_enabled_plugins_raises_on_same_category_conflict(
+    tmp_path: Path,
+) -> None:
+    plugins_dir = tmp_path / "resolve-conflict"
+    _write_plugin(
+        plugins_dir, "translator-one", class_name="TranslatorOne"
+    )
+    _write_plugin(
+        plugins_dir, "translator-two", class_name="TranslatorTwo"
+    )
+    discovered = default_discover_plugins(plugins_dir)
+
+    with pytest.raises(PluginConfigurationError):
+        resolve_enabled_plugins(
+            discovered, enabled=("translator-one", "translator-two")
+        )

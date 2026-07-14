@@ -111,6 +111,15 @@ class Settings(BaseSettings):
     mms_tts_model: str = "facebook/mms-tts-khm"
     mms_tts_device: str = "auto"
 
+    # Plugin System (ADR-0022): comma-separated names of discovered
+    # plugins to actually activate. A plugin only replaces its
+    # category's built-in provider once its manifest ``name`` appears
+    # here — discovery alone never changes behavior. NOT a
+    # ``tuple[str, ...]``: the settings-registry whitelist
+    # (``settings_registry.py``) only supports ``bool | int | str``
+    # fields; parsed via ``plugin_loader.parse_enabled_plugins``.
+    enabled_plugins: str = ""
+
     # Derived-media cleanup (ADR-0017, Phase 17): when true, the
     # post-render ``cleanup_derived_media`` pass is skipped entirely —
     # superseded ``tts/`` WAVs, stray ``.stretched.wav`` files, and

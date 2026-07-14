@@ -15,6 +15,7 @@ from functools import cache
 from pathlib import Path
 from typing import Literal
 
+from backend.app.config import Settings
 from backend.app.providers.base import BaseProvider
 from backend.app.providers.plugin_manifest import (
     PLUGIN_SDK_VERSION,
@@ -46,6 +47,15 @@ class DiscoveredPlugin:
     status: Literal["loaded", "failed"]
     error: str | None
     provider_class: type[BaseProvider] | None
+
+
+class PluginConfigurationError(Exception):
+    """``enabled_plugins`` names more than one loaded plugin for one category."""
+
+
+def parse_enabled_plugins(raw: str) -> tuple[str, ...]:
+    """Parse ``Settings.enabled_plugins`` (comma-separated) into plugin names."""
+    return tuple(name.strip() for name in raw.split(",") if name.strip())
 
 
 def _load_entry_point(plugin_dir: Path, entry_point: str) -> type[BaseProvider]:
@@ -135,3 +145,59 @@ def default_discover_plugins(plugins_dir: Path) -> tuple[DiscoveredPlugin, ...]:
         for entry in sorted(plugins_dir.iterdir())
         if entry.is_dir()
     )
+
+
+def resolve_enabled_plugins(
+    discovered: tuple[DiscoveredPlugin, ...], enabled: tuple[str, ...]
+) -> dict[ProviderCategory, DiscoveredPlugin]:
+    """Return the one enabled+loaded plugin per category, or raise.
+
+    Raises :class:`PluginConfigurationError` when ``enabled`` names
+    more than one successfully-loaded plugin for the same category —
+    an unambiguous user configuration error, never silently resolved.
+    A name in ``enabled`` with no matching loaded plugin is ignored
+    (logged), matching ADR-0022's skip-and-continue posture — the
+    read API (Task 6) is where that mismatch is surfaced for
+    diagnosis.
+    """
+    by_name = {
+        plugin.manifest.name: plugin
+        for plugin in discovered
+        if plugin.status == "loaded" and plugin.manifest is not None
+    }
+    resolved: dict[ProviderCategory, DiscoveredPlugin] = {}
+    for name in enabled:
+        plugin = by_name.get(name)
+        if plugin is None or plugin.manifest is None:
+            LOGGER.warning(
+                "enabled_plugins names %r, but no successfully-loaded plugin "
+                "with that name was discovered",
+                name,
+            )
+            continue
+        category = plugin.manifest.provider_type
+        if category in resolved:
+            raise PluginConfigurationError(
+                f"enabled_plugins names more than one plugin for category "
+                f"{category.value!r}: "
+                f"{resolved[category].manifest.name!r} and {name!r}"  # type: ignore[union-attr]
+            )
+        resolved[category] = plugin
+    return resolved
+
+
+def validate_plugin_configuration(settings: Settings) -> None:
+    """Raise :class:`PluginConfigurationError` if ``settings`` is self-contradictory.
+
+    Called once at app startup (``main.py``'s lifespan, passing the
+    same ``Settings`` instance the rest of that lifespan already uses)
+    so a real category conflict fails at boot rather than surfacing
+    lazily on the first request that builds the provider registry.
+    Takes ``settings`` explicitly — unlike ``default_provider_
+    registry()``, which reads the bare process-wide ``get_settings()``
+    per the codebase's existing, unchanged pattern (``engine.py:64``)
+    — specifically so a test can pass its own isolated ``Settings``
+    without needing to monkeypatch a module-level cache.
+    """
+    discovered = default_discover_plugins(settings.data_directory / "plugins")
+    resolve_enabled_plugins(discovered, parse_enabled_plugins(settings.enabled_plugins))
