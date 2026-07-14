@@ -1,10 +1,12 @@
 """Provider registry: resolves a category to its configured provider.
 
-A plain in-code registry (ADR-0011: no manifests, no plugin discovery,
-no hot-swap — Phases 18/21), mirroring the ``StageRegistry`` shape.
-Application code requests the category interface from the registry,
-never a concrete class (part 08), so widening the registry later does
-not touch call sites.
+A plain in-code registry (ADR-0011) that Phase 22 (ADR-0022) extends
+with plugin substitution: ``default_provider_registry()`` still
+hardcodes the four built-in providers first, then replaces a
+category's provider with a discovered, enabled plugin's if one is
+configured. Application code requests the category interface from the
+registry, never a concrete class (part 08), so this substitution is
+invisible to every caller.
 """
 
 from enum import StrEnum
@@ -111,6 +113,17 @@ def default_provider_registry() -> ProviderRegistry:
     recommended XTTS after verifying XTTS does not officially support
     Khmer at all.
     """
+    # Deferred import: plugin_loader -> plugin_manifest both import
+    # ProviderCategory from this module, so a module-level import here
+    # would be circular. Importing inside the function (called only
+    # after every module has finished initializing) breaks the cycle
+    # without changing any plugin-system behavior.
+    from backend.app.providers.plugin_loader import (
+        default_discover_plugins,
+        parse_enabled_plugins,
+        resolve_enabled_plugins,
+    )
+
     settings = get_settings()
     registry = ProviderRegistry()
     registry.register(
@@ -140,4 +153,10 @@ def default_provider_registry() -> ProviderRegistry:
             device=settings.mms_tts_device,
         ),
     )
+    discovered = default_discover_plugins(settings.data_directory / "plugins")
+    enabled = parse_enabled_plugins(settings.enabled_plugins)
+    for category, plugin in resolve_enabled_plugins(discovered, enabled).items():
+        if plugin.provider_class is None:  # unreachable for status="loaded"; for mypy
+            continue
+        registry.register(category, plugin.provider_class())
     return registry
