@@ -3690,11 +3690,16 @@ package.json` grep); no packaging config of any kind exists; `npm run
 build`/`build:electron` only compile TypeScript/bundle the renderer —
 neither produces a distributable package. ADR-0007 already made this
 app database-authoritative with no on-disk project file, so the
-handbook's "Project File Compatibility"/"Backup Strategy" sections
-(format/schema/app version, migration) do not apply as literally
-written. `main.ts` already resolves `app.getPath("userData")` for
-logs — an existing, reusable precedent for where packaged-mode
-per-user data belongs.
+handbook's "Project File Compatibility" section does not apply as
+literally written. `main.ts` already resolves `app.getPath("userData")`
+for logs — an existing, reusable precedent for where packaged-mode
+per-user data belongs. The handbook's "Backup Strategy" section, by
+contrast, is already fully implemented: `create_pre_migration_backup()`
+(`backend/app/infrastructure/database/backup.py`, part 19) already
+runs unconditionally before every Alembic migration attempt, tested in
+`backend/tests/integration/test_backup.py` — caught by grepping for
+existing backup infrastructure during plan-writing, after an earlier
+draft of this ADR incorrectly scoped it as new work.
 
 A full brainstorming pass (`docs/superpowers/specs/2026-07-14-
 phase23-packaging-design.md`) resolved seven scope calls with the
@@ -3730,14 +3735,14 @@ written.
    standing rule against renaming a phase's milestone even when
    delivered scope is narrower (precedent: Phase 14 "Timeline
    Editor").
-5. **DB migration safety: automatic backup before Alembic migrations
-   run at packaged-app startup.** ADR-0007's no-project-file design
-   means the handbook's file-compatibility sections don't apply
-   literally, but a real user's real SQLite database, upgraded across
-   packaged-app versions, is a genuinely new risk packaging
-   introduces. A cheap single-file copy before migrations run
-   (skipped when none are pending) addresses the actual risk without
-   a full migration/rollback framework.
+5. **DB migration safety: already solved, verified not assumed —
+   nothing new needed.** `create_pre_migration_backup()` already runs
+   unconditionally before every Alembic migration attempt and already
+   has test coverage (`test_backup.py`). ADR-0007's no-project-file
+   design means the handbook's "Project File Compatibility" section
+   doesn't apply literally, but "Backup Strategy" was, in fact,
+   already built in an earlier phase — packaging introduces no new
+   risk beyond what this mechanism already protects against.
 6. **CI: a new packaging job, artifact only, no release publish.**
    Extends the Phase 21 CI workflow to build the AppImage and upload
    it as a build artifact on a Linux runner — proves reproducibility
@@ -3798,8 +3803,9 @@ read-only.
   need its own settings/detection story for GPU-equipped users.
 * **A full project-file/schema-migration framework** — superseded by
   ADR-0007's no-project-file, database-authoritative design; the
-  DB-backup step is this phase's right-sized answer to the real risk
-  that decision leaves.
+  already-existing `create_pre_migration_backup()` mechanism is this
+  project's right-sized answer to the real risk that decision leaves,
+  and needed no new work this phase.
 
 ---
 
@@ -3827,9 +3833,17 @@ paths (`isPackaged` branches); dev-mode behavior is unchanged.
   on some distributions/security postures. Accepted as low-stakes for
   a pre-1.0, non-public-release-yet project; revisit alongside
   auto-update and any public distribution decision.
-* The DB-backup-before-migration step adds disk usage (one extra
-  SQLite-file-sized copy per version upgrade that has pending
-  migrations) with no automatic cleanup of old backups this phase —
+* `create_pre_migration_backup()` (pre-existing, not new this phase)
+  backs up on *every* app launch that finds an existing, schema-having
+  SQLite file — not gated on whether a migration is actually pending —
+  with no automatic cleanup of old backups. A developer's occasional
+  dev-server restarts never made this consequential; a packaged app a
+  real user launches daily will accumulate backup files indefinitely.
+  Not a regression this phase introduces, but newly relevant once real
+  end users exist — recorded as a Low Priority follow-up (a retention/
+  cleanup policy), not a blocker, since disk cost per backup is small
+  (SQLite files are small in this project) and correctness ships
+  either way.
   accepted as a Low Priority follow-up, not a blocker, since SQLite
   files in this project are small and migrations are infrequent.
 

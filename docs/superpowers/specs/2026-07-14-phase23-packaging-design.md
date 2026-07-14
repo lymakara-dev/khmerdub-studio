@@ -63,15 +63,21 @@ before design:
    signing — neither exists yet, and deciding them under this phase
    would be premature. Revisit once there's an actual release to
    auto-update *to*.
-5. **DB migration safety: automatic backup before Alembic migrations
-   run at packaged-app startup.** ADR-0007 already made this app
-   database-authoritative with no on-disk project file, so the
-   handbook's "Project File Compatibility"/"Backup Strategy" sections
-   don't apply as literally written — but a real user's real SQLite
-   database, upgraded across packaged-app versions, is a genuinely new
-   risk packaging introduces. A cheap single-file copy before
-   migrations run (skipped when no migration is pending) addresses the
-   actual risk without building a full migration/rollback framework.
+5. **DB migration safety: already solved, verified not assumed —
+   nothing new needed this phase.** `create_pre_migration_backup()`
+   (`backend/app/infrastructure/database/backup.py`, part 19) already
+   runs unconditionally before every Alembic migration attempt,
+   copying the live SQLite file into a timestamped `backups/`
+   subdirectory beside it (skipping cleanly for a non-SQLite URL, an
+   in-memory DB, a not-yet-existing file, or a schema-less file), and
+   is already covered by `backend/tests/integration/test_backup.py`.
+   Packaging introduces no new risk here beyond what this mechanism
+   already protects against — ADR-0007's no-project-file design means
+   the handbook's "Project File Compatibility" section doesn't apply
+   as literally written, but "Backup Strategy" was, in fact, already
+   built. Caught by grepping for existing backup infrastructure before
+   writing the plan, after having initially assumed (incorrectly, in
+   the first ADR draft) that this needed new code.
 6. **CI: a new packaging job, artifact only, no release publish.**
    Extends the existing `.github/workflows/ci.yml` (Phase 21) to build
    the AppImage and upload it via `actions/upload-artifact` on a Linux
@@ -141,11 +147,10 @@ existing `KHMERDUB_`-prefixed convention already used for host/port.
   `env_prefix="KHMERDUB_"` mechanism). Not added to the settings
   registry whitelist — it's environment-supplied at spawn time, not
   user-tunable.
-- **`backend/app/main.py`** (`initialize_database`'s call path,
-  modified): a new backup step — before Alembic migrations run, if the
-  SQLite file exists AND has pending migrations, copy it alongside the
-  original, same `data_directory`, as `khmerdub.sqlite3.bak-<timestamp>`;
-  a no-op when already at head, so ordinary restarts stay silent.
+- **No backend Python changes for migration safety** —
+  `create_pre_migration_backup()` already exists, already runs
+  unconditionally in `run_database_migrations()`, and already has
+  test coverage. Nothing to build here.
 - **New CI job** (`.github/workflows/ci.yml` or a dedicated
   `package.yml`), Linux runner only: runs the packaging pipeline,
   uploads the AppImage via `actions/upload-artifact` — build-succeeds
@@ -156,30 +161,33 @@ existing `KHMERDUB_`-prefixed convention already used for host/port.
 Dev-vs-packaged is a single branch point: `app.isPackaged` flows into
 the already-existing `createShellConfig(isPackaged)` parameter — no
 new config-passing mechanism, just new branches inside a function that
-already takes this exact input. Backup-before-migration runs once per
-packaged-app startup at the existing `initialize_database()` call
-site, idempotent (no-op when no migrations are pending). If the
-bundled runtime is missing or broken, the existing `backend-manager.ts`
-`BACKEND_START_FAILED` error path already surfaces this to the
-renderer as a structured error — no new error-handling code needed
-there.
+already takes this exact input. `backend-manager.ts` needs no changes
+at all — it already consumes `config.spawn.{command,args,cwd}`
+generically, agnostic to where those values came from; only
+`config.ts` itself needs new branches. Migration-time backup already
+runs unconditionally at every startup via the existing
+`create_pre_migration_backup()` call inside `run_database_migrations()`
+— no new code, no new call site. If the bundled runtime is missing or
+broken, the existing `backend-manager.ts` `BACKEND_START_FAILED` error
+path already surfaces this to the renderer as a structured error — no
+new error-handling code needed there either.
 
 ## Testing
 
-`config.ts` and `backend-manager.ts` currently have **zero** test
-coverage (confirmed — no `config.test.ts`/`backend-manager.test.ts`
-exist). This phase adds the first tests for them, scoped to the new
-packaged/dev branching logic only — not a retroactive full-coverage
-pass of either file. The DB-backup logic gets a pytest integration
-test (backup created when migrations are pending, not created when
-already at head). The build-time bundling script itself is not
-meaningfully unit-testable; its real verification is the phase's own
-end-to-end smoke check: build the actual AppImage, launch it
-standalone (not via `npm run dev:electron`), and confirm it spawns its
-bundled backend and reaches a working state (health check green, UI
-loads) — this phase's equivalent of the established CDP live-check
-tradition, adapted to prove the packaged artifact itself works, which
-is the entire point of this phase.
+`config.ts` currently has **zero** test coverage (confirmed — no
+`config.test.ts` exists). This phase adds the first tests for it,
+scoped to the new packaged/dev branching logic only — not a
+retroactive full-coverage pass. `backend-manager.ts` needs no new
+tests (no code changes). No new backend tests are needed for migration
+safety — `test_backup.py` already covers `create_pre_migration_backup()`
+directly. The build-time bundling script itself is not meaningfully
+unit-testable; its real verification is the phase's own end-to-end
+smoke check: build the actual AppImage, launch it standalone (not via
+`npm run dev:electron`), and confirm it spawns its bundled backend and
+reaches a working state (health check green, UI loads) — this phase's
+equivalent of the established CDP live-check tradition, adapted to
+prove the packaged artifact itself works, which is the entire point of
+this phase.
 
 ## Explicitly deferred (not this phase)
 
@@ -191,8 +199,9 @@ is the entire point of this phase.
   matter once Windows/macOS or auto-update are in scope).
 - A full project-file/schema-migration framework — superseded by
   ADR-0007's no-project-file, database-authoritative design; the
-  DB-backup step above is this phase's right-sized answer to the real
-  risk that decision leaves.
+  already-existing `create_pre_migration_backup()` mechanism is this
+  project's right-sized answer to the real risk that decision leaves,
+  and needed no new work this phase.
 - A GitHub Release / public distribution channel — this phase proves
   the package *builds*, not how it reaches an end user.
 - Formal "staging" build profile — dev vs. packaged (`isPackaged`,
