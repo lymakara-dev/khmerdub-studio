@@ -10,6 +10,7 @@
     "dev:electron": "npm run build:electron && concurrently -k -s first -n vite,electron \"vite\" \"wait-on tcp:5173 && electron .\"",
     "build": "tsc -b && vite build",
     "build:electron": "tsc -b electron",
+    "package": "npm run build && npm run build:electron && electron-builder --linux AppImage",
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
@@ -41,11 +42,33 @@
     "@vitest/coverage-v8": "^4.1.10",
     "concurrently": "10.0.3",
     "electron": "43.0.0",
+    "electron-builder": "^25.1.8",
     "jsdom": "^29.1.1",
     "oxlint": "^1.71.0",
     "typescript": "~6.0.2",
     "vite": "^8.1.1",
     "vitest": "^4.1.9",
     "wait-on": "9.0.10"
+  },
+  "build": {
+    "appId": "studio.khmerdub.app",
+    "productName": "KhmerDub Studio",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/dist/**/*",
+      "dist/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist/python-runtime",
+        "to": "python-runtime"
+      }
+    ],
+    "linux": {
+      "target": ["AppImage"],
+      "category": "AudioVideo"
+    }
   }
 }
